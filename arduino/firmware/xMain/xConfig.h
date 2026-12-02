@@ -2,69 +2,178 @@
 #define ROBOT_CONFIG_H
 #include <Arduino.h>
 
-// Board serial
+// =============================================================================
+// SentryBOT Single-Board Configuration (ESP32-S3 WROOM-1 N16R8 - Dual Type-C)
+// =============================================================================
+// Target MCU: ESP32-S3-N16R8 (16 MB Flash, 8 MB Octal PSRAM, 3.3V Logic)
+//
+// RESERVED / FORBIDDEN GPIOs ON ESP32-S3-N16R8 (NEVER ASSIGN TO PERIPHERALS):
+//   - GPIO 0       : BOOT strapping button
+//   - GPIO 3       : JTAG strapping pin
+//   - GPIO 19, 20  : USB Type-C #1 (Native USB OTG D- / D+)
+//   - GPIO 26..32  : Internal SPI Flash
+//   - GPIO 33..37  : Internal Octal PSRAM (crashes N16R8 if touched!)
+//   - GPIO 43, 44  : USB Type-C #2 (UART0 U0TXD / U0RXD USB-Serial bridge)
+//   - GPIO 45, 46  : Strapping pins (VDD_SPI / boot log)
+// =============================================================================
+
+// Optional untracked local configuration (WIFI_SSID, WIFI_PASS, BRIDGE_AUTH_TOKEN)
+#if defined(__has_include)
+#if __has_include("local_config.h")
+#include "local_config.h"
+#endif
+#endif
+
+#define ROBOT_FW_NAME "xMain"
+#define ROBOT_FW_VERSION "2026.11-S3"
+#define ROBOT_BOARD_NAME "esp32s3-n16r8"
+
+// Debug / Optional USB NDJSON Serial interface (Type-C UART0 or USB-CDC)
 #define ROBOT_SERIAL_BAUD 115200
-// Select serial port for NDJSON link.
-// SERIAL_IO_PORT options:
-//   0 = Serial
-//   1 = Serial1 (if available)
-//   2 = Serial2 (if available)
-//   3 = Serial3 (if available)
-#ifndef SERIAL_IO_PORT
-#if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA) || defined(__AVR_ATmega2560__)
-#define SERIAL_IO_PORT 3
-#else
-#define SERIAL_IO_PORT 0
-#endif
-#endif
-
-// You can still override everything by defining SERIAL_IO before including this header.
 #ifndef SERIAL_IO
-#if SERIAL_IO_PORT == 0
 #define SERIAL_IO Serial
-#elif SERIAL_IO_PORT == 1 && (defined(HAVE_HWSERIAL1) || defined(UBRR1H) || defined(USART1_RX_vect))
-#define SERIAL_IO Serial1
-#elif SERIAL_IO_PORT == 2 && (defined(HAVE_HWSERIAL2) || defined(UBRR2H) || defined(USART2_RX_vect))
-#define SERIAL_IO Serial2
-#elif SERIAL_IO_PORT == 3 && (defined(HAVE_HWSERIAL3) || defined(UBRR3H) || defined(USART3_RX_vect))
-#define SERIAL_IO Serial3
-#else
-#define SERIAL_IO Serial
-#endif
 #endif
 
-// Servo counts (pan/tilt + 2x Pi servo)
+// =====================
+// Wi-Fi & HTTP Server (Single-Board Production Control Link)
+// =====================
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASS
+#define WIFI_PASS ""
+#endif
+#ifndef WIFI_AP_FALLBACK_ENABLED
+#define WIFI_AP_FALLBACK_ENABLED 1
+#endif
+#ifndef WIFI_AP_SSID
+#define WIFI_AP_SSID "SentryBOT-S3"
+#endif
+#ifndef WIFI_AP_PASS
+#define WIFI_AP_PASS ""
+#endif
+
+// Optional shared API token protecting POST /send, /request, /led (empty disables auth)
+#ifndef BRIDGE_AUTH_TOKEN
+#define BRIDGE_AUTH_TOKEN ""
+#endif
+
+// mDNS hostname -> accessible as "sentrybot-2.local"
+#define MDNS_HOSTNAME "sentrybot-2"
+#define HTTP_PORT 8080
+#define SERIAL_BUF_SIZE 1024
+#define JSON_DOC_SIZE   2048
+
+// FreeRTOS task & watchdog settings
+#ifndef WDT_TIMEOUT_SEC
+#define WDT_TIMEOUT_SEC 3
+#endif
+#define CMD_QUEUE_DEPTH 24
+
+// =====================
+// Onboard NeoPixel Status Indicator (ESP32-S3-N16R8 GPIO 48)
+// =====================
+#ifndef STATUS_NEOPIXEL_ENABLED
+#define STATUS_NEOPIXEL_ENABLED 1
+#endif
+#ifndef STATUS_NEOPIXEL_PIN
+#define STATUS_NEOPIXEL_PIN 48
+#endif
+#ifndef STATUS_NEOPIXEL_COUNT
+#define STATUS_NEOPIXEL_COUNT 1
+#endif
+#ifndef STATUS_NEOPIXEL_BRIGHTNESS
+#define STATUS_NEOPIXEL_BRIGHTNESS 48 // 0..255 (safe eye comfort indoors)
+#endif
+#ifndef STATUS_NEOPIXEL_SWAP_RG
+#define STATUS_NEOPIXEL_SWAP_RG 0 // Set 1 if RGB channel order on clone is RGB instead of GRB
+#endif
+
+// =====================
+// I2C Bus (Shared: MPU6050 IMU + PCA9685 Servo + 20x4 LCD via 5V level shifter)
+// =====================
+#ifndef I2C_SDA_PIN
+#define I2C_SDA_PIN 8
+#endif
+#ifndef I2C_SCL_PIN
+#define I2C_SCL_PIN 9
+#endif
+#ifndef I2C_FREQ_HZ
+#define I2C_FREQ_HZ 100000UL
+#endif
+#ifndef I2C_WIRE_TIMEOUT_MS
+#define I2C_WIRE_TIMEOUT_MS 25
+#endif
+
+// =====================
+// SPI Bus (FSPI Hardware IOMUX: MFRC522 RFID + Optional EBYTE Radio)
+// =====================
+#ifndef SPI_SCK_PIN
+#define SPI_SCK_PIN 12
+#endif
+#ifndef SPI_MISO_PIN
+#define SPI_MISO_PIN 13
+#endif
+#ifndef SPI_MOSI_PIN
+#define SPI_MOSI_PIN 11
+#endif
+
+// =====================
+// Servo System (Default: Direct ESP32-S3 GPIO 42/47 PWM for Pan/Tilt; optional PCA9685)
+// =====================
+#ifndef SERVO_USE_PCA9685
+#define SERVO_USE_PCA9685 0
+#endif
+
+// Keep 4 logical pose indices for Python SERVO_BOUNDS / set_pose compatibility;
+// physical channels with pin < 0 (Ear L / Ear R) remain virtual/disabled in direct 2-servo mode.
 #define SERVO_COUNT_TOTAL 4
 
-// Pins – adapt to your wiring
-// NOTE: These are PCA9685 channel numbers (0..15) when `SERVO_USE_PCA9685==1`.
-// If using direct Arduino pins (SERVO_USE_PCA9685==0), replace with digital pin numbers.
-// PCA9685 channel mapping:
-//  - 0..15: channels on the board. In this build we use four channels:
-//    6 = pan, 9 = tilt, 7 = pi-servo-1 (ear), 8 = pi-servo-2 (ear)
-// Pan/Tilt (PCA channel numbers)
-#define PIN_PAN   6
-#define PIN_TILT  9
-// Pi servos (ears) — PCA channels
+#if !SERVO_USE_PCA9685
+// Direct ESP32-S3 GPIO PWM (default: 2 servos via native 14-bit LEDC 50Hz; disables EBYTE 42/47)
+#define PIN_PAN        42
+#define PIN_TILT       47
+#define PIN_PI_SERVO_1 -1
+#define PIN_PI_SERVO_2 -1
+#else
+// When SERVO_USE_PCA9685==1, values below are PCA9685 channels (0..15), NOT ESP32 GPIOs!
+#define PIN_PAN        14
+#define PIN_TILT       15
 #define PIN_PI_SERVO_1 7
 #define PIN_PI_SERVO_2 8
-
-// Stepper pins (moved to avoid servo overlap)
-// New Mega2560 wiring (user-provided)
-// Motor1: DIR=12 STEP=11, Motor2: DIR=10 STEP=9
-#define PIN_STEPPER1_DIR  12
-#define PIN_STEPPER1_STEP 11
-#define PIN_STEPPER2_DIR  10
-#define PIN_STEPPER2_STEP 9
-// Shared enable pin for both NEMA drivers
-#ifndef PIN_STEPPER_ENABLE
-#define PIN_STEPPER_ENABLE 8
 #endif
-// Active low by default (A4988/DRV8825 common)
+
+#define PAN_MIN  30
+#define PAN_MAX  150
+#define TILT_MIN 60
+#define TILT_MAX 120
+#define SPEED_DEG_PER_S 60
+
+static const uint8_t POSE_STAND[SERVO_COUNT_TOTAL] = {90, 90, 90, 90};
+
+// =====================
+// Dual Stepper Motors (STEP/DIR + Shared Active-LOW ENABLE)
+// =====================
+#ifndef PIN_STEPPER1_STEP
+#define PIN_STEPPER1_STEP 15
+#endif
+#ifndef PIN_STEPPER1_DIR
+#define PIN_STEPPER1_DIR  16
+#endif
+#ifndef PIN_STEPPER2_STEP
+#define PIN_STEPPER2_STEP 17
+#endif
+#ifndef PIN_STEPPER2_DIR
+#define PIN_STEPPER2_DIR  18
+#endif
+#ifndef PIN_STEPPER_ENABLE
+#define PIN_STEPPER_ENABLE 21
+#endif
 #ifndef STEPPER_ENABLE_ACTIVE_LOW
 #define STEPPER_ENABLE_ACTIVE_LOW 1
 #endif
-// Limit switch pins (optional). Use -1 to disable; active LOW by default.
+
+// Optional limit switches (-1 disabled)
 #ifndef PIN_LIMIT1
 #define PIN_LIMIT1 -1
 #endif
@@ -75,229 +184,53 @@
 #define LIMIT_ACTIVE_LOW 1
 #endif
 
-// Pan/Tilt limits
-#define PAN_MIN  30
-#define PAN_MAX  150
-#define TILT_MIN 60
-#define TILT_MAX 120
-
-// Motion
-#define SPEED_DEG_PER_S 60 // default easing speed
-
-// IMU
-#define IMU_I2C_ADDR 0x68
-
-// Reflex event emission (impact/cliff) -> Pi otomasi reflex zinciri
-#ifndef IMPACT_TILT_DELTA_DEG
-#define IMPACT_TILT_DELTA_DEG 25.0f  // tek telemetri tick'inde (100ms) toplam tilt degisimi eşiği
-#endif
-#ifndef IMPACT_G_FORCE_DELTA
-#define IMPACT_G_FORCE_DELTA 4.0f    // |accMag - 9.81| bu degerin uzerinde ise jolt'dur
-#endif
-#ifndef IMPACT_COOLDOWN_MS
-#define IMPACT_COOLDOWN_MS 3000
-#endif
-#ifndef CLIFF_TILT_DEG
-#define CLIFF_TILT_DEG 45.0f         // kalıcı büyük eğim = kenara/takılmaya maruz kalma (proxy)
-#endif
-#ifndef CLIFF_TICKS_REQUIRED
-#define CLIFF_TICKS_REQUIRED 2
-#endif
-#ifndef CLIFF_COOLDOWN_MS
-#define CLIFF_COOLDOWN_MS 5000
-#endif
-
-// Link safety & telemetry
-#define HEARTBEAT_TIMEOUT_MS 500   // hb gelmezse bu sürede estop
-#define TELEMETRY_MIN_INTERVAL_MS 20 // 50 Hz üstü riskli, altını öner
-#ifndef I2C_WIRE_TIMEOUT_US
-#define I2C_WIRE_TIMEOUT_US 25000UL
-#endif
-
-// Optional: enable serial-boot calibration prompt
-#define BOOT_CALIBRATION_PROMPT 1
-
-// Default poses
-// Default poses: index mapping: 0=pan, 1=tilt, 2=pi_servo_1, 3=pi_servo_2
-static const uint8_t POSE_STAND[SERVO_COUNT_TOTAL] PROGMEM = {90,90, 90,90};
-
-// Stepper skate balance PID (inverted pendulum)
-#define SKATE_KP  18.0f   // speed per degree
-#define SKATE_KI  0.0f
-#define SKATE_KD  0.8f    // speed per (deg/s)
-#define SKATE_SPEED_LIMIT 2000.0f // steps/s cap
-
 // =====================
-// Closed-loop stepper PID (Hall feedback)
-// Production-safe defaults: conservative gains, reasonable sampling period.
-#ifndef STEPPER_PID_KP
-#define STEPPER_PID_KP  1.0f
+// Hall Wheel Encoders (ADC1 & Interrupt-capable safe GPIOs 4 & 5)
+// =====================
+#ifndef HALL_ENCODER_ENABLED
+#define HALL_ENCODER_ENABLED 1
 #endif
-#ifndef STEPPER_PID_KI
-#define STEPPER_PID_KI  0.0f
+#ifndef HALL_PIN_0
+#define HALL_PIN_0 4
 #endif
-#ifndef STEPPER_PID_KD
-#define STEPPER_PID_KD  0.05f
+#ifndef HALL_PIN_1
+#define HALL_PIN_1 5
 #endif
-#ifndef STEPPER_PID_INTERVAL_MS
-#define STEPPER_PID_INTERVAL_MS 50  // PID update period (ms)
+#ifndef HALL_DEBOUNCE_MS
+#define HALL_DEBOUNCE_MS 6
 #endif
-#ifndef STEPPER_PID_MAX_OUTPUT
-// Maximum commanded speed (absolute) the PID can emit (steps/s)
-// Default to skate speed limit for safety
-#define STEPPER_PID_MAX_OUTPUT SKATE_SPEED_LIMIT
+#ifndef HALL_PULSES_PER_REV
+#define HALL_PULSES_PER_REV 4
 #endif
-#ifndef STEPPER_PID_INTEGRAL_LIMIT
-// Clamp for integral term to avoid windup (in speed units*sec)
-#define STEPPER_PID_INTEGRAL_LIMIT 10000.0f
+#ifndef HALL_PULSES_PER_REV_0
+#define HALL_PULSES_PER_REV_0 HALL_PULSES_PER_REV
 #endif
-
-// Steps mapping for rotation/translation commands used by IR controller
-// Compute steps per revolution from motor full steps and gearbox ratio
-// Motor full steps (e.g. NEMA17 = 200)
-#ifndef STEPPER_MOTOR_FULLSTEPS
-#define STEPPER_MOTOR_FULLSTEPS 200
+#ifndef HALL_PULSES_PER_REV_1
+#define HALL_PULSES_PER_REV_1 HALL_PULSES_PER_REV
 #endif
-// Gearbox reduction ratio expressed as (1 + NUM/DEN)
-#ifndef GEARBOX_RATIO_NUM
-#define GEARBOX_RATIO_NUM 38
+#ifndef HALL_ANALOG_MODE
+#define HALL_ANALOG_MODE 0
 #endif
-#ifndef GEARBOX_RATIO_DEN
-#define GEARBOX_RATIO_DEN 14
-#endif
-// Microstepping (A4988 MS1/MS2/MS3). If MS pins are set to 5V for 1/16, set MICROSTEP=16.
-#ifndef MICROSTEP
-#define MICROSTEP 1
-#endif
-
-// Steps per output-shaft revolution (float) = MOTOR_FULLSTEPS * MICROSTEP * (1 + NUM/DEN)
-#ifndef STEPPER_STEPS_PER_REV
-#define STEPPER_STEPS_PER_REV ( (float)STEPPER_MOTOR_FULLSTEPS * (float)MICROSTEP * (1.0f + ((float)GEARBOX_RATIO_NUM / (float)GEARBOX_RATIO_DEN) ) )
-#endif
-#ifndef STEPPER_HOME_TIMEOUT_MS
-#define STEPPER_HOME_TIMEOUT_MS 10000UL
-#endif
-
-
-// Steering defaults
-#ifndef STEERING_FORWARD_DEG
-#define STEERING_FORWARD_DEG 20.0f
-#endif
-// Inner wheel scale for turns (0.0 .. 1.0) — lower means sharper turn. 0.6 => inner wheel moves 60% of outer.
-#ifndef STEERING_INNER_SCALE
-#define STEERING_INNER_SCALE 0.6f
-#endif
-
-// EEPROM (kalibrasyon) - basit layout
-#define EEPROM_MAGIC 0x42
-#define EEPROM_ADDR_MAGIC   0
-#define EEPROM_ADDR_IMU_OFF 1   // float2: offPitch, offRoll (8 byte)
-// EEPROM addresses for persisted buzzer frequencies (uint16_t each)
-#define EEPROM_ADDR_BUZZER_FREQ_LOUD 9
-#define EEPROM_ADDR_BUZZER_FREQ_QUIET 11
-// Validation byte for buzzer freq presence
-#define EEPROM_ADDR_BUZZER_FREQ_MAGIC 13
-#define EEPROM_BUZZER_MAGIC 0xA5
-
-// EEPROM addresses for Hall encoder calibration
-#define EEPROM_ADDR_HALL_MAGIC 100
-#define EEPROM_ADDR_HALL_PPR_0 101 // uint16_t
-#define EEPROM_ADDR_HALL_PPR_1 103 // uint16_t
-#define EEPROM_HALL_MAGIC 0x5A
-
-// EEPROM addresses for stepper PID persistence
-#define EEPROM_ADDR_PID_MAGIC 200
-#define EEPROM_ADDR_PID_KP_0 201 // float (4 bytes)
-#define EEPROM_ADDR_PID_KI_0 205
-#define EEPROM_ADDR_PID_KD_0 209
-#define EEPROM_ADDR_PID_KP_1 213
-#define EEPROM_ADDR_PID_KI_1 217
-#define EEPROM_ADDR_PID_KD_1 221
-#define EEPROM_PID_MAGIC 0xA6
-
-// Stall detection (production-safe defaults)
-#ifndef STEPPER_STALL_TIMEOUT_MS
-#define STEPPER_STALL_TIMEOUT_MS 1000 // ms without pulses while target non-zero => stall
-#endif
-#ifndef STEPPER_STALL_MIN_PULSES_PER_INTERVAL
-#define STEPPER_STALL_MIN_PULSES_PER_INTERVAL 1 // minimal pulses within interval to count as movement
+#ifndef HALL_ANALOG_THRESHOLD
+#define HALL_ANALOG_THRESHOLD 2048 // 12-bit ADC scale on ESP32-S3 (0..4095)
 #endif
 
 // =====================
-// Peripherals (optional)
+// HC-SR04 Ultrasonic (ECHO must be 3.3V-safe via voltage divider or 3.3V sensor!)
 // =====================
-
-// Radio (nRF24 / EBYTE E01) default CE/CSN pins (override if needed)
-#ifndef EBYTE_ENABLED
-#define EBYTE_ENABLED 0
-#endif
-#ifndef RADIO_CE_PIN
-#define RADIO_CE_PIN 47
-#endif
-#ifndef RADIO_CSN_PIN
-#define RADIO_CSN_PIN 48
-#endif
-// Use hardware SPI pins for NRF24 (Mega hardware SPI: MOSI=51, MISO=50, SCK=52)
-// Optional IRQ pin for NRF24 (leave defined if wired)
-#ifndef RADIO_IRQ_PIN
-#define RADIO_IRQ_PIN 43
-#endif
-
-// I2C LCD (16x1 büyük font modül; çoğu 16x1 aslında 8x2 adreslemeye sahiptir)
-#ifndef LCD_ENABLED
-#define LCD_ENABLED 1
-#endif
-#ifndef LCD_I2C_ADDR
-#define LCD_I2C_ADDR 0x3F
-#endif
-#ifndef LCD_COLS
-#define LCD_COLS 20
-#endif
-#ifndef LCD_ROWS
-#define LCD_ROWS 4
-#endif
-#ifndef LCD_16X1_SPLIT_ROW
-#define LCD_16X1_SPLIT_ROW 1  // 1: use row split (0,1), 0: use position split (0-7, 8-15)
-#endif
-
-// If only ONE LCD is detected on I2C and it looks like a standard 16x2, auto-promote it to 16x2 mode.
-// This prevents "2x8" look when a 16x2 screen is configured as 16x1.
-#ifndef LCD_AUTO_PROMOTE_16X2_IF_SINGLE
-#define LCD_AUTO_PROMOTE_16X2_IF_SINGLE 1
-#endif
-
-// Single primary I2C LCD (20x4) is expected in this build.
-
-// RFID (MFRC522 - SPI)
-#ifndef RFID_ENABLED
-#define RFID_ENABLED 1
-#endif
-#ifndef RFID_SS_PIN
-#define RFID_SS_PIN 53
-#endif
-#ifndef RFID_RST_PIN
-#define RFID_RST_PIN 49
-#endif
-// When the same tag remains present, allow re-emitting an event after this interval (ms)
-#ifndef RFID_REPEAT_MS
-#define RFID_REPEAT_MS 2000
-#endif
-
-// HC-SR04 Ultrasonic
 #ifndef ULTRA_ENABLED
 #define ULTRA_ENABLED 1
 #endif
 #ifndef ULTRA_TRIG_PIN
-#define ULTRA_TRIG_PIN 4
+#define ULTRA_TRIG_PIN 6
 #endif
 #ifndef ULTRA_ECHO_PIN
-#define ULTRA_ECHO_PIN 5
+#define ULTRA_ECHO_PIN 7
 #endif
 #ifndef ULTRA_MEASURE_INTERVAL_MS
 #define ULTRA_MEASURE_INTERVAL_MS 50
 #endif
 #ifndef ULTRA_PULSE_TIMEOUT_US
-// 10ms pulseIn cap (~172cm range) keeps stepper/heartbeat loop responsive
 #define ULTRA_PULSE_TIMEOUT_US 10000UL
 #endif
 #ifndef AVOID_ENABLE_DEFAULT
