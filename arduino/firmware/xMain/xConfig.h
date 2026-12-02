@@ -239,137 +239,283 @@ static const uint8_t POSE_STAND[SERVO_COUNT_TOTAL] = {90, 90, 90, 90};
 #ifndef AVOID_DISTANCE_CM
 #define AVOID_DISTANCE_CM 25.0f
 #endif
-
-// When closer than this (cm), play a sustained/continuous warning tone
 #ifndef AVOID_CONTINUOUS_CM
 #define AVOID_CONTINUOUS_CM 8.0f
 #endif
 #ifndef AVOID_REVERSE_SPEED
-// Sit/skate modunda engelden kaçma için geri hız (steps/s)
 #define AVOID_REVERSE_SPEED -400.0f
 #endif
 
-// Dual laser pointers (cross lasers)
+// =====================
+// Dual Laser Pointers (Drive via MOSFET/Transistor stage, Default OFF)
+// =====================
 #ifndef LASER_ENABLED
 #define LASER_ENABLED 1
 #endif
 #ifndef LASER1_PIN
-#define LASER1_PIN 6
+#define LASER1_PIN 1
 #endif
 #ifndef LASER2_PIN
-#define LASER2_PIN 7
+#define LASER2_PIN 2
 #endif
 #ifndef LASER_ACTIVE_HIGH
-#define LASER_ACTIVE_HIGH 1  // 1: HIGH opens laser, 0: LOW opens laser
+#define LASER_ACTIVE_HIGH 1
 #endif
 
 // =====================
-// Virtual Menu / Physical IR Remote (optional)
+// Dual Buzzers (Independent ESP32-S3 LEDC Hardware PWM Channels)
 // =====================
-// Virtual menu controller driven via ESP Web UI / JSON ("ir_key", "menu_goto")
+#ifndef BUZZER_ENABLED
+#define BUZZER_ENABLED 1
+#endif
+#ifndef CUTE_BUZZER_LIB_ENABLED
+#define CUTE_BUZZER_LIB_ENABLED 0
+#endif
+#ifndef BUZZER_LOUD_PIN
+#define BUZZER_LOUD_PIN 39
+#endif
+#ifndef BUZZER_QUIET_PIN
+#define BUZZER_QUIET_PIN 40
+#endif
+#ifndef BUZZER_LOUD_ACTIVE
+#define BUZZER_LOUD_ACTIVE 0   // 0 = passive piezo (LEDC tone PWM on BZ1)
+#endif
+#ifndef BUZZER_QUIET_ACTIVE
+#define BUZZER_QUIET_ACTIVE 1  // 1 = active DC buzzer (steady HIGH on BZ2 MOSFET)
+#endif
+#ifndef BUZZER_USE_TONE
+#define BUZZER_USE_TONE 1
+#endif
+#ifndef BUZZER_LEDC_CH_LOUD
+#define BUZZER_LEDC_CH_LOUD 0
+#endif
+#ifndef BUZZER_LEDC_CH_QUIET
+#define BUZZER_LEDC_CH_QUIET 1
+#endif
+#ifndef BUZZER_DISABLE_TONE_WHEN_IR
+#define BUZZER_DISABLE_TONE_WHEN_IR 0
+#endif
+#ifndef BUZZER_REINIT_IR_AFTER_TONE
+#define BUZZER_REINIT_IR_AFTER_TONE 0
+#endif
+
+// =====================
+// DS18B20 1-Wire Temperature Bus (Requires 4.7k pull-up to 3.3V)
+// =====================
+#ifndef DS18_ENABLED
+#define DS18_ENABLED 1
+#endif
+#ifndef DS18_PIN
+#define DS18_PIN 41
+#endif
+#ifndef DS18_POLL_MS
+#define DS18_POLL_MS 5000
+#endif
+#ifndef DS18_OVERHEAT_C
+#define DS18_OVERHEAT_C 60.0f
+#endif
+// Total expected sensor slots on the 1-Wire bus: body, driver, right1, right2, left1, left2, head, extra
+#ifndef DS18_SENSOR_COUNT
+#define DS18_SENSOR_COUNT 8
+#endif
+
+// =====================
+// RFID (MFRC522 over 3.3V Hardware SPI)
+// =====================
+#ifndef RFID_ENABLED
+#define RFID_ENABLED 1
+#endif
+#ifndef RFID_SS_PIN
+#define RFID_SS_PIN 10
+#endif
+#ifndef RFID_RST_PIN
+#define RFID_RST_PIN 14
+#endif
+#ifndef RFID_REPEAT_MS
+#define RFID_REPEAT_MS 2000
+#endif
+
+// =====================
+// I2C 20x4 LCD & Virtual IR Menu
+// =====================
+#ifndef LCD_ENABLED
+#define LCD_ENABLED 1
+#endif
+#ifndef LCD_I2C_ADDR
+#define LCD_I2C_ADDR 0x3F
+#endif
+#ifndef LCD_COLS
+#define LCD_COLS 20
+#endif
+#ifndef LCD_ROWS
+#define LCD_ROWS 4
+#endif
+#ifndef LCD_16X1_SPLIT_ROW
+#define LCD_16X1_SPLIT_ROW 1
+#endif
+#ifndef LCD_AUTO_PROMOTE_16X2_IF_SINGLE
+#define LCD_AUTO_PROMOTE_16X2_IF_SINGLE 1
+#endif
+
 #ifndef IR_ENABLED
 #define IR_ENABLED 1
 #endif
 #ifndef VIRTUAL_MENU_ENABLED
 #define VIRTUAL_MENU_ENABLED IR_ENABLED
 #endif
-// Physical IR receiver hardware (IRremote). Disabled by default when hardware IR is not fitted.
 #ifndef IR_HW_ENABLED
-#define IR_HW_ENABLED 0
+#define IR_HW_ENABLED 1
 #endif
 #ifndef IR_PIN
-// IR receiver OUT pin (used only when IR_HW_ENABLED==1)
-#define IR_PIN 23
+#define IR_PIN 38 // Physical IR receiver OUT (safe GPIO 38; GPIO 48 reserved for NeoPixel)
 #endif
+
 // =====================
-// Dual Buzzer (optional)
+// Optional EBYTE nRF24 Radio (Disabled; GPIO42/47 reassigned to Direct Pan/Tilt Servos)
 // =====================
-// Two physical buzzers: one loud, one quiet.
-#ifndef BUZZER_ENABLED
-#define BUZZER_ENABLED 1
+#ifndef EBYTE_ENABLED
+#define EBYTE_ENABLED 0
 #endif
-#ifndef CUTE_BUZZER_LIB_ENABLED
-// 1: use CuteBuzzerSounds library if installed, 0: use internal fallback sounds.
-#define CUTE_BUZZER_LIB_ENABLED 0
+#ifndef RADIO_CE_PIN
+#define RADIO_CE_PIN 42
 #endif
-#ifndef BUZZER_LOUD_PIN
-#define BUZZER_LOUD_PIN 2 // Hardware mapping: loud -> pin 2
+#ifndef RADIO_CSN_PIN
+#define RADIO_CSN_PIN 47
 #endif
-#ifndef BUZZER_QUIET_PIN
-#define BUZZER_QUIET_PIN 3 // Hardware mapping: quiet -> pin 3
-#endif
-#ifndef BUZZER_USE_TONE
-// 1: use tone() with freq; 0: simple digital on/off
-#define BUZZER_USE_TONE 1
+#ifndef RADIO_IRQ_PIN
+#define RADIO_IRQ_PIN 38
 #endif
 
-// On AVR, IRremote and tone() can share timers; this may break IR reception after a beep.
-// If IR is enabled, prefer disabling `tone()` to avoid timer conflicts that
-// occasionally block IR decoding. This setting can be overridden at build-time
-// by defining `BUZZER_DISABLE_TONE_WHEN_IR` explicitly.
-#ifndef BUZZER_DISABLE_TONE_WHEN_IR
-// Physical IR receiver is disabled in this build (web remote is used),
-// so keep tone() enabled for proper melody playback.
-#define BUZZER_DISABLE_TONE_WHEN_IR 0
+#if EBYTE_ENABLED && !SERVO_USE_PCA9685
+  #if (PIN_PAN == RADIO_CE_PIN || PIN_PAN == RADIO_CSN_PIN || PIN_TILT == RADIO_CE_PIN || PIN_TILT == RADIO_CSN_PIN)
+    #error "EBYTE_ENABLED=1 overlaps direct servo pins GPIO42/47; set SERVO_USE_PCA9685=1 or remap pins"
+  #endif
 #endif
 
-// If tone() is used while physical IR is enabled (BUZZER_DISABLE_TONE_WHEN_IR=0),
-// AVR timers can leave IRremote in a stuck state. Re-initialize IR receiver
-// shortly after tone() finishes only when physical IR hardware is active.
-#ifndef BUZZER_REINIT_IR_AFTER_TONE
-#define BUZZER_REINIT_IR_AFTER_TONE 0
+// =====================
+// IMU & Reflex Safety Thresholds
+// =====================
+#define IMU_I2C_ADDR 0x68
+#ifndef IMU_POLL_MS
+#define IMU_POLL_MS 20 // 50 Hz fresh IMU sampling when driving in skate or telemetry active
 #endif
 
-#ifndef BOOT_BEEP
-// 1: play short beep on boot
-#define BOOT_BEEP 0
+#ifndef IMPACT_TILT_DELTA_DEG
+#define IMPACT_TILT_DELTA_DEG 25.0f
+#endif
+#ifndef IMPACT_G_FORCE_DELTA
+#define IMPACT_G_FORCE_DELTA 4.0f
+#endif
+#ifndef IMPACT_COOLDOWN_MS
+#define IMPACT_COOLDOWN_MS 3000
+#endif
+#ifndef CLIFF_TILT_DEG
+#define CLIFF_TILT_DEG 45.0f
+#endif
+#ifndef CLIFF_TICKS_REQUIRED
+#define CLIFF_TICKS_REQUIRED 2
+#endif
+#ifndef CLIFF_COOLDOWN_MS
+#define CLIFF_COOLDOWN_MS 5000
 #endif
 
-// Boot status screen
-#ifndef BOOT_STATUS_ENABLED
-#define BOOT_STATUS_ENABLED 1
+// =====================
+// Link Safety & Telemetry
+// =====================
+// Single-board HTTP heartbeat timeout (Pi default heartbeat_ms = 800ms; Wi-Fi Keepalive = 800ms)
+#ifndef HEARTBEAT_TIMEOUT_MS
+#define HEARTBEAT_TIMEOUT_MS 4500
 #endif
-#ifndef BOOT_STATUS_STEP_MS
-// Increase step time slightly so boot scanning messages are readable on LCD.
-#define BOOT_STATUS_STEP_MS 800
-#endif
-
-// Boot UI / diagnostics
-#ifndef BOOT_UI_ENABLED
-#define BOOT_UI_ENABLED 1
-#endif
-#ifndef BOOT_SPLASH_MS
-#define BOOT_SPLASH_MS 450
-#endif
-#ifndef BOOT_STATUS_OK_MS
-#define BOOT_STATUS_OK_MS 250
-#endif
-#ifndef BOOT_STATUS_FAIL_MS
-#define BOOT_STATUS_FAIL_MS 1200
+#define TELEMETRY_MIN_INTERVAL_MS 20
+#ifndef BOOT_CALIBRATION_PROMPT
+#define BOOT_CALIBRATION_PROMPT 1
 #endif
 
+// =====================
+// Stepper Kinematics, Skate Balance PID & Hall Closed-Loop PID
+// =====================
+#define SKATE_KP  18.0f
+#define SKATE_KI  0.0f
+#define SKATE_KD  0.8f
+#define SKATE_SPEED_LIMIT 2000.0f
+#define SKATE_INTEGRAL_LIMIT 20.0f
+
+#ifndef STEPPER_PID_KP
+#define STEPPER_PID_KP  1.0f
+#endif
+#ifndef STEPPER_PID_KI
+#define STEPPER_PID_KI  0.0f
+#endif
+#ifndef STEPPER_PID_KD
+#define STEPPER_PID_KD  0.05f
+#endif
+#ifndef STEPPER_PID_INTERVAL_MS
+#define STEPPER_PID_INTERVAL_MS 50
+#endif
+#ifndef STEPPER_PID_MAX_OUTPUT
+#define STEPPER_PID_MAX_OUTPUT SKATE_SPEED_LIMIT
+#endif
+#ifndef STEPPER_PID_INTEGRAL_LIMIT
+#define STEPPER_PID_INTEGRAL_LIMIT 10000.0f
+#endif
+
+#ifndef STEPPER_MOTOR_FULLSTEPS
+#define STEPPER_MOTOR_FULLSTEPS 200
+#endif
+#ifndef GEARBOX_RATIO_NUM
+#define GEARBOX_RATIO_NUM 38
+#endif
+#ifndef GEARBOX_RATIO_DEN
+#define GEARBOX_RATIO_DEN 14
+#endif
+#ifndef MICROSTEP
+#define MICROSTEP 1
+#endif
+#ifndef STEPPER_STEPS_PER_REV
+#define STEPPER_STEPS_PER_REV ((float)STEPPER_MOTOR_FULLSTEPS * (float)MICROSTEP * (1.0f + ((float)GEARBOX_RATIO_NUM / (float)GEARBOX_RATIO_DEN)))
+#endif
+#ifndef STEPPER_HOME_TIMEOUT_MS
+#define STEPPER_HOME_TIMEOUT_MS 10000UL
+#endif
+
+#ifndef STEERING_FORWARD_DEG
+#define STEERING_FORWARD_DEG 20.0f
+#endif
+#ifndef STEERING_INNER_SCALE
+#define STEERING_INNER_SCALE 0.6f
+#endif
+
+#ifndef STEPPER_STALL_TIMEOUT_MS
+#define STEPPER_STALL_TIMEOUT_MS 1000
+#endif
+#ifndef STEPPER_STALL_MIN_PULSES_PER_INTERVAL
+#define STEPPER_STALL_MIN_PULSES_PER_INTERVAL 1
+#endif
 
 // =====================
 // Servos over I2C (PCA9685)
 // =====================
-#ifndef SERVO_USE_PCA9685
-#define SERVO_USE_PCA9685 1   // 1: use PCA9685 over I2C; 0: use Arduino Servo pins
-#endif
+// SERVO_USE_PCA9685 is defined above in Servo System section (default 0: direct GPIO 42/47)
 #ifndef PCA9685_ADDR
 #define PCA9685_ADDR 0x40
 #endif
 #ifndef SERVO_FREQ_HZ
 #define SERVO_FREQ_HZ 50
 #endif
-// Angle to pulse width mapping (typical analog servo)
 #ifndef SERVO_MIN_US
 #define SERVO_MIN_US 500
 #endif
 #ifndef SERVO_MAX_US
 #define SERVO_MAX_US 2500
 #endif
+#ifndef SERVO_LEDC_CH_BASE
+#define SERVO_LEDC_CH_BASE 2 // Channels 0..1 reserved for Buzzers; 2..(2+SERVO_COUNT_TOTAL-1) for direct servos
+#endif
+#ifndef SERVO_LEDC_RES_BITS
+#define SERVO_LEDC_RES_BITS 14 // 16384 ticks @ 50Hz (~1.22 us precision on ESP32-S3)
+#endif
 
-// Guard direct-pin servo mode against hardware pin collisions (PCA channels 6..9 overlap laser/stepper pins 6..9)
+// Guard direct-pin servo mode against ESP32-S3 GPIO conflicts
 #if !SERVO_USE_PCA9685
   #if defined(PIN_STEPPER_ENABLE) && (PIN_PAN == PIN_STEPPER_ENABLE || PIN_TILT == PIN_STEPPER_ENABLE || PIN_PI_SERVO_1 == PIN_STEPPER_ENABLE || PIN_PI_SERVO_2 == PIN_STEPPER_ENABLE)
     #error "SERVO_USE_PCA9685=0 servo pin overlaps PIN_STEPPER_ENABLE; remap servo pins in xConfig.h"
@@ -380,75 +526,60 @@ static const uint8_t POSE_STAND[SERVO_COUNT_TOTAL] = {90, 90, 90, 90};
        PIN_PAN == PIN_STEPPER1_DIR  || PIN_TILT == PIN_STEPPER1_DIR  || PIN_PI_SERVO_1 == PIN_STEPPER1_DIR  || PIN_PI_SERVO_2 == PIN_STEPPER1_DIR)
     #error "SERVO_USE_PCA9685=0 servo pin overlaps stepper pins; remap servo pins in xConfig.h"
   #endif
-  #if LASER_ENABLED && (PIN_PAN == LASER1_PIN || PIN_TILT == LASER1_PIN || PIN_PI_SERVO_1 == LASER1_PIN || PIN_PI_SERVO_2 == LASER1_PIN || \
-                        PIN_PAN == LASER2_PIN || PIN_TILT == LASER2_PIN || PIN_PI_SERVO_1 == LASER2_PIN || PIN_PI_SERVO_2 == LASER2_PIN)
-    #error "SERVO_USE_PCA9685=0 servo pin overlaps laser pins; remap servo pins in xConfig.h"
+  #if (PIN_PAN == I2C_SDA_PIN || PIN_PAN == I2C_SCL_PIN || PIN_TILT == I2C_SDA_PIN || PIN_TILT == I2C_SCL_PIN || \
+       PIN_PI_SERVO_1 == I2C_SDA_PIN || PIN_PI_SERVO_1 == I2C_SCL_PIN || PIN_PI_SERVO_2 == I2C_SDA_PIN || PIN_PI_SERVO_2 == I2C_SCL_PIN)
+    #error "SERVO_USE_PCA9685=0 servo pin overlaps I2C pins (GPIO8/9); remap servo pins in xConfig.h"
+  #endif
+  #if (PIN_PAN == ULTRA_ECHO_PIN || PIN_PAN == ULTRA_TRIG_PIN || PIN_TILT == ULTRA_ECHO_PIN || PIN_TILT == ULTRA_TRIG_PIN)
+    #error "SERVO_USE_PCA9685=0 servo pin overlaps ultrasonic pins; remap servo pins in xConfig.h"
+  #endif
+  #if (PIN_PAN == STATUS_NEOPIXEL_PIN || PIN_TILT == STATUS_NEOPIXEL_PIN || PIN_PAN == IR_PIN || PIN_TILT == IR_PIN)
+    #error "SERVO_USE_PCA9685=0 servo pin overlaps NeoPixel or IR pin; remap servo pins in xConfig.h"
   #endif
 #endif
 
-// NeoPixel (WS2812) removed from this firmware build.
-
-// =====================
-// Hall encoder (optional)
-// =====================
-#ifndef HALL_ENCODER_ENABLED
-#define HALL_ENCODER_ENABLED 1
+// Boot / Status timing
+#ifndef BOOT_BEEP
+#define BOOT_BEEP 0
 #endif
-#ifndef HALL_PIN_0
-#define HALL_PIN_0 30
+#ifndef BOOT_STATUS_ENABLED
+#define BOOT_STATUS_ENABLED 1
 #endif
-#ifndef HALL_PIN_1
-#define HALL_PIN_1 31
+#ifndef BOOT_STATUS_STEP_MS
+#define BOOT_STATUS_STEP_MS 600
 #endif
-#ifndef HALL_DEBOUNCE_MS
-#define HALL_DEBOUNCE_MS 6
+#ifndef BOOT_UI_ENABLED
+#define BOOT_UI_ENABLED 1
 #endif
-
-// Hall sensörleri için manyet/pulse sayısı (varsayılan)
-// Varsayılan: tek manyet (1). Eğer her tekerde farklı sayıda manyet varsa
-// runtime calibrate ile teker başına çarpanı belirleyebilirsiniz.
-// Default pulses-per-rev: set to 4 magnets per wheel
-#ifndef HALL_PULSES_PER_REV
-#define HALL_PULSES_PER_REV 4
+#ifndef BOOT_SPLASH_MS
+#define BOOT_SPLASH_MS 400
+#endif
+#ifndef BOOT_STATUS_OK_MS
+#define BOOT_STATUS_OK_MS 220
+#endif
+#ifndef BOOT_STATUS_FAIL_MS
+#define BOOT_STATUS_FAIL_MS 800
 #endif
 
-// Per-teker alternatif makrolar (isteğe bağlı override)
-#ifndef HALL_PULSES_PER_REV_0
-#define HALL_PULSES_PER_REV_0 HALL_PULSES_PER_REV
-#endif
-#ifndef HALL_PULSES_PER_REV_1
-#define HALL_PULSES_PER_REV_1 HALL_PULSES_PER_REV
-#endif
-
-// Analog Hall sensörü kullanımı için ayarlar
-#ifndef HALL_ANALOG_MODE
-// 0: digitalRead() (Recommended), 1: analogRead() + threshold
-#define HALL_ANALOG_MODE 0
-#endif
-#ifndef HALL_ANALOG_THRESHOLD
-// Analog eşik (0..1023). Sensörün çıkışına göre ayarlayın (varsayılan 512).
-#define HALL_ANALOG_THRESHOLD 512
-#endif
-
-// =====================
-// DS18B20 / OneWire temperature sensors
-// Single-wire bus: connect all DS18B20 devices to this pin (parasite power NOT required/recommended)
-#ifndef DS18_ENABLED
-#define DS18_ENABLED 1
-#endif
-#ifndef DS18_PIN
-#define DS18_PIN 24
-#endif
-#ifndef DS18_POLL_MS
-#define DS18_POLL_MS 5000
-#endif
-// Overheat threshold in Celsius (default)
-#ifndef DS18_OVERHEAT_C
-#define DS18_OVERHEAT_C 60.0f
-#endif
-// Expected number of DS18 devices attached (used for reporting). Default 6 as requested.
-#ifndef DS18_SENSOR_COUNT
-#define DS18_SENSOR_COUNT 8
-#endif
+// NVS / Legacy EEPROM fallback offsets (used only on non-ESP32 targets)
+#define EEPROM_MAGIC 0x42
+#define EEPROM_ADDR_MAGIC   0
+#define EEPROM_ADDR_IMU_OFF 1
+#define EEPROM_ADDR_BUZZER_FREQ_LOUD 9
+#define EEPROM_ADDR_BUZZER_FREQ_QUIET 11
+#define EEPROM_ADDR_BUZZER_FREQ_MAGIC 13
+#define EEPROM_BUZZER_MAGIC 0xA5
+#define EEPROM_ADDR_HALL_MAGIC 100
+#define EEPROM_ADDR_HALL_PPR_0 101
+#define EEPROM_ADDR_HALL_PPR_1 103
+#define EEPROM_HALL_MAGIC 0x5A
+#define EEPROM_ADDR_PID_MAGIC 200
+#define EEPROM_ADDR_PID_KP_0 201
+#define EEPROM_ADDR_PID_KI_0 205
+#define EEPROM_ADDR_PID_KD_0 209
+#define EEPROM_ADDR_PID_KP_1 213
+#define EEPROM_ADDR_PID_KI_1 217
+#define EEPROM_ADDR_PID_KD_1 221
+#define EEPROM_PID_MAGIC 0xA6
 
 #endif // ROBOT_CONFIG_H
