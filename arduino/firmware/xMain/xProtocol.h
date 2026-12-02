@@ -255,7 +255,7 @@ public:
     return false;
   }
 
-  // I2C error & timeout counter reported in telemetry / get_state
+  // I2C error & timeout tracking (ESP32 TwoWire returns status == 5 on bus timeout)
   static void recordI2cError() { i2cErrors++; }
   static void recordWireStatus(uint8_t status) {
     if (status != 0) i2cErrors++;
@@ -276,10 +276,11 @@ private:
   static long currentSeq;
   static bool hasCurrentSeq;
   static uint32_t i2cErrors;
+  static bool wireInitialized;
+  static Print *replyTarget;
 };
 
-// Keep backward-compatible wrapper accepting Flash or const char keys
-static inline String parseJsonStringAfter(const String &line, const char *key){
+static inline String parseJsonStringAfter(const String &line, const char *key) {
   int p = line.indexOf(key);
   if (p < 0) return "";
   p += (int)strlen(key);
@@ -287,9 +288,5 @@ static inline String parseJsonStringAfter(const String &line, const char *key){
   if (e < p) return "";
   return line.substring(p, e);
 }
-
-// Note: `Protocol::buf` is declared in the class but must be defined
-// in a single translation unit to avoid multiple-definition link errors.
-// See xProtocol.cpp for the single-definition.
 
 #endif // ROBOT_PROTOCOL_H
