@@ -622,127 +622,134 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  // PID commands for closed-loop stepper control
-  if (cmd == F("pid_enable")){
+  if (cmd == F("pid_enable")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     bool en = Protocol::parseJsonBoolAfter(line, F("\"enable\":"), false);
+    if (en && robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     robot.steppers.enablePid(id, en);
     Protocol::sendOk(en ? F("pid_enabled") : F("pid_disabled"));
     return;
   }
 
-  if (cmd == F("pid_set")){
+  if (cmd == F("pid_set")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
-    float curKp=0, curKi=0, curKd=0;
+    float curKp = 0, curKi = 0, curKd = 0;
     robot.steppers.getPidGains(id, curKp, curKi, curKd);
-    bool hasKp=false, hasKi=false, hasKd=false, hasTgt=false;
+    bool hasKp = false, hasKi = false, hasKd = false, hasTgt = false;
     float nKp = Protocol::parseJsonFloatAfter(line, F("\"kp\":"), curKp, &hasKp);
     float nKi = Protocol::parseJsonFloatAfter(line, F("\"ki\":"), curKi, &hasKi);
     float nKd = Protocol::parseJsonFloatAfter(line, F("\"kd\":"), curKd, &hasKd);
-    if (hasKp || hasKi || hasKd){
-      robot.steppers.configurePid(id, hasKp?nKp:curKp, hasKi?nKi:curKi, hasKd?nKd:curKd);
+    if (hasKp || hasKi || hasKd) {
+      robot.steppers.configurePid(id, hasKp ? nKp : curKp, hasKi ? nKi : curKi, hasKd ? nKd : curKd);
     }
     float t = Protocol::parseJsonFloatAfter(line, F("\"target\":"), 0.0f, &hasTgt);
-    if (hasTgt){ robot.steppers.setTargetSpeed(id, t); }
+    if (hasTgt) {
+      if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
+      robot.steppers.setTargetSpeed(id, t);
+    }
     Protocol::sendOk(F("pid_set"));
     return;
   }
 
-  if (cmd == F("pid_status")){
+  if (cmd == F("pid_status")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     float measured = robot.steppers.getMeasuredSpeed(id);
     float target = robot.steppers.getPidTarget(id);
     bool stalled = robot.steppers.isStalled(id);
-    SERIAL_IO.print(F("{\"ok\":true,\"id\":"));
-    SERIAL_IO.print(id);
-    SERIAL_IO.print(F(",\"measured\":"));
-    SERIAL_IO.print(measured, 1);
-    SERIAL_IO.print(F(",\"target\":"));
-    SERIAL_IO.print(target, 1);
-    SERIAL_IO.print(F(",\"stalled\":"));
-    SERIAL_IO.print(stalled ? F("true") : F("false"));
-    Protocol::endJsonReply(SERIAL_IO);
+    out.print(F("{\"ok\":true,\"id\":"));
+    out.print(id);
+    out.print(F(",\"measured\":"));
+    out.print(measured, 1);
+    out.print(F(",\"target\":"));
+    out.print(target, 1);
+    out.print(F(",\"stalled\":"));
+    out.print(stalled ? F("true") : F("false"));
+    Protocol::endJsonReply(out);
     return;
   }
 
-  if (cmd == F("pid_save")){
+  if (cmd == F("pid_save")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     robot.steppers.savePidToEeprom(id);
     Protocol::sendOk(F("pid_saved"));
     return;
   }
 
-  if (cmd == F("pid_load")){
+  if (cmd == F("pid_load")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     bool ok = robot.steppers.loadPidFromEeprom(id);
     if (ok) Protocol::sendOk(F("pid_loaded")); else Protocol::sendErr(F("pid_not_saved"));
     return;
   }
 
-  if (cmd == F("pid_clear_stall")){
+  if (cmd == F("pid_clear_stall")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     robot.steppers.clearStall(id);
     Protocol::sendOk(F("stall_cleared"));
     return;
   }
 
-  if (cmd == F("pid_reset")){
+  if (cmd == F("pid_reset")) {
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     robot.steppers.resetPidIntegrator(id);
     Protocol::sendOk(F("pid_reset"));
     return;
   }
 
-  if (cmd == F("calibrate") || cmd == F("cal")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("calibrate") || cmd == F("cal")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     robot.calibrateNeutral();
+    noteManualHeadCommand(90.0f, 90.0f);
     Protocol::sendOk(F("calibrated"));
     return;
   }
-  if (cmd == F("stand")){ robot.setModeStand(); Protocol::sendOk(F("stand")); return; }
-  if (cmd == F("sit")){ robot.setModeSit(); Protocol::sendOk(F("sit")); return; }
+  if (cmd == F("stand")) { robot.setModeStand(); Protocol::sendOk(F("stand")); return; }
+  if (cmd == F("sit")) { robot.setModeSit(); Protocol::sendOk(F("sit")); return; }
 
-  if (cmd == F("imu_read")){
+  if (cmd == F("imu_read")) {
     robot.imu.read();
-    SERIAL_IO.print(F("{\"ok\":true,\"pitch\":"));
-    SERIAL_IO.print(robot.imu.getPitch(), 2);
-    SERIAL_IO.print(F(",\"roll\":"));
-    SERIAL_IO.print(robot.imu.getRoll(), 2);
-    SERIAL_IO.print(F(",\"msg\":\"pitch="));
-    SERIAL_IO.print(robot.imu.getPitch(), 2);
-    SERIAL_IO.print(F(",roll="));
-    SERIAL_IO.print(robot.imu.getRoll(), 2);
-    SERIAL_IO.print('"');
-    Protocol::endJsonReply(SERIAL_IO);
+    out.print(F("{\"ok\":true,\"pitch\":"));
+    out.print(robot.imu.getPitch(), 2);
+    out.print(F(",\"roll\":"));
+    out.print(robot.imu.getRoll(), 2);
+    out.print(F(",\"msg\":\"pitch="));
+    out.print(robot.imu.getPitch(), 2);
+    out.print(F(",roll="));
+    out.print(robot.imu.getRoll(), 2);
+    out.print('"');
+    Protocol::endJsonReply(out);
     return;
   }
 
-  if (cmd == F("imu_cal")){ robot.imu.calibrateLevel(); Protocol::sendOk(F("imu_calibrated")); return; }
+  if (cmd == F("imu_cal")) {
+    robot.imu.calibrateLevel();
+    Protocol::sendOk(F("imu_calibrated"));
+    return;
+  }
 
-  if (cmd == F("drive")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("drive")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
+    if (Protocol::parseJsonBoolAfter(line, F("\"sit\":"), false)) {
+      robot.setModeSit();
+    }
     long v = Protocol::parseJsonLongAfter(line, F("\"value\":"), 0L);
     robot.setDriveCmd((float)v);
     Protocol::sendOk(F("drive_set"));
     return;
   }
 
-  if (cmd == F("eeprom_save")){
-    float p,r;
-    robot.imu.getOffsets(p,r);
-    EEPROM.update(EEPROM_ADDR_MAGIC, EEPROM_MAGIC);
-    EEPROM.put(EEPROM_ADDR_IMU_OFF, p);
-    EEPROM.put(EEPROM_ADDR_IMU_OFF+sizeof(float), r);
+  if (cmd == F("eeprom_save")) {
+    float p = 0.0f, r = 0.0f;
+    robot.imu.getOffsets(p, r);
+    SentryStorage::saveImuOffsets(p, r);
     Protocol::sendOk(F("saved"));
     return;
   }
 
-  if (cmd == F("eeprom_load")){
-    if (EEPROM.read(EEPROM_ADDR_MAGIC)==EEPROM_MAGIC){
-      float p,r;
-      EEPROM.get(EEPROM_ADDR_IMU_OFF,p);
-      EEPROM.get(EEPROM_ADDR_IMU_OFF+sizeof(float),r);
-      robot.imu.setOffsets(p,r);
+  if (cmd == F("eeprom_load")) {
+    float p = 0.0f, r = 0.0f;
+    if (SentryStorage::loadImuOffsets(p, r)) {
+      robot.imu.setOffsets(p, r);
       Protocol::sendOk(F("loaded"));
     } else {
       Protocol::sendErr(F("no_data"));
@@ -750,7 +757,7 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("encoder_calibrate")){
+  if (cmd == F("encoder_calibrate")) {
 #if HALL_ENCODER_ENABLED
     unsigned long dur = (unsigned long)constrain(Protocol::parseJsonLongAfter(line, F("\"duration_ms\":"), 5000L), 500L, 30000L);
     startEncoderCalibration(dur, false);
@@ -761,42 +768,50 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("policy")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("policy")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     int pk = Protocol::findKey(line, F("\"pose\":"));
-    if (pk >= 0){
+    if (pk >= 0) {
       int lb = line.indexOf('[', pk);
       int rb = (lb >= 0) ? line.indexOf(']', lb + 1) : -1;
-      if (lb > 0 && rb > lb){
+      if (lb > 0 && rb > lb) {
         uint8_t pose[SERVO_COUNT_TOTAL];
-        int i=0;
-        String nums=line.substring(lb+1,rb);
+        int i = 0;
+        String nums = line.substring(lb + 1, rb);
         nums += ',';
-        int s=0;
-        for(int k=0;k<nums.length() && i<SERVO_COUNT_TOTAL;k++) if(nums[k]==','){
-          pose[i++] = (uint8_t)constrain(nums.substring(s,k).toInt(),0,180);
-          s=k+1;
+        int s = 0;
+        for (int k = 0; k < (int)nums.length() && i < SERVO_COUNT_TOTAL; k++) {
+          if (nums[k] == ',') {
+            pose[i++] = (uint8_t)constrain(nums.substring(s, k).toInt(), 0, 180);
+            s = k + 1;
+          }
         }
-        if (i==SERVO_COUNT_TOTAL) robot.servos.writePose(pose);
+        // Always enforce mechanical Pan/Tilt angle limits cleanly
+        if (i == SERVO_COUNT_TOTAL) {
+          robot.writePoseLimited(pose);
+          noteManualHeadCommand((float)pose[0], (float)pose[1]);
+        }
       }
     }
 
     int sk = Protocol::findKey(line, F("\"steppers\":"));
-    if (sk >= 0){
+    if (sk >= 0) {
       int ls = line.indexOf('[', sk);
       int rs = (ls >= 0) ? line.indexOf(']', ls + 1) : -1;
-      if (ls > 0 && rs > ls){
-        String nums=line.substring(ls+1,rs);
+      if (ls > 0 && rs > ls) {
+        String nums = line.substring(ls + 1, rs);
         nums += ',';
-        long v[2]={0,0};
-        int i=0;
-        int s=0;
-        for(int k=0;k<nums.length() && i<2;k++) if(nums[k]==','){
-          v[i++] = nums.substring(s,k).toInt();
-          s=k+1;
+        long v[2] = {0, 0};
+        int i = 0;
+        int s = 0;
+        for (int k = 0; k < (int)nums.length() && i < 2; k++) {
+          if (nums[k] == ',') {
+            v[i++] = nums.substring(s, k).toInt();
+            s = k + 1;
+          }
         }
-        if (i>=1) robot.steppers.setSpeedOne(0, (float)v[0]);
-        if (i>=2) robot.steppers.setSpeedOne(1, (float)v[1]);
+        if (i >= 1) robot.steppers.setSpeedOne(0, (float)v[0]);
+        if (i >= 2) robot.steppers.setSpeedOne(1, (float)v[1]);
       }
     }
 
@@ -804,8 +819,8 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("track")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("track")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     float tilt = robot.servos.getTarget(1);
     float pan  = robot.servos.getTarget(0);
     bool hasT = false, hasP = false, hasD = false;
@@ -819,42 +834,55 @@ static inline void handleJson(const String &line) {
     if (hasP) pan = pVal;
 
     long drive = Protocol::parseJsonLongAfter(line, F("\"drive\":"), 0L, &hasD);
-    if (hasT || hasP) robot.head(tilt, pan);
+    if (hasT || hasP) {
+      robot.head(tilt, pan);
+      noteManualHeadCommand(pan, tilt);
+    }
     if (hasD) robot.setDriveCmd((float)drive);
     Protocol::sendOk(F("track_ack"));
     return;
   }
 
-  if (cmd == F("get_state")){
+  if (cmd == F("get_state")) {
     robot.imu.read();
-    SERIAL_IO.print(F("{\"ok\":true,\"mode\":"));
-    SERIAL_IO.print(robot.getMode()==MODE_HEAD_TRACK ? F("\"stand\"") : F("\"sit\""));
-    SERIAL_IO.print(F(",\"estop\":"));
-    SERIAL_IO.print(robot.isEstopped() ? F("true") : F("false"));
-    SERIAL_IO.print(F(",\"i2c_errors\":"));
-    SERIAL_IO.print((unsigned long)Protocol::getI2cErrorCount());
-    SERIAL_IO.print(F(",\"pitch\":"));
-    SERIAL_IO.print(robot.imu.getPitch(), 2);
-    SERIAL_IO.print(F(",\"roll\":"));
-    SERIAL_IO.print(robot.imu.getRoll(), 2);
-    SERIAL_IO.print(F(",\"pose\":["));
-    for (int i=0;i<SERVO_COUNT_TOTAL;i++){
-      if(i) SERIAL_IO.print(',');
-      SERIAL_IO.print((int)robot.servos.get(i));
+    char ledHex[10] = {0};
+    g_statusLed.currentHexColor(ledHex, sizeof(ledHex));
+    out.print(F("{\"ok\":true,\"mode\":"));
+    out.print(robot.getMode() == MODE_HEAD_TRACK ? F("\"stand\"") : F("\"sit\""));
+    out.print(F(",\"estop\":"));
+    out.print(robot.isEstopped() ? F("true") : F("false"));
+    out.print(F(",\"servo_pca9685\":"));
+    out.print(SERVO_USE_PCA9685 ? F("true") : F("false"));
+    out.print(F(",\"pca9685_ok\":"));
+    out.print(robot.servos.driverOk() ? F("true") : F("false"));
+    out.print(F(",\"i2c_errors\":"));
+    out.print((unsigned long)Protocol::getI2cErrorCount());
+    out.print(F(",\"pitch\":"));
+    out.print(robot.imu.getPitch(), 2);
+    out.print(F(",\"roll\":"));
+    out.print(robot.imu.getRoll(), 2);
+    out.print(F(",\"pose\":["));
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
+      if (i) out.print(',');
+      out.print((int)robot.servos.get(i));
     }
-    SERIAL_IO.print(F("],\"stepper_pos\":["));
-    SERIAL_IO.print(robot.steppers.pos1());
-    SERIAL_IO.print(',');
-    SERIAL_IO.print(robot.steppers.pos2());
-    SERIAL_IO.print(']');
-    Protocol::endJsonReply(SERIAL_IO);
+    out.print(F("],\"stepper_pos\":["));
+    out.print(robot.steppers.pos1());
+    out.print(',');
+    out.print(robot.steppers.pos2());
+    out.print(F("],\"led_state\":\""));
+    out.print(g_statusLed.stateCode());
+    out.print(F("\",\"led_color\":\""));
+    out.print(ledHex);
+    out.print('"');
+    Protocol::endJsonReply(out);
     return;
   }
 
-  if (cmd == F("telemetry_start")){
+  if (cmd == F("telemetry_start")) {
     bool hasInt = false;
     long v = Protocol::parseJsonLongAfter(line, F("\"interval_ms\":"), (long)telemetryInterval, &hasInt);
-    if (hasInt && v > 0){
+    if (hasInt && v > 0) {
       telemetryInterval = max((unsigned long)TELEMETRY_MIN_INTERVAL_MS, (unsigned long)v);
     }
     telemetryOn = true;
@@ -863,15 +891,19 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("telemetry_stop")){ telemetryOn=false; Protocol::sendOk(F("telemetry_off")); return; }
+  if (cmd == F("telemetry_stop")) {
+    telemetryOn = false;
+    Protocol::sendOk(F("telemetry_off"));
+    return;
+  }
 
-  if (cmd == F("tune")){
+  if (cmd == F("tune")) {
     bool hasServoSpd = false;
     float sSpd = Protocol::parseJsonFloatAfter(line, F("\"servo_speed\":"), 0.0f, &hasServoSpd);
     if (hasServoSpd && sSpd > 0.0f) robot.setServoSpeed(sSpd);
 
     int pStart = -1, pEnd = -1;
-    if (Protocol::findObjectBounds(line, F("\"pid\":"), pStart, pEnd)){
+    if (Protocol::findObjectBounds(line, F("\"pid\":"), pStart, pEnd)) {
       float kp = 0, ki = 0, kd = 0;
       robot.steppers.getPidGains(0, kp, ki, kd);
       kp = Protocol::parseJsonFloatAfter(line, F("\"kp\":"), kp, nullptr, pStart, pEnd);
@@ -882,7 +914,7 @@ static inline void handleJson(const String &line) {
     }
 
     int sStart = -1, sEnd = -1;
-    if (Protocol::findObjectBounds(line, F("\"skate\":"), sStart, sEnd)){
+    if (Protocol::findObjectBounds(line, F("\"skate\":"), sStart, sEnd)) {
       float skp = 0, ski = 0, skd = 0;
       robot.getSkateGains(skp, ski, skd);
       float smax = robot.getSkateSpeedLimit();
@@ -898,23 +930,23 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("liveliness")){
+  if (cmd == F("liveliness")) {
     bool enable = Protocol::parseJsonBoolAfter(line, F("\"enable\":"), false);
-    if (!enable){
+    if (!enable) {
       g_livOn = false;
       if (!robot.isEstopped()) robot.head(g_livTiltC, g_livPanC);
       Protocol::sendOk(F("liveliness_off"));
       return;
     }
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
-    bool hasAmp=false, hasPer=false, hasPan=false, hasTilt=false;
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
+    bool hasAmp = false, hasPer = false, hasPan = false, hasTilt = false;
     float amp = Protocol::parseJsonFloatAfter(line, F("\"amplitude_deg\":"), g_livAmp, &hasAmp);
     long per = Protocol::parseJsonLongAfter(line, F("\"period_ms\":"), (long)g_livPeriodMs, &hasPer);
     float panC = Protocol::parseJsonFloatAfter(line, F("\"pan_center\":"), g_livPanC, &hasPan);
     float tiltC = Protocol::parseJsonFloatAfter(line, F("\"tilt_center\":"), g_livTiltC, &hasTilt);
-    if (hasAmp)  g_livAmp = amp;
+    if (hasAmp) g_livAmp = amp;
     if (hasPer && per > 0) g_livPeriodMs = (unsigned long)per;
-    if (hasPan)  g_livPanC = panC;
+    if (hasPan) g_livPanC = panC;
     if (hasTilt) g_livTiltC = tiltC;
     g_livMicro = (Protocol::parseJsonStringAfter(line, F("\"mode\":")) == F("micro"));
     g_livOn = true;
