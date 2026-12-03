@@ -10,8 +10,14 @@
 
 class RfidReader {
 public:
-  void begin(uint8_t ssPin, uint8_t rstPin){
+  void begin(uint8_t ssPin, uint8_t rstPin) {
+    pinMode(ssPin, OUTPUT);
+    digitalWrite(ssPin, HIGH);
+#if defined(ARDUINO_ARCH_ESP32)
+    SPI.begin(SPI_SCK_PIN, SPI_MISO_PIN, SPI_MOSI_PIN, ssPin);
+#else
     SPI.begin();
+#endif
     _mfrc = new MFRC522(ssPin, rstPin);
     _mfrc->PCD_Init();
     _lastUid = "";
@@ -19,8 +25,8 @@ public:
     _lastEventMs = 0;
   }
 
-  // Returns true when a new UID is read.
-  bool poll(){
+  // Returns true when a new (or repeat-interval-expired) UID is read.
+  bool poll() {
     if (!_mfrc) return false;
     if (!_mfrc->PICC_IsNewCardPresent() || !_mfrc->PICC_ReadCardSerial()) return false;
 
@@ -29,11 +35,8 @@ public:
     bool isNew = false;
     if (uid != _lastUid) {
       isNew = true;
-    } else {
-      // same UID present; allow re-emitting event after RFID_REPEAT_MS
-      if ((long)(now - _lastEventMs) >= (long)RFID_REPEAT_MS) {
-        isNew = true;
-      }
+    } else if ((long)(now - _lastEventMs) >= (long)RFID_REPEAT_MS) {
+      isNew = true;
     }
 
     _lastUid = uid;
@@ -42,7 +45,7 @@ public:
     _mfrc->PICC_HaltA();
     _mfrc->PCD_StopCrypto1();
 
-    if (isNew){
+    if (isNew) {
       _lastEventMs = now;
       return true;
     }
@@ -52,9 +55,9 @@ public:
   const String &lastUid() const { return _lastUid; }
 
 private:
-  static String uidToHex(const MFRC522::Uid &u){
+  static String uidToHex(const MFRC522::Uid &u) {
     String s;
-    for (byte i = 0; i < u.size; i++){
+    for (byte i = 0; i < u.size; i++) {
       if (u.uidByte[i] < 16) s += "0";
       s += String(u.uidByte[i], HEX);
     }
