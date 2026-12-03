@@ -233,15 +233,15 @@ struct BuzzerNote {
 
 class BuzzerSongPlayer {
 public:
-  void begin(BuzzerPair *pair){
+  void begin(BuzzerPair *pair) {
     _pair = pair;
     stop();
   }
 
-  void setDefaultOut(BuzzerOut out){ _defaultOut = out; }
+  void setDefaultOut(BuzzerOut out) { _defaultOut = out; }
   BuzzerOut defaultOut() const { return _defaultOut; }
 
-  void play(const String &name, BuzzerOut out){
+  void play(const String &name, BuzzerOut out) {
     const BuzzerNote *song = nullptr;
     uint8_t len = 0;
     if (!resolveSong(name, song, len)) return;
@@ -254,9 +254,9 @@ public:
     _nextMs = 0;
   }
 
-  void playDefault(const String &name){ play(name, _defaultOut); }
+  void playDefault(const String &name) { play(name, _defaultOut); }
 
-  void stop(){
+  void stop() {
     _state = IDLE;
     _song = nullptr;
     _len = 0;
@@ -266,23 +266,27 @@ public:
 
   bool isPlaying() const { return _state != IDLE && _song != nullptr && _len > 0; }
 
-  void update(){
+  void update() {
     if (_state == IDLE || !_pair || !_song || _len == 0) return;
 
     unsigned long now = millis();
-    if (_nextMs != 0 && now < _nextMs) return;
+    if (_nextMs != 0 && (long)(now - _nextMs) < 0) return;
 
-    if (_idx >= _len){
+    if (_idx >= _len) {
       stop();
       return;
     }
 
     BuzzerNote n;
+#if defined(ARDUINO_ARCH_AVR)
     n.freq = pgm_read_word(&_song[_idx].freq);
     n.durMs = pgm_read_word(&_song[_idx].durMs);
     n.gapMs = pgm_read_word(&_song[_idx].gapMs);
+#else
+    n = _song[_idx];
+#endif
 
-    if (n.freq > 0 && n.durMs > 0){
+    if (n.freq > 0 && n.durMs > 0) {
       _pair->beepOn(_out, n.freq, n.durMs);
       _nextMs = now + (unsigned long)n.durMs + (unsigned long)n.gapMs;
     } else {
@@ -296,12 +300,11 @@ private:
 
   static bool resolveSong(const String &name, const BuzzerNote *&outSong, uint8_t &outLen);
 
-  // Minimal melodies: short and distinctive (passive buzzer).
-  static const BuzzerNote SONG_WALLE[] PROGMEM;
-  static const BuzzerNote SONG_BB8[] PROGMEM;
-  static const BuzzerNote SONG_BB8_1[] PROGMEM;
-  static const BuzzerNote SONG_BB8_2[] PROGMEM;
-  static const BuzzerNote SONG_BB8_3[] PROGMEM;
+  static const BuzzerNote SONG_WALLE[];
+  static const BuzzerNote SONG_BB8[];
+  static const BuzzerNote SONG_BB8_1[];
+  static const BuzzerNote SONG_BB8_2[];
+  static const BuzzerNote SONG_BB8_3[];
 
   BuzzerPair *_pair{nullptr};
   const BuzzerNote *_song{nullptr};
@@ -313,44 +316,45 @@ private:
   State _state{IDLE};
 };
 
-// Definitions
-const BuzzerNote BuzzerSongPlayer::SONG_WALLE[] PROGMEM = {
+inline const BuzzerNote BuzzerSongPlayer::SONG_WALLE[] = {
   {880, 80, 30}, {0, 0, 40}, {1319, 120, 50}, {988, 90, 80}, {1175, 140, 60},
   {0, 0, 70}, {784, 120, 40}, {988, 160, 100},
 };
 
-const BuzzerNote BuzzerSongPlayer::SONG_BB8[] PROGMEM = {
+inline const BuzzerNote BuzzerSongPlayer::SONG_BB8[] = {
   {1100, 50, 20}, {1245, 50, 20}, {1320, 60, 30}, {0, 0, 40},
   {980, 80, 30}, {1320, 60, 40}, {0, 0, 60}, {1200, 80, 120},
 };
 
-const BuzzerNote BuzzerSongPlayer::SONG_BB8_1[] PROGMEM = {
-  {1200, 40, 10}, {1400, 40, 10}, {1600, 40, 10}, {0, 0, 50}, 
+inline const BuzzerNote BuzzerSongPlayer::SONG_BB8_1[] = {
+  {1200, 40, 10}, {1400, 40, 10}, {1600, 40, 10}, {0, 0, 50},
   {1150, 60, 10}, {1300, 60, 10},
 };
-const BuzzerNote BuzzerSongPlayer::SONG_BB8_2[] PROGMEM = {
+
+inline const BuzzerNote BuzzerSongPlayer::SONG_BB8_2[] = {
   {880, 60, 10}, {0, 0, 20}, {1500, 40, 0}, {1100, 50, 20},
   {1700, 40, 0}, {1200, 60, 0},
 };
-const BuzzerNote BuzzerSongPlayer::SONG_BB8_3[] PROGMEM = {
+
+inline const BuzzerNote BuzzerSongPlayer::SONG_BB8_3[] = {
   {1500, 30, 5}, {1600, 30, 5}, {1700, 30, 5}, {1500, 100, 10},
   {1200, 40, 5}, {1300, 40, 5},
 };
 
-inline bool BuzzerSongPlayer::resolveSong(const String &name, const BuzzerNote *&outSong, uint8_t &outLen){
-  if (name.equalsIgnoreCase("walle") || name.equalsIgnoreCase("wall-e")){
+inline bool BuzzerSongPlayer::resolveSong(const String &name, const BuzzerNote *&outSong, uint8_t &outLen) {
+  if (name.equalsIgnoreCase("walle") || name.equalsIgnoreCase("wall-e")) {
     outSong = SONG_WALLE;
     outLen = (uint8_t)(sizeof(SONG_WALLE) / sizeof(SONG_WALLE[0]));
     return true;
   }
-  if (name.equalsIgnoreCase("bb8") || name.equalsIgnoreCase("bb-8")){
+  if (name.equalsIgnoreCase("bb8") || name.equalsIgnoreCase("bb-8")) {
     outSong = SONG_BB8;
     outLen = (uint8_t)(sizeof(SONG_BB8) / sizeof(SONG_BB8[0]));
     return true;
   }
-  if (name.indexOf("bb8_1")>=0){ outSong = SONG_BB8_1; outLen = sizeof(SONG_BB8_1)/sizeof(BuzzerNote); return true; }
-  if (name.indexOf("bb8_2")>=0){ outSong = SONG_BB8_2; outLen = sizeof(SONG_BB8_2)/sizeof(BuzzerNote); return true; }
-  if (name.indexOf("bb8_3")>=0){ outSong = SONG_BB8_3; outLen = sizeof(SONG_BB8_3)/sizeof(BuzzerNote); return true; }
+  if (name.indexOf("bb8_1") >= 0) { outSong = SONG_BB8_1; outLen = sizeof(SONG_BB8_1) / sizeof(BuzzerNote); return true; }
+  if (name.indexOf("bb8_2") >= 0) { outSong = SONG_BB8_2; outLen = sizeof(SONG_BB8_2) / sizeof(BuzzerNote); return true; }
+  if (name.indexOf("bb8_3") >= 0) { outSong = SONG_BB8_3; outLen = sizeof(SONG_BB8_3) / sizeof(BuzzerNote); return true; }
   return false;
 }
 
