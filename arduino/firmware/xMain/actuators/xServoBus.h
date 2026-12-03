@@ -279,109 +279,182 @@ private:
   }
 
 #if SERVO_USE_PCA9685
-  // Minimal PCA9685 driver (no external lib) for 50Hz servo pulses
-  // Registers
   static constexpr uint8_t MODE1 = 0x00;
+  static constexpr uint8_t MODE2 = 0x01;
   static constexpr uint8_t PRESCALE = 0xFE;
   static constexpr uint8_t LED0_ON_L = 0x06;
+  static constexpr uint8_t ALL_LED_OFF_H = 0xFD;
+
   bool i2cPing() const {
     Wire.beginTransmission(PCA9685_ADDR);
     uint8_t st = Wire.endTransmission();
     Protocol::pollWireTimeout();
     return (st == 0);
   }
-  void i2cWrite8(uint8_t reg, uint8_t val){
+  void i2cWrite8(uint8_t reg, uint8_t val) {
     Wire.beginTransmission(PCA9685_ADDR);
     Wire.write(reg);
     Wire.write(val);
     Protocol::recordWireStatus(Wire.endTransmission());
   }
-  uint8_t i2cRead8(uint8_t reg){
+  uint8_t i2cRead8(uint8_t reg) {
     Wire.beginTransmission(PCA9685_ADDR);
     Wire.write(reg);
     Protocol::recordWireStatus(Wire.endTransmission());
     Wire.requestFrom((int)PCA9685_ADDR, 1);
     Protocol::pollWireTimeout();
-    return Wire.available()?Wire.read():0;
+    return Wire.available() ? Wire.read() : 0;
   }
-  void setPwmFreq(float hz){
-    // prescale = round(25MHz / (4096*hz)) - 1
-    float prescaleval = 25000000.0f; prescaleval /= 4096.0f; prescaleval /= hz; prescaleval -= 1.0f;
+  void setPwmFreq(float hz) {
+    float prescaleval = 25000000.0f / 4096.0f / hz - 1.0f;
     uint8_t prescale = (uint8_t)floor(prescaleval + 0.5f);
-    uint8_t oldmode = i2cRead8(MODE1);
-    uint8_t sleep = (oldmode & 0x7F) | 0x10; // sleep
-    i2cWrite8(MODE1, sleep);
+    i2cWrite8(MODE1, 0x11); // SLEEP=1, ALLCALL=1 (required before writing PRESCALE)
     i2cWrite8(PRESCALE, prescale);
-    i2cWrite8(MODE1, oldmode);
+    i2cWrite8(MODE1, 0x21); // AI=1, ALLCALL=1, SLEEP=0 (wake 25MHz osc)
     delay(5);
-    i2cWrite8(MODE1, oldmode | 0xA1); // auto-increment + allcall
+    i2cWrite8(MODE1, 0xA1); // RESTART=1, AI=1, ALLCALL=1
   }
-  void setPwm(uint8_t ch, uint16_t on, uint16_t off){
-    uint8_t reg = LED0_ON_L + 4*ch;
-    Wire.beginTransmission(PCA9685_ADDR);
-    Wire.write(reg);
-    Wire.write(on & 0xFF); Wire.write(on >> 8);
-    Wire.write(off & 0xFF); Wire.write(off >> 8);
-    Protocol::recordWireStatus(Wire.endTransmission());
+  void setPwm(uint8_t ch, uint16_t on, uint16_t off) {
+    uint8_t reg = LED0_ON_L + 4 * ch;
+    // Write each register explicitly so clones or resets never depend solely on AI burst
+    i2cWrite8(reg,     (uint8_t)(on & 0xFF));
+    i2cWrite8(reg + 1, (uint8_t)((on >> 8) & 0x0F));
+    i2cWrite8(reg + 2, (uint8_t)(off & 0xFF));
+    i2cWrite8(reg + 3, (uint8_t)((off >> 8) & 0x0F));
   }
-  void channelFullOff(uint8_t ch){
-    uint8_t reg = LED0_ON_L + 4*ch;
-    Wire.beginTransmission(PCA9685_ADDR);
-    Wire.write(reg);
-    // ON=0, OFF full-off bit set
-    Wire.write(0x00); Wire.write(0x00);
-    Wire.write(0x00); Wire.write(0x10);
-    Protocol::recordWireStatus(Wire.endTransmission());
+  void channelFullOff(uint8_t ch) {
+    uint8_t reg = LED0_ON_L + 4 * ch;
+    i2cWrite8(reg,     0x00);
+    i2cWrite8(reg + 1, 0x00);
+    i2cWrite8(reg + 2, 0x00);
+    i2cWrite8(reg + 3, 0x10);
   }
-  uint16_t usToTicks(int us){
-    // For 50Hz: period = 20000us, ticks = us/20000 * 4096 = us * 0.2048
-    // To avoid float at runtime, do scaled integer math
-    long ticks = (long)us * 4096L / 20000L; if (ticks<0) ticks=0; if (ticks>4095) ticks=4095; return (uint16_t)ticks;
+  uint16_t usToTicks(int us) {
+    long ticks = (long)us * 4096L / 20000L;
+    if (ticks < 0) ticks = 0;
+    if (ticks > 4095) ticks = 4095;
+    return (uint16_t)ticks;
   }
-  void angleWrite(uint8_t ch, int deg){
+  void angleWrite(uint8_t ch, int deg) {
     deg = constrain(deg, 0, 180);
     int us = SERVO_MIN_US + (int)((long)(SERVO_MAX_US - SERVO_MIN_US) * deg / 180L);
     uint16_t off = usToTicks(us);
     setPwm(ch, 0, off);
   }
-  void beginDriver(){
-    if (driverReady) return;
-    Wire.begin();
-#if defined(ARDUINO_ARCH_AVR)
-    // Avoid hard lock if a device disappears or bus glitches; auto-reset on
-    // timeout so other I2C peripherals (LCD) keep working after a stuck slave.
-    Wire.setWireTimeout(I2C_WIRE_TIMEOUT_US, true);
-#endif
+  void beginDriver() {
+    if (driverReady && driverPresent) {
+      // Recover if chip had a brownout / reset back into SLEEP mode
+      uint8_t m1 = i2cRead8(MODE1);
+      if ((m1 & 0x10) == 0) return;
+      driverReady = false;
+    }
+    unsigned long now = millis();
+    if (_triedInit && (unsigned long)(now - _lastRetryMs) < 1000UL) return;
+    _triedInit = true;
+    _lastRetryMs = now;
+
+    Protocol::beginWire();
     driverPresent = i2cPing();
-    if (!driverPresent){
-      driverReady = true; // initialized but unavailable -> keep writes as no-op
+    if (!driverPresent) {
+      // Leave driverReady false so later power-up / reconnect recovers automatically
+      driverReady = false;
       return;
     }
-    i2cWrite8(MODE1, 0x00);
-    delay(5);
+    i2cWrite8(MODE2, 0x04);          // OUTDRV=1 totem-pole push-pull output stage
+    i2cWrite8(ALL_LED_OFF_H, 0x00);  // Clear any latched global FULL_OFF
     setPwmFreq(SERVO_FREQ_HZ);
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) _lastWritten[i] = -1;
     driverReady = true;
   }
-  void rawWrite(int index, int deg){
+  void rawWrite(int index, int deg) {
+    if (!hasValidPin(index)) return;
+    if (!driverOk()) beginDriver();
     if (!driverOk()) return;
-    angleWrite(pinMap[index], deg);
+    angleWrite((uint8_t)pinMap[index], deg);
   }
-  bool driverReady=false;
-  bool driverPresent=false;
+  bool driverReady{false};
+  bool driverPresent{false};
+  bool _triedInit{false};
+  unsigned long _lastRetryMs{0};
+#elif SERVO_NATIVE_ESP32_LEDC
+  bool ledcAttached[SERVO_COUNT_TOTAL] = {false, false, false, false};
+  bool nativeReady{true};
+
+  static uint32_t degToLedcDuty(int deg) {
+    deg = constrain(deg, 0, 180);
+    int us = SERVO_MIN_US + (int)((long)(SERVO_MAX_US - SERVO_MIN_US) * deg / 180L);
+    uint64_t num = (uint64_t)us * (1ULL << SERVO_LEDC_RES_BITS) * (uint64_t)SERVO_FREQ_HZ;
+    return (uint32_t)(num / 1000000ULL);
+  }
+
+  bool attachNativePin(int index) {
+    if (!hasValidPin(index)) return false;
+    if (ledcAttached[index]) return true;
+    uint8_t ch = (uint8_t)(SERVO_LEDC_CH_BASE + index);
+    bool ok = ledcAttachChannel((uint8_t)pinMap[index], (uint32_t)SERVO_FREQ_HZ, SERVO_LEDC_RES_BITS, ch);
+    ledcAttached[index] = ok;
+    SERIAL_IO.print(F("{\"info\":\"servo_pwm_attach\",\"idx\":"));
+    SERIAL_IO.print(index);
+    SERIAL_IO.print(F(",\"pin\":"));
+    SERIAL_IO.print((int)pinMap[index]);
+    SERIAL_IO.print(F(",\"ch\":"));
+    SERIAL_IO.print((int)ch);
+    SERIAL_IO.print(F(",\"ok\":"));
+    SERIAL_IO.print(ok ? F("true") : F("false"));
+    SERIAL_IO.println('}');
+    return ok;
+  }
+
+  void detachNativePin(int index) {
+    if (!hasValidPin(index) || !ledcAttached[index]) return;
+    ledcWrite((uint8_t)pinMap[index], 0);
+    ledcDetach((uint8_t)pinMap[index]);
+    ledcAttached[index] = false;
+  }
+
+  void beginDriver() {
+    int validCount = 0;
+    int okCount = 0;
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
+      if (!hasValidPin(i)) continue;
+      validCount++;
+      if (attachNativePin(i)) {
+        okCount++;
+        ledcWrite((uint8_t)pinMap[i], degToLedcDuty((int)targets[i]));
+      }
+    }
+    nativeReady = (validCount == 0 || okCount > 0);
+  }
+
+  void rawWrite(int index, int deg) {
+    if (!hasValidPin(index)) return;
+    if (!ledcAttached[index] && !attachNativePin(index)) return;
+    ledcWrite((uint8_t)pinMap[index], degToLedcDuty(deg));
+  }
 #else
-  Servo servos[SERVO_COUNT_TOTAL];
-  void beginDriver(){ /* no-op for direct Servo */ for (int i=0;i<SERVO_COUNT_TOTAL;i++){ servos[i].attach(pinMap[i]); servos[i].write((int)targets[i]); } }
-  void rawWrite(int index, int deg){ servos[index].write((int)deg); }
+  mutable Servo servos[SERVO_COUNT_TOTAL];
+  void beginDriver() {
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
+      if (!hasValidPin(i)) continue;
+      servos[i].attach(pinMap[i], SERVO_MIN_US, SERVO_MAX_US);
+      servos[i].write((int)targets[i]);
+    }
+  }
+  void rawWrite(int index, int deg) {
+    if (!hasValidPin(index)) return;
+    if (!servos[index].attached()) servos[index].attach(pinMap[index], SERVO_MIN_US, SERVO_MAX_US);
+    servos[index].write(deg);
+  }
 #endif
   float currents[SERVO_COUNT_TOTAL] = {0};
   float targets[SERVO_COUNT_TOTAL]  = {0};
   int16_t _lastWritten[SERVO_COUNT_TOTAL] = {-1, -1, -1, -1};
-  float speed = SPEED_DEG_PER_S; // deg/s
-  float _savedSpeed = SPEED_DEG_PER_S;
-  bool _hasSavedSpeed = false;
-  bool _estopped = false;
-  unsigned long lastUpdate=0;
-  uint8_t pinMap[SERVO_COUNT_TOTAL] = {0};
+  float speed{SPEED_DEG_PER_S};
+  float _savedSpeed{SPEED_DEG_PER_S};
+  bool _hasSavedSpeed{false};
+  bool _estopped{false};
+  unsigned long lastUpdate{0};
+  int8_t pinMap[SERVO_COUNT_TOTAL] = {-1, -1, -1, -1};
 };
 
 #endif // ROBOT_SERVO_BUS_H
