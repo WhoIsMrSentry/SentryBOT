@@ -347,49 +347,49 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("rfid_last")){
+  if (cmd == F("rfid_last")) {
 #if RFID_ENABLED
-    SERIAL_IO.print(F("{\"ok\":true,\"rfid\":\""));
-    Protocol::printEscaped(SERIAL_IO, g_lastRfid);
-    SERIAL_IO.print('"');
-    Protocol::endJsonReply(SERIAL_IO);
+    out.print(F("{\"ok\":true,\"rfid\":\""));
+    Protocol::printEscaped(out, g_lastRfid);
+    out.print('"');
+    Protocol::endJsonReply(out);
 #else
     Protocol::sendErr(F("rfid_disabled"));
 #endif
     return;
   }
 
-  if (cmd == F("ultra_read")){
+  if (cmd == F("ultra_read")) {
 #if ULTRA_ENABLED
-    SERIAL_IO.print(F("{\"ok\":true,\"cm\":"));
-    if (isnan(g_ultraCm)) SERIAL_IO.print(F("null"));
-    else SERIAL_IO.print(g_ultraCm, 1);
-    Protocol::endJsonReply(SERIAL_IO);
+    out.print(F("{\"ok\":true,\"cm\":"));
+    if (isnan(g_ultraCm)) out.print(F("null"));
+    else out.print(g_ultraCm, 1);
+    Protocol::endJsonReply(out);
 #else
     Protocol::sendErr(F("ultra_disabled"));
 #endif
     return;
   }
 
-  if (cmd == F("temp_read")){
+  if (cmd == F("temp_read")) {
 #if DS18_ENABLED
     g_ds18.forceRead();
-    SERIAL_IO.print(F("{\"ok\":true,\"temps\":["));
-    for (int i=0; i<DS18_SENSOR_COUNT; i++){
-      if (i > 0) SERIAL_IO.print(',');
+    out.print(F("{\"ok\":true,\"temps\":["));
+    for (int i = 0; i < DS18_SENSOR_COUNT; i++) {
+      if (i > 0) out.print(',');
       float t = g_ds18.tempC(i);
-      if (isnan(t)) SERIAL_IO.print(F("null"));
-      else SERIAL_IO.print(t, 1);
+      if (isnan(t)) out.print(F("null"));
+      else out.print(t, 1);
     }
-    SERIAL_IO.print(']');
-    Protocol::endJsonReply(SERIAL_IO);
+    out.print(']');
+    Protocol::endJsonReply(out);
 #else
     Protocol::sendErr(F("ds18_disabled"));
 #endif
     return;
   }
 
-  if (cmd == F("avoid")){
+  if (cmd == F("avoid")) {
 #if ULTRA_ENABLED
     g_avoidEnable = Protocol::parseJsonBoolAfter(line, F("\"enable\":"), false);
     Protocol::sendOk(g_avoidEnable ? F("avoid_on") : F("avoid_off"));
@@ -399,17 +399,17 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("laser")){
+  if (cmd == F("laser")) {
 #if LASER_ENABLED
-    if (robot.isEstopped() && Protocol::parseJsonBoolAfter(line, F("\"on\":"), false)){
+    if (robot.isEstopped() && Protocol::parseJsonBoolAfter(line, F("\"on\":"), false)) {
       Protocol::sendErr(F("estopped"));
       return;
     }
     bool both = Protocol::parseJsonBoolAfter(line, F("\"both\":"), false);
     int id = (int)Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L);
-    if (Protocol::parseJsonBoolAfter(line, F("\"on\":"), false)){
-      if (both){ g_lasers.bothOn(); Protocol::sendOk(F("laser_both_on")); }
-      else if (id==1 || id==2){ g_lasers.oneOn((uint8_t)id); Protocol::sendOk(F("laser_on")); }
+    if (Protocol::parseJsonBoolAfter(line, F("\"on\":"), false)) {
+      if (both) { g_lasers.bothOn(); Protocol::sendOk(F("laser_both_on")); }
+      else if (id == 1 || id == 2) { g_lasers.oneOn((uint8_t)id); Protocol::sendOk(F("laser_on")); }
       else { Protocol::sendErr(F("bad_id")); }
     } else {
       g_lasers.off();
@@ -421,18 +421,18 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("sound")){
+  if (cmd == F("sound")) {
 #if BUZZER_ENABLED
     String outMode = Protocol::parseJsonStringAfter(line, F("\"out\":"));
     if (outMode.length() == 0) outMode = Protocol::parseJsonStringAfter(line, F("\"mode\":"));
-    if (outMode == F("loud")){
+    if (outMode == F("loud")) {
       g_buzzerDefaultOut = BUZZER_OUT_LOUD;
       g_song.setDefaultOut(g_buzzerDefaultOut);
       cuteBuzzerInit();
       Protocol::sendOk(F("sound_out_loud"));
       return;
     }
-    if (outMode == F("quiet")){
+    if (outMode == F("quiet")) {
       g_buzzerDefaultOut = BUZZER_OUT_QUIET;
       g_song.setDefaultOut(g_buzzerDefaultOut);
       cuteBuzzerInit();
@@ -441,7 +441,7 @@ static inline void handleJson(const String &line) {
     }
     bool hasBoth = false;
     bool bothEn = Protocol::parseJsonBoolAfter(line, F("\"both\":"), false, &hasBoth);
-    if (hasBoth){
+    if (hasBoth) {
       g_buzzerBothEnabled = bothEn;
       Protocol::sendOk(bothEn ? F("sound_both_on") : F("sound_both_off"));
       return;
@@ -453,17 +453,17 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("buzzer")){
+  if (cmd == F("buzzer")) {
 #if BUZZER_ENABLED
     int freq = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"freq\":"), 2200L), 200L, 4000L);
     int ms   = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"ms\":"), 60L), 1L, 60000L);
 
-    BuzzerOut out = g_buzzerDefaultOut;
+    BuzzerOut bOut = g_buzzerDefaultOut;
     String outName = Protocol::parseJsonStringAfter(line, F("\"out\":"));
-    if (outName == F("loud")) out = BUZZER_OUT_LOUD;
-    else if (outName == F("quiet")) out = BUZZER_OUT_QUIET;
+    if (outName == F("loud")) bOut = BUZZER_OUT_LOUD;
+    else if (outName == F("quiet")) bOut = BUZZER_OUT_QUIET;
 
-    g_buzzer.beepOn(out, (uint16_t)freq, (uint16_t)ms);
+    g_buzzer.beepOn(bOut, (uint16_t)freq, (uint16_t)ms);
     Protocol::sendOk(F("beep"));
 #else
     Protocol::sendErr(F("buzzer_disabled"));
@@ -471,18 +471,17 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("sound_play")){
+  if (cmd == F("sound_play")) {
 #if BUZZER_ENABLED
     String name = Protocol::parseJsonStringAfter(line, F("\"name\":"));
-    BuzzerOut out = g_buzzerDefaultOut;
+    BuzzerOut bOut = g_buzzerDefaultOut;
     String outName = Protocol::parseJsonStringAfter(line, F("\"out\":"));
-    if (outName == F("loud")) out = BUZZER_OUT_LOUD;
-    else if (outName == F("quiet")) out = BUZZER_OUT_QUIET;
+    if (outName == F("loud")) bOut = BUZZER_OUT_LOUD;
+    else if (outName == F("quiet")) bOut = BUZZER_OUT_QUIET;
 
-    if (name.length()==0){ Protocol::sendErr(F("no_name")); return; }
-    // Prevent overlap with any continuous warning tone before melody starts.
+    if (name.length() == 0) { Protocol::sendErr(F("no_name")); return; }
     g_buzzer.stop();
-    g_song.play(name, out);
+    g_song.play(name, bOut);
     Protocol::sendOk(F("sound_play"));
 #else
     Protocol::sendErr(F("buzzer_disabled"));
@@ -490,18 +489,18 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("speech")){
+  if (cmd == F("speech")) {
     String txt = Protocol::parseJsonStringAfter(line, F("\"text\":"));
-    if (txt.length()==0){ Protocol::sendErr(F("no_text")); }
+    if (txt.length() == 0) { Protocol::sendErr(F("no_text")); }
     else { g_lastSpeech = txt; Protocol::sendOk(F("speech_ok")); }
     return;
   }
 
-  if (cmd == F("speech_play")){
+  if (cmd == F("speech_play")) {
 #if VIRTUAL_MENU_ENABLED
-    if (g_lastSpeech.length()==0){ Protocol::sendErr(F("no_speech")); return; }
+    if (g_lastSpeech.length() == 0) { Protocol::sendErr(F("no_speech")); return; }
     String pat = g_irMenu.textToMorse(g_lastSpeech);
-    if (pat.length()==0){ Protocol::sendErr(F("bad_text")); return; }
+    if (pat.length() == 0) { Protocol::sendErr(F("bad_text")); return; }
     g_irMenu.startMorse(pat);
     Protocol::sendOk(F("speech_playing"));
 #else
@@ -510,10 +509,10 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("cute")){
+  if (cmd == F("cute")) {
 #if BUZZER_ENABLED
     String name = Protocol::parseJsonStringAfter(line, F("\"name\":"));
-    if (name.length()==0){ Protocol::sendErr(F("no_name")); return; }
+    if (name.length() == 0) { Protocol::sendErr(F("no_name")); return; }
     bool ok = playCuteSoundByName(name, true);
     if (ok) Protocol::sendOk(F("cute_played"));
     else Protocol::sendErr(F("unknown_cute_name"));
@@ -523,46 +522,55 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("set_servo")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("set_servo")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     bool hasIdx = false;
     int idx = (int)Protocol::parseJsonLongAfter(line, F("\"index\":"), -1L, &hasIdx);
     float deg = Protocol::parseJsonFloatAfter(line, F("\"deg\":"), 90.0f);
-    if (hasIdx && idx>=0 && idx<SERVO_COUNT_TOTAL){ robot.writeServoLimited(idx,deg); Protocol::sendOk(); }
-    else Protocol::sendErr(F("bad_index"));
+    if (hasIdx && idx >= 0 && idx < SERVO_COUNT_TOTAL) {
+      robot.writeServoLimited(idx, deg);
+      noteManualHeadCommand(
+          (idx == 0) ? deg : robot.servos.getTarget(0),
+          (idx == 1) ? deg : robot.servos.getTarget(1));
+      Protocol::sendOk();
+    } else {
+      Protocol::sendErr(F("bad_index"));
+    }
     return;
   }
 
-  if (cmd == F("set_pose")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("set_pose")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     int pk = Protocol::findKey(line, F("\"pose\":"));
     int lb = (pk >= 0) ? line.indexOf('[', pk) : line.indexOf('[');
     int rb = (lb >= 0) ? line.indexOf(']', lb + 1) : -1;
-    if (lb > 0 && rb > lb){
+    if (lb > 0 && rb > lb) {
       uint8_t pose[SERVO_COUNT_TOTAL];
-      int i=0;
-      String nums=line.substring(lb+1,rb);
+      int i = 0;
+      String nums = line.substring(lb + 1, rb);
       nums += ',';
-      int s=0;
-      for (int k=0;k<nums.length() && i<SERVO_COUNT_TOTAL;k++) if(nums[k]==','){
-        pose[i++] = (uint8_t) constrain(nums.substring(s,k).toInt(),0,180);
-        s=k+1;
+      int s = 0;
+      for (int k = 0; k < (int)nums.length() && i < SERVO_COUNT_TOTAL; k++) {
+        if (nums[k] == ',') {
+          pose[i++] = (uint8_t)constrain(nums.substring(s, k).toInt(), 0, 180);
+          s = k + 1;
+        }
       }
       long durMs = Protocol::parseJsonLongAfter(line, F("\"duration_ms\":"), 0L);
-      if (i==SERVO_COUNT_TOTAL){
-        if (durMs>0){
-          // Use temporary easing speed so global speed is automatically restored once settled.
+      if (i == SERVO_COUNT_TOTAL) {
+        if (durMs > 0) {
           float maxDelta = 0.0f;
-          for (int j=0;j<SERVO_COUNT_TOTAL;j++){
+          for (int j = 0; j < SERVO_COUNT_TOTAL; j++) {
             float d = fabs((float)pose[j] - robot.servos.get(j));
-            if (d>maxDelta) maxDelta=d;
+            if (d > maxDelta) maxDelta = d;
           }
-          if (maxDelta>0){
+          if (maxDelta > 0) {
             float speed = (maxDelta / ((float)durMs / 1000.0f));
             robot.servos.setTemporarySpeed(speed);
           }
         }
         robot.writePoseLimited(pose);
+        noteManualHeadCommand((float)pose[0], (float)pose[1]);
         Protocol::sendOk();
         return;
       }
@@ -571,39 +579,40 @@ static inline void handleJson(const String &line) {
     return;
   }
 
-  if (cmd == F("stepper")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("stepper")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     bool vel = (Protocol::parseJsonStringAfter(line, F("\"mode\":")) == F("vel"));
     int id = (int)constrain(Protocol::parseJsonLongAfter(line, F("\"id\":"), 0L), 0L, 1L);
     long val = Protocol::parseJsonLongAfter(line, F("\"value\":"), 0L);
-    if (vel){ robot.steppers.setSpeedOne(id, (float)val); }
+    if (vel) { robot.steppers.setSpeedOne(id, (float)val); }
     else { robot.steppers.moveToOne(id, val); }
     bool hasDrive = false;
     long d = Protocol::parseJsonLongAfter(line, F("\"drive\":"), 0L, &hasDrive);
-    if (hasDrive){ robot.setDriveCmd((float)d); }
+    if (hasDrive) { robot.setDriveCmd((float)d); }
     Protocol::sendOk();
     return;
   }
 
-  if (cmd == F("home")){
-    if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (cmd == F("home")) {
+    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
     StepperPair::HomeResult hr = robot.steppers.homeBoth();
     if (hr == StepperPair::HOME_OK) Protocol::sendOk(F("homed"));
     else if (hr == StepperPair::HOME_NO_LIMITS) Protocol::sendErr(F("no_limit_switches"));
     else Protocol::sendErr(F("home_timeout"));
     return;
   }
-  if (cmd == F("zero_now")){ robot.steppers.zeroNow(); Protocol::sendOk(F("zeroed_now")); return; }
 
-  if (cmd == F("zero_set")){
+  if (cmd == F("zero_now")) { robot.steppers.zeroNow(); Protocol::sendOk(F("zeroed_now")); return; }
+
+  if (cmd == F("zero_set")) {
     long p1 = Protocol::parseJsonLongAfter(line, F("\"p1\":"), 0L);
     long p2 = Protocol::parseJsonLongAfter(line, F("\"p2\":"), 0L);
-    robot.steppers.zeroSet(p1,p2);
+    robot.steppers.zeroSet(p1, p2);
     Protocol::sendOk(F("zero_set"));
     return;
   }
 
-  if (cmd == F("stepper_cfg")){
+  if (cmd == F("stepper_cfg")) {
     bool hasMax = false, hasAcc = false;
     float v = Protocol::parseJsonFloatAfter(line, F("\"maxSpeed\":"), 0.0f, &hasMax);
     float a = Protocol::parseJsonFloatAfter(line, F("\"accel\":"), 0.0f, &hasAcc);
