@@ -3,28 +3,31 @@
 
 #include <Arduino.h>
 #include "../xConfig.h"
+#include "../xNvsStorage.h"
 #include "../xProtocol.h"
 #include "../xRobot.h"
+#include "../peripherals/xStatusLed.h"
 #include "xIrMenuController.h"
 #include "xCuteBuzzer.h"
 
 // Globals owned by xMain.ino
 extern Robot robot;
+extern OnboardStatusLed g_statusLed;
 extern unsigned long lastHeartbeatMs;
+extern bool g_linkAlive;
+extern bool g_linkEverAlive;
+extern bool g_hbTimedOut;
 extern bool telemetryOn;
 extern unsigned long telemetryInterval;
 extern unsigned long lastTelemetryMs;
-
-// Last brain speech text (set via NDJSON cmd)
 extern String g_lastSpeech;
 
-// Forward declarations for safety/calibration helpers owned by xMain.ino
 void triggerSafetyEstop(const __FlashStringHelper *reason);
 void clearSafetyEstop();
 void startEncoderCalibration(unsigned long durMs, bool updateLcd);
+bool isEncoderCalibrating();
 
 #if VIRTUAL_MENU_ENABLED
-// IR virtual menu instance (defined in xMain.ino)
 extern IrMenuController g_irMenu;
 #endif
 
@@ -61,6 +64,9 @@ extern LaserPair g_lasers;
 extern BuzzerPair g_buzzer;
 extern BuzzerSongPlayer g_song;
 extern BuzzerOut g_buzzerDefaultOut;
+extern bool g_buzzerBothEnabled;
+extern uint16_t g_buzzerFreqLoud;
+extern uint16_t g_buzzerFreqQuiet;
 #endif
 
 #if DS18_ENABLED
@@ -68,54 +74,62 @@ extern BuzzerOut g_buzzerDefaultOut;
 extern Ds18b20Manager g_ds18;
 #endif
 
-static inline bool isIrKeyStr(const String &k){
-  if (k.length() == 1){
+static inline bool isIrKeyStr(const String &k) {
+  if (k.length() == 1) {
     char c = k[0];
     return (c >= '0' && c <= '9') || c == '*' || c == '#';
   }
   return k == "UP" || k == "DOWN" || k == "LEFT" || k == "RIGHT" || k == "OK";
 }
 
-// ── Idle liveliness (firmware-native breathing / micro-motion) ───────────
-// Owned here; driven by livelinessTick() from the main loop. Keeps subtle
-// head motion alive even if the Pi bridge briefly stalls.
-bool                 g_livOn       = false;
-static float         g_livAmp      = 4.0f;    // degrees
-static float         g_livPanC     = 90.0f;   // pan center
-static float         g_livTiltC    = 90.0f;   // tilt center
-static unsigned long g_livPeriodMs = 4500;    // full cycle period
-static bool          g_livMicro    = false;   // micro mode adds a faster pan flutter
+// Idle liveliness & head activity tracking
+bool                 g_livOn          = false;
+static float         g_livAmp         = 4.0f;
+static float         g_livPanC        = 90.0f;
+static float         g_livTiltC       = 90.0f;
+static unsigned long g_livPeriodMs    = 4500;
+static bool          g_livMicro       = false;
+static unsigned long g_livPauseUntil  = 0;
+unsigned long        g_lastHeadBusyMs = 0;
 
-static inline void livelinessTick(){
+static inline void noteManualHeadCommand(float pan, float tilt) {
+  g_livPanC = constrain(pan, PAN_MIN, PAN_MAX);
+  g_livTiltC = constrain(tilt, TILT_MIN, TILT_MAX);
+  g_livPauseUntil = millis() + 1500UL;
+  g_lastHeadBusyMs = millis();
+}
+
+static inline void livelinessTick() {
   if (!g_livOn || robot.isEstopped()) return;
+  unsigned long now = millis();
+  if ((long)(now - g_livPauseUntil) < 0) return;
   unsigned long period = g_livPeriodMs < 200 ? 200 : g_livPeriodMs;
-  float phase = (float)(millis() % period) / (float)period;  // 0..1
-  float s = sinf(phase * 6.2831853f);                        // breathing on tilt
+  float phase = (float)(now % period) / (float)period;
+  float s = sinf(phase * 6.2831853f);
   float tilt = g_livTiltC + g_livAmp * s;
   float pan = g_livPanC;
-  if (g_livMicro){
-    // faster, smaller pan flutter layered on top
+  if (g_livMicro) {
     float s2 = sinf(phase * 6.2831853f * 3.0f);
     pan = g_livPanC + (g_livAmp * 0.5f) * s2;
   }
-  robot.head(tilt, pan);  // robot.head expects (tilt, pan)
+  robot.head(tilt, pan);
 }
 
-static inline void handleJson(const String &line){
-  // Trim and check for bare IR key (no JSON structure)
+static inline void handleJson(const String &line) {
+  Print &out = Protocol::replyStream();
   String trimmed = line;
   trimmed.trim();
 
-  // If line doesn't start with { and looks like a bare shortcut/IR key
-  if (trimmed.length() > 0 && trimmed[0] != '{'){
-    if (trimmed.equalsIgnoreCase(F("cal"))){
-      if (robot.isEstopped()){ Protocol::sendErr(F("estopped")); return; }
+  if (trimmed.length() > 0 && trimmed[0] != '{') {
+    if (trimmed.equalsIgnoreCase(F("cal"))) {
+      if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
       robot.calibrateNeutral();
+      noteManualHeadCommand(90.0f, 90.0f);
       Protocol::sendOk(F("calibrated"));
       return;
     }
     trimmed.toUpperCase();
-    if (isIrKeyStr(trimmed)){
+    if (isIrKeyStr(trimmed)) {
 #if VIRTUAL_MENU_ENABLED
       g_irMenu.onKey(trimmed, robot);
       Protocol::sendOk(F("ir_key"));
@@ -126,21 +140,19 @@ static inline void handleJson(const String &line){
     }
   }
 
-  // Extract optional correlation sequence id and echo it automatically in replies.
   bool hasSeq = false;
   long reqSeq = Protocol::parseJsonLongAfter(line, F("\"seq\":"), -1L, &hasSeq);
   Protocol::SeqScope _seqScope(hasSeq, reqSeq);
 
-  // Handle ACKs for neopixel requests (from Pi): {"ok":true,"ack_seq":<num>}
   bool hasAckSeq = false;
   long sval = Protocol::parseJsonLongAfter(line, F("\"ack_seq\":"), 0L, &hasAckSeq);
-  if (hasAckSeq && sval > 0){
+  if (hasAckSeq && sval > 0) {
     markNeopixelAck((uint16_t)sval);
   }
 
   String cmd = Protocol::parseJsonStringAfter(line, F("\"cmd\":"));
-  if (cmd.length() == 0){
-    if (hasAckSeq){
+  if (cmd.length() == 0) {
+    if (hasAckSeq) {
       if (hasSeq) Protocol::sendOk(F("ack"));
       return;
     }
@@ -148,23 +160,57 @@ static inline void handleJson(const String &line){
     return;
   }
 
-  if (cmd == F("hello")){
-    SERIAL_IO.print(F("{\"ok\":true,\"msg\":\"hello\",\"fw\":\"xMain\",\"fw_ver\":\"2026.03\",\"servo_count\":"));
-    SERIAL_IO.print((int)SERVO_COUNT_TOTAL);
-    SERIAL_IO.print(F(",\"estop\":"));
-    SERIAL_IO.print(robot.isEstopped() ? F("true") : F("false"));
-    SERIAL_IO.print(F(",\"features\":[\"set_servo_index_deg\",\"set_pose\",\"stepper\",\"pid_enable\",\"pid_set\",\"track\",\"telemetry\",\"rfid\",\"ultra\",\"laser\",\"buzzer\",\"cute\",\"estop_clear\"]"));
-    Protocol::endJsonReply(SERIAL_IO);
+  if (cmd == F("hello")) {
+    char ledHex[10] = {0};
+    g_statusLed.currentHexColor(ledHex, sizeof(ledHex));
+    out.print(F("{\"ok\":true,\"msg\":\"hello\",\"fw\":\""));
+    out.print(F(ROBOT_FW_NAME));
+    out.print(F("\",\"fw_ver\":\""));
+    out.print(F(ROBOT_FW_VERSION));
+    out.print(F("\",\"board\":\""));
+    out.print(F(ROBOT_BOARD_NAME));
+    out.print(F("\",\"led_pin\":"));
+    out.print((int)STATUS_NEOPIXEL_PIN);
+    out.print(F(",\"led_state\":\""));
+    out.print(g_statusLed.stateCode());
+    out.print(F("\",\"led_color\":\""));
+    out.print(ledHex);
+    out.print(F("\",\"servo_count\":"));
+    out.print((int)SERVO_COUNT_TOTAL);
+    out.print(F(",\"servo_pca9685\":"));
+    out.print(SERVO_USE_PCA9685 ? F("true") : F("false"));
+    out.print(F(",\"servo_pan_pin\":"));
+    out.print((int)PIN_PAN);
+    out.print(F(",\"servo_tilt_pin\":"));
+    out.print((int)PIN_TILT);
+    out.print(F(",\"pca9685_ok\":"));
+    out.print(robot.servos.driverOk() ? F("true") : F("false"));
+    out.print(F(",\"estop\":"));
+    out.print(robot.isEstopped() ? F("true") : F("false"));
+    out.print(F(",\"features\":[\"set_servo_index_deg\",\"set_pose\",\"stepper\",\"pid_enable\",\"pid_set\",\"track\",\"telemetry\",\"rfid\",\"ultra\",\"laser\",\"buzzer\",\"cute\",\"estop_clear\",\"status_led\",\"wifi_http\"]"));
+    Protocol::endJsonReply(out);
     return;
   }
 
-  if (cmd == F("hb")){
+  if (cmd == F("hb")) {
     lastHeartbeatMs = millis();
+    g_linkAlive = true;
+    g_linkEverAlive = true;
+    g_hbTimedOut = false;
     Protocol::sendOk(F("hb"));
     return;
   }
 
-  if (cmd == F("estop")){
+  if (cmd == F("hb_stop")) {
+    g_linkEverAlive = false;
+    g_linkAlive = false;
+    g_hbTimedOut = false;
+    Protocol::sendOk(F("hb_stopped"));
+    return;
+  }
+
+  if (cmd == F("estop")) {
+    g_hbTimedOut = false;
     triggerSafetyEstop(F("cmd"));
 #if BUZZER_ENABLED
     g_buzzer.beepOn(BUZZER_OUT_LOUD, g_buzzerFreqLoud, 150);
@@ -173,18 +219,51 @@ static inline void handleJson(const String &line){
     return;
   }
 
-  if (cmd == F("estop_clear")){
+  if (cmd == F("estop_clear")) {
+    g_hbTimedOut = false;
     clearSafetyEstop();
+    g_linkAlive = true;
+    g_linkEverAlive = true;
     Protocol::sendOk(F("estop_cleared"));
     return;
   }
 
-  if (cmd == F("ir_key")){
+  if (cmd == F("status_led")) {
+    String mode = Protocol::parseJsonStringAfter(line, F("\"mode\":"));
+    mode.trim();
+    mode.toLowerCase();
+    bool hasBri = false;
+    long bri = Protocol::parseJsonLongAfter(line, F("\"brightness\":"), (long)g_statusLed.brightness(), &hasBri);
+    if (hasBri) {
+      g_statusLed.setBrightness((uint8_t)constrain(bri, 0L, 255L));
+    }
+    if (mode == F("test")) {
+      long durMs = constrain(Protocol::parseJsonLongAfter(line, F("\"ms\":"), 3000L), 300L, 15000L);
+      g_statusLed.triggerTest((unsigned long)durMs);
+    }
+    char ledHex[10] = {0};
+    g_statusLed.currentHexColor(ledHex, sizeof(ledHex));
+    out.print(F("{\"ok\":true,\"pin\":"));
+    out.print((int)g_statusLed.pin());
+    out.print(F(",\"brightness\":"));
+    out.print((int)g_statusLed.brightness());
+    out.print(F(",\"state\":\""));
+    out.print(g_statusLed.stateCode());
+    out.print(F("\",\"label\":\""));
+    out.print(g_statusLed.stateLabel());
+    out.print(F("\",\"color\":\""));
+    out.print(ledHex);
+    out.print('"');
+    Protocol::endJsonReply(out);
+    return;
+  }
+
+  if (cmd == F("ir_key")) {
 #if VIRTUAL_MENU_ENABLED
     String key = Protocol::parseJsonStringAfter(line, F("\"key\":"));
     key.trim();
     key.toUpperCase();
-    if (isIrKeyStr(key)){
+    if (isIrKeyStr(key)) {
       g_irMenu.onKey(key, robot);
       Protocol::sendOk(F("ir_key"));
     } else {
@@ -196,7 +275,7 @@ static inline void handleJson(const String &line){
     return;
   }
 
-  if (cmd == F("menu_goto")){
+  if (cmd == F("menu_goto")) {
 #if VIRTUAL_MENU_ENABLED
     String menu = Protocol::parseJsonStringAfter(line, F("\"menu\":"));
     if (menu.length() == 0) menu = Protocol::parseJsonStringAfter(line, F("\"target\":"));
@@ -223,16 +302,16 @@ static inline void handleJson(const String &line){
     return;
   }
 
-  if (cmd == F("lcd")){
+  if (cmd == F("lcd")) {
 #if LCD_ENABLED
     bool overlay = Protocol::parseJsonBoolAfter(line, F("\"overlay\":"), false);
-    if (overlay && g_lcdStatus.isPinned()){
+    if (overlay && g_lcdStatus.isPinned()) {
       Protocol::sendOk(F("lcd_skipped_pinned"));
       return;
     }
     bool restore = Protocol::parseJsonBoolAfter(line, F("\"restore\":"), false);
-    if (restore){
-      if (!g_lcdStatus.isPinned()){
+    if (restore) {
+      if (!g_lcdStatus.isPinned()) {
         g_lcdStatus.invalidate();
 #if VIRTUAL_MENU_ENABLED
         g_irMenu.showHome();
@@ -246,17 +325,17 @@ static inline void handleJson(const String &line){
     String l2 = Protocol::parseJsonStringAfter(line, F("\"l2\":"));
     String l3 = Protocol::parseJsonStringAfter(line, F("\"l3\":"));
     String l4 = Protocol::parseJsonStringAfter(line, F("\"l4\":"));
-    if (l1.length() > 0 || l2.length() > 0 || l3.length() > 0 || l4.length() > 0){
+    if (l1.length() > 0 || l2.length() > 0 || l3.length() > 0 || l4.length() > 0) {
       g_lcdStatus.show4To(tgt, l1, l2, l3, l4, true);
       Protocol::sendOk(F("lcd_ok"));
       return;
     }
     String top = Protocol::parseJsonStringAfter(line, F("\"top\":"));
     String bottom = Protocol::parseJsonStringAfter(line, F("\"bottom\":"));
-    if (top.length() == 0){
+    if (top.length() == 0) {
       top = Protocol::parseJsonStringAfter(line, F("\"msg\":"));
     }
-    if (top.length() > 0){
+    if (top.length() > 0) {
       g_lcdStatus.showTo(tgt, top, bottom, true);
       Protocol::sendOk(F("lcd_ok"));
     } else {
