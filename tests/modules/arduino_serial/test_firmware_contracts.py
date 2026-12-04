@@ -1,4 +1,4 @@
-"""Contract and safety-invariant tests for Arduino/ESP32 firmware sources."""
+"""Contract and safety-invariant tests for single-board ESP32-S3 N16R8 firmware sources."""
 
 from __future__ import annotations
 
@@ -25,26 +25,83 @@ def _extract_int_macro(source: str, name: str) -> int:
     return int(match.group(1))
 
 
-def test_esp_mdns_and_port_match_pi_config():
+def test_esp32s3_mdns_port_and_heartbeat_align_with_pi_config():
     cfg_yml = yaml.safe_load(_read(ARDUINO_CFG_YML))
-    esp_cfg = _read(ESP_DIR / "config.h")
+    xconfig = _read(XMAIN_DIR / "xConfig.h")
 
-    mdns = re.search(r'#define\s+MDNS_HOSTNAME\s+"([^"]+)"', esp_cfg)
+    mdns = re.search(r'#define\s+MDNS_HOSTNAME\s+"([^"]+)"', xconfig)
     assert mdns is not None
-    port = _extract_int_macro(esp_cfg, "HTTP_PORT")
+    port = _extract_int_macro(xconfig, "HTTP_PORT")
+    hb_timeout = _extract_int_macro(xconfig, "HEARTBEAT_TIMEOUT_MS")
+    pi_hb_ms = int(cfg_yml.get("heartbeat_ms", 0))
 
     expected_host = f"{mdns.group(1)}.local:{port}"
     assert expected_host in str(cfg_yml.get("esp_base_url", ""))
-    assert 'WIFI_SSID "SentryBOT"' not in esp_cfg
-    assert 'WIFI_PASS "SentryBOT"' not in esp_cfg
-    assert "BRIDGE_AUTH_TOKEN" in esp_cfg
-    assert "PRIORITY_WEB" not in esp_cfg
-    assert "PRIORITY_WIFI" not in esp_cfg
+    assert 0 < pi_hb_ms < hb_timeout, f"Pi heartbeat ({pi_hb_ms}ms) must be lower than ESP32-S3 timeout ({hb_timeout}ms)"
+    assert '#define WIFI_SSID ""' in xconfig
+    assert '#define WIFI_PASS ""' in xconfig
+    assert "BRIDGE_AUTH_TOKEN" in xconfig
+
+    # Legacy dual-board esp_bridge sketch files must stay removed
+    assert not (ESP_DIR / "esp_bridge.ino").exists()
+    assert not (ESP_DIR / "UartHandler.cpp").exists()
+
+
+def test_esp32s3_n16r8_gpio_map_is_conflict_free_and_psram_safe():
+    xconfig = _read(XMAIN_DIR / "xConfig.h")
+
+    active_pin_macros = [
+        "STATUS_NEOPIXEL_PIN",
+        "I2C_SDA_PIN",
+        "I2C_SCL_PIN",
+        "SPI_SCK_PIN",
+        "SPI_MISO_PIN",
+        "SPI_MOSI_PIN",
+        "RFID_SS_PIN",
+        "RFID_RST_PIN",
+        "PIN_STEPPER1_STEP",
+        "PIN_STEPPER1_DIR",
+        "PIN_STEPPER2_STEP",
+        "PIN_STEPPER2_DIR",
+        "PIN_STEPPER_ENABLE",
+        "HALL_PIN_0",
+        "HALL_PIN_1",
+        "ULTRA_TRIG_PIN",
+        "ULTRA_ECHO_PIN",
+        "LASER1_PIN",
+        "LASER2_PIN",
+        "BUZZER_LOUD_PIN",
+        "BUZZER_QUIET_PIN",
+        "DS18_PIN",
+        "IR_PIN",
+        "PIN_PAN",
+        "PIN_TILT",
+    ]
+    assigned: dict[int, str] = {}
+    # Flash (26-32), Octal PSRAM (33-37), Native USB OTG (19-20), UART0 (43-44), Strapping (0,3,45,46)
+    forbidden_gpios = {0, 3, 19, 20, *range(26, 38), 43, 44, 45, 46}
+
+    for macro in active_pin_macros:
+        gpio = _extract_int_macro(xconfig, macro)
+        assert 0 <= gpio <= 48, f"{macro}={gpio} out of ESP32-S3 range"
+        assert gpio not in forbidden_gpios, f"{macro} uses reserved/PSRAM/USB/strapping GPIO {gpio}"
+        assert gpio not in assigned, f"GPIO {gpio} collision between {assigned[gpio]} and {macro}"
+        assigned[gpio] = macro
+
+    assert _extract_int_macro(xconfig, "STATUS_NEOPIXEL_PIN") == 48
+    assert _extract_int_macro(xconfig, "STATUS_NEOPIXEL_ENABLED") == 1
+    assert _extract_int_macro(xconfig, "IR_PIN") == 38
+    assert _extract_int_macro(xconfig, "SERVO_USE_PCA9685") == 0
+    assert _extract_int_macro(xconfig, "EBYTE_ENABLED") == 0
+    assert _extract_int_macro(xconfig, "PIN_PAN") == 42
+    assert _extract_int_macro(xconfig, "PIN_TILT") == 47
+    assert _extract_int_macro(xconfig, "PIN_PI_SERVO_1") == -1
+    assert _extract_int_macro(xconfig, "PIN_PI_SERVO_2") == -1
 
 
 def test_web_ui_servo_buttons_respect_mechanical_bounds_and_uses_cached_state():
     xconfig = _read(XMAIN_DIR / "xConfig.h")
-    index_html = _read(ESP_DIR / "index.h")
+    index_html = _read(XMAIN_DIR / "index.h")
 
     pan_min = _extract_int_macro(xconfig, "PAN_MIN")
     pan_max = _extract_int_macro(xconfig, "PAN_MAX")
