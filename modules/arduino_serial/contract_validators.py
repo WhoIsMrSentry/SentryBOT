@@ -27,6 +27,7 @@ from .command_validators import (
     _validate_ir_key,
     _validate_menu_goto,
     _validate_temp_read,
+    _validate_status_led,
 )
 
 SERVO_INDEX_PAN = 0
@@ -258,6 +259,7 @@ _VALIDATORS: dict[str, Any] = {
     "ir_key": _validate_ir_key,
     "menu_goto": _validate_menu_goto,
     "temp_read": _validate_temp_read,
+    "status_led": _validate_status_led,
 }
 
 
