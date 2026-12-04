@@ -26,7 +26,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "timeout": 0.05,  # read timeout seconds
     "write_timeout": 0.1,
     "reconnect_sec": 2.0,
-    "heartbeat_ms": 2000,
+    "heartbeat_ms": 800,
     "auto_heartbeat": True,
     "request_max_retries": 1,
     "request_timeout_ms": 2000,
