@@ -580,7 +580,7 @@ class SentryBotApp(App[int]):
                 f"• Motion State     : {motion} | Safety Brake: {brake_stat}"
             )
 
-            # Quad 2: ESP32 bridge / servos & deflection bars
+            # Quad 2: ESP32-S3 controller / servos & deflection bars
             serial_port = str(state_data.get("serial_port") or "N/A")
             protocol = str(state_data.get("protocol") or "strict_ndjson_contract_v2")
             stepper_speed = state_data.get("stepper_speed")
