@@ -190,3 +190,19 @@ def _validate_menu_goto(payload: Dict[str, Any]) -> Optional[str]:
 
 def _validate_temp_read(payload: Dict[str, Any]) -> Optional[str]:
     return None
+
+
+def _validate_status_led(payload: Dict[str, Any]) -> Optional[str]:
+    if "mode" in payload:
+        mode = payload.get("mode")
+        if not isinstance(mode, str) or mode.strip().lower() not in ("test", "status", "auto"):
+            return "status_led 'mode' must be one of ('test', 'status', 'auto')"
+    if "brightness" in payload:
+        bri = _as_int(payload.get("brightness"))
+        if bri is None or bri < 0 or bri > 255:
+            return "status_led 'brightness' must be an integer in [0,255]"
+    if "ms" in payload:
+        dur = _as_int(payload.get("ms"))
+        if dur is None or dur <= 0:
+            return "status_led 'ms' must be > 0"
+    return None
