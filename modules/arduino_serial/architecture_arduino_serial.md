@@ -82,8 +82,8 @@ sequenceDiagram
     participant Contract as CommandBuilder & Validator
     participant HAL as xArduinoSerialService
     participant Arbiter as HeadArbiterWrapper
-    participant Trans as SerialTransport / USB
-    participant MCU as Arduino Mega
+    participant Trans as EspTransport / SerialTransport
+    participant MCU as ESP32-S3 N16R8
 
     Caller->>Contract: build_set_servo_cmd(index=0, deg=85.0)
     Contract->>Contract: validate_set_servo_cmd(SERVO_BOUNDS[0] kontrolü)
@@ -93,8 +93,8 @@ sequenceDiagram
     HAL->>Arbiter: route_servo(channel="tracking", index=0, deg=85.0)
     Arbiter-->>HAL: İzin Verildi (Gaze kilidi yok)
 
-    HAL->>Trans: write_line('{"cmd":"set_servo","index":0,"deg":85.0}\n')
-    Trans->>MCU: Seri Akış (115200 Baud)
+    HAL->>Trans: /send veya write_line('{"cmd":"set_servo","index":0,"deg":85.0}\n')
+    Trans->>MCU: Wi-Fi HTTP :8080 veya USB 115200 Baud
 
     Note over MCU: PWM Sinyali 50Hz Üretilir (Pan Açısı 85°)
     MCU-->>Trans: '{"ack":"set_servo","status":"ok","seq":42}\n'
