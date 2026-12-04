@@ -10,9 +10,9 @@
 
 ## 1. Genel Bakış ve Modül Sorumlulukları
 
-`modules/arduino_serial`, SentryBOT V5'in yüksek seviyeli yazılım katmanları (Agent Core, Gateway, Autonomy) ile robotun alt seviye mikrodenetleyicileri (Arduino Mega / ESP32) arasındaki donanım soyutlama katmanıdır (HAL - Hardware Abstraction Layer). 
+`modules/arduino_serial`, SentryBOT V5'in yüksek seviyeli yazılım katmanları (Agent Core, Gateway, Autonomy) ile robotun tek kartlı alt seviye denetleyicisi (**ESP32-S3 N16R8**) arasındaki donanım soyutlama katmanıdır (HAL - Hardware Abstraction Layer). 
 
-Robotun motorlarını, servolarını (baş ve kulaklar), sensörlerini (RC522 RFID), sesli uyarıcılarını (piezo buzzer / cute catalog) ve lazer işaretleyicisini tek bir standart iletişim protokolüyle kontrol eder.
+Robotun motorlarını, servolarını (baş ve kulaklar), sensörlerini (RC522 RFID, BNO085/MPU6050 IMU, DS18B20, HC-SR04), yerleşik `GPIO 48` durum NeoPixel LED'ini, çift LEDC piezo buzzer'ını ve lazer işaretleyicilerini tek bir standart iletişim protokolüyle kontrol eder.
 
 Modülün temel sorumlulukları şunlardır:
 
@@ -56,9 +56,9 @@ flowchart TD
     SVC --> MODE{"Taşıma Modu Nedir?"}:::core
     
     MODE -- serial --> SER_T["SerialTransport (PySerial)\nUSB /dev/ttyACM* 115200"]:::trans
-    MODE -- esp_http --> ESP_T["EspTransportMixin (requests.Session)\nPOST http://esp32:8091/send"]:::trans
+    MODE -- esp_http --> ESP_T["EspTransportMixin (requests.Session)\nPOST http://sentrybot-2.local:8080/send"]:::trans
 
-    SER_T --> MCU["Arduino / ESP32 Donanımı"]:::hw
+    SER_T --> MCU["ESP32-S3 N16R8 (Tek Kart)"]:::hw
     ESP_T --> MCU
 
     MCU --> PWM["Pan/Tilt/Kulak Servoları"]:::hw
