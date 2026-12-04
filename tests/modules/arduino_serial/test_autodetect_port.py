@@ -49,3 +49,20 @@ def test_autodetect_falls_back_to_serial0_when_no_ports(monkeypatch):
 
     port = service_mod.xArduinoSerialService._autodetect_port(None)
     assert port == "/dev/serial0"
+
+
+def test_autodetect_recognizes_esp32s3_usb_jtag_port(monkeypatch):
+    ports = [
+        _fake_port(device="/dev/ttyAMA0", description="UART"),
+        _fake_port(
+            device="/dev/ttyACM1",
+            description="USB JTAG/serial debug unit",
+            manufacturer="Espressif",
+            product="ESP32-S3 N16R8",
+        ),
+    ]
+    _set_fake_serial(monkeypatch, ports)
+    monkeypatch.setattr(service_mod.os.path, "exists", lambda p: p == "/dev/serial0")
+
+    port = service_mod.xArduinoSerialService._autodetect_port(None)
+    assert port == "/dev/ttyACM1"
