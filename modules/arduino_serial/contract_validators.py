@@ -45,7 +45,7 @@ SERVO_BOUNDS: list[tuple[float, float]] = [
 SIMPLE_CMDS: frozenset[str] = frozenset({
     "home", "zero_now", "calibrate", "stand", "sit",
     "imu_read", "imu_cal", "eeprom_save", "eeprom_load",
-    "get_state", "estop", "telemetry_stop", "hello", "hb",
+    "get_state", "estop", "estop_clear", "telemetry_stop", "hello", "hb",
     "rfid_last", "ultra_read", "speech_play",
 })
 
