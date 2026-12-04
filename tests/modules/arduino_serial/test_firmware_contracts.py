@@ -112,82 +112,92 @@ def test_web_ui_servo_buttons_respect_mechanical_bounds_and_uses_cached_state():
     assert (float(tilt_min), float(tilt_max)) == SERVO_BOUNDS[1]
 
     matches = re.findall(r"cmd:'set_servo'\s*,\s*index:(\d+)\s*,\s*deg:(\d+)", index_html)
-    assert matches, "Expected raw servo buttons in esp_bridge/index.h"
+    assert matches, "Expected raw servo buttons in xMain/index.h"
     for idx_s, deg_s in matches:
         idx, deg = int(idx_s), int(deg_s)
         lo, hi = SERVO_BOUNDS[idx]
         assert lo <= deg <= hi, f"Button deg={deg} outside SERVO_BOUNDS[{idx}]=({lo},{hi})"
 
+    assert "cmd:'estop'" in index_html
     assert "cmd:'estop_clear'" in index_html
-    assert "fetch('/state')" in index_html
+    assert "cmd:'status_led'" in index_html
+    assert "fetchWithTimeout" in index_html and "AbortController" in index_html
     poll_section = index_html[index_html.index("async function pollSensors()"):]
-    assert "fetchRequest(" not in poll_section
+    assert "/request" not in poll_section
 
 
-def test_esp_bridge_rtos_sync_auth_and_observability():
-    ino = _read(ESP_DIR / "esp_bridge.ino")
-    uart_cpp = _read(ESP_DIR / "UartHandler.cpp")
-    uart_h = _read(ESP_DIR / "UartHandler.h")
-    state_h = _read(ESP_DIR / "RobotState.h")
+def test_esp32s3_webserver_rtos_ipc_and_auth():
+    web_h = _read(XMAIN_DIR / "net" / "xWebServer.h")
+    state_h = _read(XMAIN_DIR / "net" / "xRobotState.h")
+    xmain = _read(XMAIN_DIR / "xMain.ino")
 
-    assert "uartSendLine" in uart_h and "s_uartTxMutex" in uart_cpp
-    assert "s_responseQueue" in uart_cpp and "xQueueCreate" in uart_cpp
-    assert "isValidJsonStart" not in uart_cpp
-    assert "last_speech" not in state_h
-    assert "uart_rx_errors" in state_h and "uart_overflows" in state_h
-    assert "recordRxError()" in uart_cpp and "recordOverflow()" in uart_cpp
-
-    setup_body = ino[ino.index("void setup()"):ino.index("void loop()")]
-    assert setup_body.index("initUartTask()") < setup_body.index("setupWiFi()")
-    assert setup_body.index("initLinkTask()") < setup_body.index("setupWiFi()")
-    assert "g_responseBuffer" not in ino
-    assert "g_wifiConnected" not in ino
-    assert '"/state"' in ino
-    assert "checkBridgeAuth" in ino
-    assert 'ctx.hasArg("timeout")' in ino
-    assert 'strcmp(doc["msg"].as<const char*>(), "hb")' in ino
+    assert "xQueueCreate" in web_h and "xSemaphoreCreateMutex" in web_h
+    assert "checkBridgeAuth" in web_h and "constantTimeEquals" in web_h
+    assert '"/state"' in web_h and '"/healthz"' in web_h and '"/send"' in web_h and '"/request"' in web_h and '"/led"' in web_h
+    assert "http_requests" in state_h and "cmd_dropped" in state_h and "led_state" in state_h
+    assert "xTaskCreatePinnedToCore" in xmain and "g_webServer.begin()" in xmain
 
 
-def test_xmain_firmware_safety_and_nonblocking_invariants():
+def test_xmain_firmware_safety_bugfixes_and_nonblocking_invariants():
     xmain = _read(XMAIN_DIR / "xMain.ino")
     xcommands = _read(XMAIN_DIR / "app" / "xCommands.h")
     xrobot = _read(XMAIN_DIR / "xRobot.h")
     xservo = _read(XMAIN_DIR / "actuators" / "xServoBus.h")
     xstepper = _read(XMAIN_DIR / "actuators" / "xStepperPair.h")
+    xultra = _read(XMAIN_DIR / "peripherals" / "xUltrasonic.h")
+    xhall = _read(XMAIN_DIR / "peripherals" / "xHallEncoder.h")
+    xbuzzer = _read(XMAIN_DIR / "peripherals" / "xBuzzer.h")
     xds18 = _read(XMAIN_DIR / "peripherals" / "xDs18b20.h")
     xlcd = _read(XMAIN_DIR / "app" / "xLcdHub.h")
+    xirmenu = _read(XMAIN_DIR / "app" / "xIrMenuController.h")
+    xnvs = _read(XMAIN_DIR / "xNvsStorage.h")
     xproto = _read(XMAIN_DIR / "xProtocol.h")
     xconfig = _read(XMAIN_DIR / "xConfig.h")
+    xled = _read(XMAIN_DIR / "peripherals" / "xStatusLed.h")
 
-    # Watchdog + heartbeat boot ordering + estop latch/clear
-    assert "<avr/wdt.h>" in xmain
-    assert "wdt_disable()" in xmain and "wdt_enable(" in xmain and "wdt_reset()" in xmain
-    assert "lastHeartbeatMs = millis();" in xmain
+    # ESP32-S3 Watchdog, NVS Storage, and safe E-STOP invariants
+    assert "<esp_task_wdt.h>" in xmain
+    assert "esp_task_wdt_reset()" in xmain and "esp_task_wdt_add(" in xmain
+    assert "<esp_task_wdt.h>" in xstepper and "setEnable(false)" in xstepper
+    assert "setMinPulseWidth" in xstepper
+    assert "SentryStorage::load" in xmain
+    assert "<Preferences.h>" in xnvs
     assert "clearEstop()" in xrobot and "setEnable(false)" in xrobot
-    assert "_estopped" in xservo
+    assert "_estopped" in xservo and "MODE2" in xservo and "driverReady = false" in xservo and "hasValidPin" in xservo
+    assert "ledcAttachChannel" in xservo and "SERVO_NATIVE_ESP32_LEDC" in xservo
+    assert "servo_pca9685" in _read(XMAIN_DIR / "net" / "xWebServer.h")
     assert 'cmd == F("estop_clear")' in xcommands
+    assert 'cmd == F("status_led")' in xcommands
 
-    # Ownership UID moved out of firmware; I2C errors reported
-    assert "F3A186A5" not in xmain
-    assert "isOwnerUid" not in xmain
-    assert "i2c_errors" in xmain
-    assert "i2c_errors" in xcommands
+    # Bugfix checks: policy bounds, skate Ki/Kd, IMU polling, E-STOP in virtual menu
+    assert "robot.writePoseLimited(pose)" in xcommands
+    assert "skateKi" in xrobot and "skateKd" in xrobot
+    assert "IMU_POLL_MS" in xmain
+    assert xirmenu.count("robot.isEstopped()") >= 5
 
-    # Non-blocking DS18B20 + shared emitNeopixelRequest + serial safety
-    assert "setWaitForConversion(false)" in xds18
-    assert "delay(200)" not in xds18
+    # Non-blocking peripherals: interrupt ultrasonic (ESP32 branch), interrupt hall, LEDC dual buzzer, async DS18
+    ultra_esp32 = xultra.split("bool measureIfDue(unsigned long intervalMs)")[1].split("#else")[0]
+    assert "pulseIn(" not in ultra_esp32 and "attachInterruptArg" in xultra
+    assert "attachInterruptArg" in xhall
+    assert "ledcWriteTone" in xbuzzer
+    assert "setWaitForConversion(false)" in xds18 and "hasOverheat()" in xds18
     assert "emitNeopixelRequest(" in xds18
     assert "SERIAL_IO.read()" not in xlcd
-    assert "parseJsonStringAfter" in xproto
+    assert "parseJsonStringAfter" in xproto and "ReplyScope" in xproto
 
-    # PROGMEM/RAM separation + IR hardware separation + pin guard
-    assert "writePoseProgmem(" in xservo
-    assert _extract_int_macro(xconfig, "IR_HW_ENABLED") == 0
+    # Onboard NeoPixel status indicator states & Adafruit_NeoPixel driver present
+    assert "Adafruit_NeoPixel" in xled and "NEO_GRB + NEO_KHZ800" in xled
+    for st in ("LED_OVERHEAT_ALERT", "LED_ESTOP_HB_TIMEOUT", "LED_ESTOP_MANUAL", "LED_STALL_FAULT", "LED_SKATE_DRIVE", "LED_READY_IDLE", "LED_STANDBY"):
+        assert st in xled
+
+    # Ownership UID never hardcoded in firmware; config guards intact
+    assert "F3A186A5" not in xmain
+    assert "isOwnerUid" not in xmain
+    assert _extract_int_macro(xconfig, "IR_HW_ENABLED") == 1
+    assert "DISABLE_LED_FEEDBACK" in _read(XMAIN_DIR / "peripherals" / "xIrKeyReader.h")
     assert "#error" in xconfig and "!SERVO_USE_PCA9685" in xconfig
 
-    # No old off-by-one substring offsets or blocking encoder loop in xCommands.h
-    assert "substring(p+9)" not in xcommands
-    assert "substring(p+15)" not in xcommands
-    assert "home_timeout" in xcommands and "timeoutMs" in xstepper
-    assert "startEncoderCalibration" in xcommands
-    assert 'F("pid")' in xcommands or 'F("\\"pid\\":")' in xcommands
+    # Handoff matches ESP32-S3-N16R8 single board (no bloated duplicate validation loop)
+    handoff = _read(XMAIN_DIR / "PCB_AGENT_HANDOFF.md")
+    assert "ESP32-S3" in handoff and "N16R8" in handoff and "GPIO 48" in handoff
+    assert "Tasarım doğrulama kaydı 2000" not in handoff
