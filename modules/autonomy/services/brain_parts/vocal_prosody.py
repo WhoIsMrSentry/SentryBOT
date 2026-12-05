@@ -14,6 +14,44 @@ from modules.common.persona_scope import get_active_persona_meta
 
 logger = logging.getLogger("autonomy.vocal_prosody")
 
+_FOLLOW_USER_LANGS = frozenset({"", "auto", "follow_user", "user"})
+_STATIC_LANG_FALLBACK_REPLIES_EN = {
+    "question": "The connection is unavailable right now, but I can try again shortly.",
+    "generic": "{service} is currently unreachable, I am still here.",
+}
+
+
+def resolve_autonomy_language(obj: Any = None, explicit_lang: str | None = None) -> str:
+    """Resolve active autonomy language (explicit > persona pin > session speech > config/tr)."""
+    raw = str(explicit_lang or "").strip().lower()
+    if raw and raw not in _FOLLOW_USER_LANGS:
+        return raw[:2]
+
+    agent_obj = getattr(obj, "agent", None) if obj is not None else None
+    if agent_obj is not None:
+        agent_lang = str(getattr(agent_obj, "_active_response_language", "") or "").strip().lower()
+        if agent_lang and agent_lang not in _FOLLOW_USER_LANGS:
+            return agent_lang[:2]
+        persona_lang = str(getattr(agent_obj, "_persona_response_language", "") or "").strip().lower()
+        if persona_lang and persona_lang not in _FOLLOW_USER_LANGS:
+            return persona_lang[:2]
+
+    meta = get_active_persona_meta()
+    if isinstance(meta, dict):
+        meta_lang = str(meta.get("response_language") or "").strip().lower()
+        if meta_lang and meta_lang not in _FOLLOW_USER_LANGS:
+            return meta_lang[:2]
+
+    state = getattr(obj, "state", None) if obj is not None else None
+    state_lang = str(state.get("last_speech_language") or "").strip().lower() if isinstance(state, dict) else ""
+    if state_lang and state_lang not in _FOLLOW_USER_LANGS:
+        return state_lang[:2]
+
+    cfg = getattr(obj, "config", None) if obj is not None else None
+    tts_cfg = cfg.get("tts", {}) if isinstance(cfg, dict) else {}
+    cfg_lang = str(tts_cfg.get("language") or "tr").strip().lower() if isinstance(tts_cfg, dict) else "tr"
+    return cfg_lang[:2] or "tr"
+
 
 class VocalProsodyMixin:
     """Tone profiles, mood speaking, sound reactions, and offline speech generation."""
