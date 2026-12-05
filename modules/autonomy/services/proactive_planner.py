@@ -88,6 +88,7 @@ class ProactivePlanner:
         owner_present: bool,
         needs: Dict[str, Any],
         social_profile: Dict[str, Any],
+        language: Optional[str] = None,
     ) -> str:
         social_hint = ""
         likes = social_profile.get("likes", []) if isinstance(social_profile.get("likes", []), list) else []
@@ -103,13 +104,15 @@ class ProactivePlanner:
         if dislikes and trust >= min_trust:
             ctx_dislikes = ", ".join(str(x) for x in dislikes[:2])
             social_hint = (social_hint + f"; avoid {ctx_dislikes}").strip("; ").strip()
-        ctx = {
+        ctx: Dict[str, Any] = {
             "dominant_emotion": mood,
             "speaker": speaker,
             "owner_present": owner_present,
             "needs": needs,
             "social_hint": social_hint,
         }
+        if language:
+            ctx["language"] = str(language).strip().lower()[:2]
         if self._line_generator is not None and hasattr(self._line_generator, "generate"):
             line = self._line_generator.generate(kind, **ctx)
             if line:
