@@ -252,9 +252,28 @@ class VocalProsodyMixin:
             pass
         return False
 
-    def _offline_reply(self, text: str, service: str) -> str:
+    def _offline_reply(self, text: str, service: str, language: str | None = None) -> str:
         cfg = self.config.get("offline_mode", {})
+        lang = self._resolve_autonomy_language(language)
+        is_en = lang.startswith("en")
         context = self._offline_context_label(text)
+        if is_en:
+            contextual_en = cfg.get("contextual_replies_en", {}) if isinstance(cfg.get("contextual_replies_en", {}), dict) else {}
+            ctx_pool_en = contextual_en.get(context)
+            if isinstance(ctx_pool_en, list) and ctx_pool_en:
+                return str(random.choice(ctx_pool_en))
+            persona_en = cfg.get("persona_replies_en", {}) if isinstance(cfg.get("persona_replies_en", {}), dict) else {}
+            mood_key = str(self.mood.get_dominant_emotion() or "neutral")
+            mood_en = persona_en.get(mood_key) or persona_en.get("neutral")
+            if isinstance(mood_en, list) and mood_en:
+                return str(random.choice(mood_en))
+            replies_en = cfg.get("fallback_replies_en", []) if isinstance(cfg.get("fallback_replies_en", []), list) else []
+            if replies_en:
+                return str(random.choice(replies_en))
+            if "?" in str(text):
+                return _STATIC_LANG_FALLBACK_REPLIES_EN["question"]
+            return _STATIC_LANG_FALLBACK_REPLIES_EN["generic"].format(service=service)
+
         contextual = cfg.get("contextual_replies", {}) if isinstance(cfg.get("contextual_replies", {}), dict) else {}
         ctx_pool = contextual.get(context)
         if isinstance(ctx_pool, list) and ctx_pool:
@@ -283,9 +302,9 @@ class VocalProsodyMixin:
             return "generic"
         if "?" in t:
             return "question"
-        if any(k in t for k in ["merhaba", "selam", "hey", "gunaydin", "iyi aksamlar"]):
+        if any(k in t for k in ["merhaba", "selam", "hey", "gunaydin", "iyi aksamlar", "hello", "hi", "good morning", "good evening"]):
             return "greeting"
-        if any(k in t for k in ["yap", "ac", "kapat", "calistir", "dur", "git", "don"]):
+        if any(k in t for k in ["yap", "ac", "kapat", "calistir", "dur", "git", "don", "turn", "open", "close", "stop", "start", "move", "laser"]):
             return "command"
         return "generic"
 
