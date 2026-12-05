@@ -23,11 +23,13 @@ class CompanionLineGenerator:
 
     def generate(self, kind: str, **ctx: Any) -> Optional[str]:
         """Return a short companion utterance or ``None`` to use template fallback."""
+        enriched = dict(ctx)
+        enriched.setdefault("language", self.default_language)
         if self.use_llm and self._llm_allowed():
-            line = self._llm_line(kind, ctx)
+            line = self._llm_line(kind, enriched)
             if line:
                 return line
-        return self._needs_line(kind, ctx)
+        return self._needs_line(kind, enriched)
 
     def _llm_allowed(self) -> bool:
         return (time.time() - self._last_llm_ts) >= self.llm_cooldown_s
@@ -62,7 +64,7 @@ class CompanionLineGenerator:
             return None
 
     @staticmethod
-    def _build_prompt(kind: str, ctx: Dict[str, Any]) -> str:
+    def _build_prompt(kind: str, ctx: Dict[str, Any], default_language: str = "tr") -> str:
         mood = str(ctx.get("dominant_emotion") or "neutral")
         needs = ctx.get("needs") or {}
         speaker = str(ctx.get("speaker") or "").strip()
