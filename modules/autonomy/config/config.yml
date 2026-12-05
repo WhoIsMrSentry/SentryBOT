@@ -408,6 +408,7 @@ scenes:
       loop: false
     - type: speak
       text: '{nickname}, geri donmene sevindim.'
+      text_en: '{nickname}, glad to see you back.'
       emotion: joy
     - type: event
       name: scene.owner_return.end
@@ -430,6 +431,7 @@ scenes:
       tilt: 120
     - type: speak
       text: Iyi geceler.
+      text_en: Good night.
       emotion: tired
     - type: event
       name: scene.sleepy_entry.end
