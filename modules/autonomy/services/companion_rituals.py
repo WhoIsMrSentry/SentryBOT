@@ -36,6 +36,7 @@ class CompanionRituals:
         needs: Optional[Dict[str, Any]] = None,
         dominant_emotion: str = "neutral",
         absence_s: float = 0.0,
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not self.enabled or is_sleeping:
             self._update_owner_presence(now_ts, owner_present)
@@ -46,6 +47,7 @@ class CompanionRituals:
             line_generator=line_generator,
             needs=needs or {},
             dominant_emotion=dominant_emotion,
+            language=language,
         )
         if proposal:
             self._update_owner_presence(now_ts, owner_present)
@@ -58,6 +60,7 @@ class CompanionRituals:
             needs=needs or {},
             dominant_emotion=dominant_emotion,
             absence_s=absence_s,
+            language=language,
         )
         self._update_owner_presence(now_ts, owner_present)
         return proposal
