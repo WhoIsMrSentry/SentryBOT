@@ -72,13 +72,16 @@ class CompanionRituals:
         needs: Dict[str, Any],
         dominant_emotion: str,
         absence_s: float = 0.0,
+        language: Optional[str] = None,
     ) -> str:
-        ctx = {
+        ctx: Dict[str, Any] = {
             "dominant_emotion": dominant_emotion,
             "owner_present": True,
             "needs": needs,
             "absence_s": absence_s,
         }
+        if language:
+            ctx["language"] = str(language).strip().lower()[:2]
         if line_generator is not None and hasattr(line_generator, "generate"):
             text = line_generator.generate(kind, **ctx)
             if text:
@@ -93,6 +96,7 @@ class CompanionRituals:
         line_generator: Any = None,
         needs: Optional[Dict[str, Any]] = None,
         dominant_emotion: str = "joy",
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not owner_present:
             return None
