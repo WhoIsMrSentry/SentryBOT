@@ -452,6 +452,7 @@ scenes:
       loop: false
     - type: speak
       text: Gunaydin, hazirim.
+      text_en: Good morning, I am ready.
       emotion: joy
     - type: event
       name: scene.wake_entry.end
@@ -488,6 +489,7 @@ scenes:
       loop: false
     - type: speak
       text: Hos geldin {name}.
+      text_en: Welcome back {name}.
       emotion: joy
     - type: event
       name: scene.vision_owner.end
