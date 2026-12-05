@@ -90,6 +90,10 @@ class VocalProsodyMixin:
         "neutral": {"rate": 170, "volume": 0.85},
     }
 
+    def _resolve_autonomy_language(self, explicit_lang: str | None = None) -> str:
+        """Resolve active response language (explicit > persona pin > session speech > tr)."""
+        return resolve_autonomy_language(self, explicit_lang)
+
     def _speak_with_mood(
         self,
         text: str,
