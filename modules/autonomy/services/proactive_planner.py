@@ -121,7 +121,15 @@ class ProactivePlanner:
             return self._line_generator._needs_line(kind, ctx) or ""
         return ""
 
-    def _scene_line(self, scene: Dict[str, Any], mood: str, needs: Dict[str, Any], speaker: str, owner_present: bool) -> str:
+    def _scene_line(
+        self,
+        scene: Dict[str, Any],
+        mood: str,
+        needs: Dict[str, Any],
+        speaker: str,
+        owner_present: bool,
+        language: Optional[str] = None,
+    ) -> str:
         if not scene or not scene.get("unspoken"):
             return ""
         summary = str(scene.get("summary", "") or "").strip()
@@ -130,17 +138,22 @@ class ProactivePlanner:
         importance = float(scene.get("importance", 0.0) or 0.0)
         if importance < float(self.cfg.get("scene_comment_min_importance", 0.45)):
             return ""
+        gen_kwargs: Dict[str, Any] = {
+            "dominant_emotion": mood,
+            "scene_summary": summary,
+            "needs": needs,
+            "speaker": speaker,
+            "owner_present": owner_present,
+        }
+        if language:
+            gen_kwargs["language"] = str(language).strip().lower()[:2]
         if self._line_generator is not None and hasattr(self._line_generator, "generate"):
-            line = self._line_generator.generate(
-                "scene",
-                dominant_emotion=mood,
-                scene_summary=summary,
-                needs=needs,
-                speaker=speaker,
-                owner_present=owner_present,
-            )
+            line = self._line_generator.generate("scene", **gen_kwargs)
             if line:
                 return line
+        lang = str(language or "tr").strip().lower()[:2]
+        if lang == "en":
+            return f"I noticed something: {summary[:100].rstrip()}."
         return f"Şunu fark ettim: {summary[:100].rstrip()}."
 
     def _stamp(self, now_ts: float) -> None:
