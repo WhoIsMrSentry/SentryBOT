@@ -103,7 +103,7 @@ class VocalProsodyMixin:
     ) -> None:
         if not text:
             return
-        state_lang = str((getattr(self, "state", None) or {}).get("last_speech_language") or "tr")
+        state_lang = self._resolve_autonomy_language(language)
         if not language and detect_text_language:
             language = detect_text_language(text, default=state_lang)
         elif not language:
