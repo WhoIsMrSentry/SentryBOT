@@ -142,6 +142,7 @@ class CompanionRituals:
         needs: Optional[Dict[str, Any]] = None,
         dominant_emotion: str = "joy",
         absence_s: float = 0.0,
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not owner_present:
             return None
@@ -167,9 +168,11 @@ class CompanionRituals:
             needs or {},
             dominant_emotion,
             absence_s=absence_s or absence,
+            language=language,
         )
         if not text:
-            text = "Tekrar hoş geldin, seni görmek iyi hissettirdi."
+            is_en = str(language or "tr").strip().lower().startswith("en")
+            text = "Welcome back, it feels good to see you." if is_en else "Tekrar hoş geldin, seni görmek iyi hissettirdi."
         return {
             "text": text,
             "emotion": "joy",
