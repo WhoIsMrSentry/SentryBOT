@@ -124,9 +124,10 @@ class CompanionRituals:
                 )
             except Exception:
                 pass
-        text = self._line("ritual_morning", line_generator, needs or {}, dominant_emotion)
+        text = self._line("ritual_morning", line_generator, needs or {}, dominant_emotion, language=language)
         if not text:
-            text = "Günaydın, bugün nasıl hissediyorsun?"
+            is_en = str(language or "tr").strip().lower().startswith("en")
+            text = "Good morning, how are you feeling today?" if is_en else "Günaydın, bugün nasıl hissediyorsun?"
         return {
             "text": text,
             "emotion": "joy",
