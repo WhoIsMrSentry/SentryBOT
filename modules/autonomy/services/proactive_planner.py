@@ -29,6 +29,7 @@ class ProactivePlanner:
         social_profile: Optional[Dict[str, Any]] = None,
         scene: Optional[Dict[str, Any]] = None,
         needs: Optional[Dict[str, Any]] = None,
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not self.enabled:
             return None
@@ -47,7 +48,14 @@ class ProactivePlanner:
         needs_map = needs if isinstance(needs, dict) else {}
         profile = social_profile or {}
 
-        scene_line = self._scene_line(scene or {}, mood=mood, needs=needs_map, speaker=speaker, owner_present=owner_present)
+        scene_line = self._scene_line(
+            scene or {},
+            mood=mood,
+            needs=needs_map,
+            speaker=speaker,
+            owner_present=owner_present,
+            language=language,
+        )
         if scene_line:
             self._stamp(now_ts)
             return {
@@ -64,6 +72,7 @@ class ProactivePlanner:
             owner_present=owner_present,
             needs=needs_map,
             social_profile=profile,
+            language=language,
         )
         if not line:
             return None
