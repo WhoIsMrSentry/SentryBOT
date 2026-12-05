@@ -72,6 +72,13 @@ class CompanionLineGenerator:
         scene = str(ctx.get("scene_summary") or "").strip()[:100]
         social = str(ctx.get("social_hint") or "").strip()[:80]
         absence = int(float(ctx.get("absence_s") or 0))
+        lang = str(ctx.get("language") or default_language or "tr").strip().lower()[:2]
+        if lang == "tr":
+            lang_instruction = "Speak ONLY in Turkish."
+        elif lang == "en":
+            lang_instruction = "Speak ONLY in English."
+        else:
+            lang_instruction = f"Speak ONLY in language '{lang}'."
 
         base = (
             f"You are a companion robot. Speak ONE short sentence ({kind}). "
@@ -88,11 +95,13 @@ class CompanionLineGenerator:
             base += f"Memory: {social}. "
         if absence > 0:
             base += f"Owner was away {absence}s. "
-        base += "No markdown, no quotes, max 18 words, natural and warm."
+        base += f"No markdown, no quotes, max 18 words, natural and warm. {lang_instruction}"
         return base
 
     @staticmethod
     def _needs_line(kind: str, ctx: Dict[str, Any]) -> Optional[str]:
+        lang = str(ctx.get("language") or "tr").strip().lower()[:2]
+        is_en = lang == "en"
         needs = ctx.get("needs") or {}
         social = float(needs.get("social", 0) or 0)
         stim = float(needs.get("stimulation", 0) or 0)
