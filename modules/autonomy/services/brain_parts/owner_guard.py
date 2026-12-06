@@ -269,13 +269,23 @@ class OwnerGuardMixin:
             data["angered"] = data["angered"] or entry.get("angered", False)
         if not stats:
             return None
+        from .vocal_prosody import resolve_autonomy_language
+
+        is_en = resolve_autonomy_language(self).startswith("en")
         fragments: list[str] = []
         for person, data in stats.items():
-            base = f"{person} benden {data['count']} kez bir şey istedi"
-            if data["examples"]:
-                base += f" (örnek: '{data['examples'][0]}')"
-            if data["angered"]:
-                base += " ve beni sinirlendirdi"
+            if is_en:
+                base = f"{person} asked me {data['count']} time(s)"
+                if data["examples"]:
+                    base += f" (e.g. '{data['examples'][0]}')"
+                if data["angered"]:
+                    base += " and made me upset"
+            else:
+                base = f"{person} benden {data['count']} kez bir şey istedi"
+                if data["examples"]:
+                    base += f" (örnek: '{data['examples'][0]}')"
+                if data["angered"]:
+                    base += " ve beni sinirlendirdi"
             fragments.append(base)
         alias = self._address_owner("handle")
         return f"{alias}, " + "; ".join(fragments) + "."
