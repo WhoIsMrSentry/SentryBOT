@@ -94,15 +94,22 @@ class OwnerGuardMixin:
             self._rfid_active(),
         ])
 
-    def _maybe_block_request(self, text: str) -> tuple[str, str] | None:
+    def _maybe_block_request(self, text: str, language: str | None = None) -> tuple[str, str] | None:
         if not self._owner_guard_enabled():
             return None
         if self._has_full_owner_authority():
             return None
+        from .vocal_prosody import resolve_autonomy_language
+
+        is_en = resolve_autonomy_language(self, language).startswith("en")
         entry = self._record_external_request(text)
         affectionate = self._address_owner("affectionate")
         if self._owner_cooldown_active():
-            msg = self.owner_cfg.get("cooldown_message", "Sahibim gelene kadar konuşmak istemiyorum.")
+            msg = (
+                self.owner_cfg.get("cooldown_message_en", "I don't want to talk until my owner returns.")
+                if is_en
+                else self.owner_cfg.get("cooldown_message", "Sahibim gelene kadar konuşmak istemiyorum.")
+            )
             return (msg.replace("{nickname}", affectionate), "fear")
         threshold = self.owner_cfg.get("max_requests_without_owner", 3)
         if entry["recent_count"] >= threshold:
@@ -114,9 +121,17 @@ class OwnerGuardMixin:
             else:
                 self.mood.modify("happiness", -10)
                 self.mood.modify("fear", 15)
-            msg = self.owner_cfg.get("angry_message", "Yeter artık! Sahibim olmadan seni dinlemeyeceğim.")
+            msg = (
+                self.owner_cfg.get("angry_message_en", "Enough! I won't listen to you without my owner.")
+                if is_en
+                else self.owner_cfg.get("angry_message", "Yeter artık! Sahibim olmadan seni dinlemeyeceğim.")
+            )
             return (msg.replace("{nickname}", affectionate), "fear")
-        msg = self.owner_cfg.get("polite_message", "Sahibim olmadan isteğini yerine getiremiyorum.")
+        msg = (
+            self.owner_cfg.get("polite_message_en", "I can't fulfill your request without my owner.")
+            if is_en
+            else self.owner_cfg.get("polite_message", "Sahibim olmadan isteğini yerine getiremiyorum.")
+        )
         return (msg.replace("{nickname}", affectionate), "neutral")
 
     def _record_external_request(self, text: str) -> Dict[str, Any]:
