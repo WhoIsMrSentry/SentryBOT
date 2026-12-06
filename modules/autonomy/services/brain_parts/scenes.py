@@ -118,7 +118,11 @@ class SceneMixin:
         self.client.move_head(target_pan, target_tilt)
 
     def _scene_speak(self, step, context):
-        text_tmpl = str(step.get("text", "")).strip()
+        from .vocal_prosody import resolve_autonomy_language
+
+        lang = resolve_autonomy_language(self)
+        localized_tmpl = step.get(f"text_{lang}") if lang else None
+        text_tmpl = str(localized_tmpl or step.get("text", "")).strip()
         if not text_tmpl:
             return
         text = self._render_scene_text(text_tmpl, context)
