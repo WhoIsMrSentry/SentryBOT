@@ -348,6 +348,6 @@ class ScenarioRitualsMixin:
             self.client.push_interaction_event(event, {"text": text, "emotion": emotion})
         except TypeError:
             self.client.push_interaction_event(event)
-        self._speak_with_mood(text, emotion=emotion)
+        self._speak_with_mood(text, emotion=emotion, language=lang)
         self.memory.add_event(f"Proactive companion line: {text}")
         logger.info("Companion proactive fired | event=%s emotion=%s text=%s", event, emotion, text)
