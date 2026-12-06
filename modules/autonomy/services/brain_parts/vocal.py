@@ -494,14 +494,21 @@ class VocalMixin(VocalProsodyMixin):
             result = self.client.start_face_follow(person=target)
             ok = bool(isinstance(result, dict) and result.get("ok", False))
             if ok:
-                if target:
+                if is_en:
+                    message = (
+                        f"Okay {target}, face tracking is on."
+                        if target
+                        else "Face tracking is enabled; I'll follow once I lock onto you."
+                    )
+                elif target:
                     message = f"Tamam {target}, yüzünden takip modunu açtım."
                 else:
                     message = "Yüz takibini açtım, seni kilitleyince takip edeceğim."
                 self.memory.add_event(f"Face follow started. target={target or 'auto'}")
-                self._speak_with_mood(message, emotion="joy", language=language)
+                self._speak_with_mood(message, emotion="joy", language=eff_lang)
             else:
-                self._speak_with_mood("Yüz takibini şu an başlatamıyorum.", emotion="neutral", language=language)
+                fail_msg = "I can't start face tracking right now." if is_en else "Yüz takibini şu an başlatamıyorum."
+                self._speak_with_mood(fail_msg, emotion="neutral", language=eff_lang)
             return True
 
         return False
