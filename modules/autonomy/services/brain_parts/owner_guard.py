@@ -224,7 +224,14 @@ class OwnerGuardMixin:
             except Exception:
                 pass
 
-            greeting = self.owner_cfg.get("greeting", "Hoş geldin {name}! Geldiğine çok sevindim.")
+            from .vocal_prosody import resolve_autonomy_language
+
+            is_en = resolve_autonomy_language(self).startswith("en")
+            greeting = (
+                self.owner_cfg.get("greeting_en", "Welcome back {name}! I am so glad you're here.")
+                if is_en
+                else self.owner_cfg.get("greeting", "Hoş geldin {name}! Geldiğine çok sevindim.")
+            )
             display_name = self.owner_cfg.get("name") or "Emir"
             if "{nickname}" in greeting:
                 greeting = greeting.replace("{nickname}", affectionate)
