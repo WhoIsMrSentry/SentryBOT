@@ -51,7 +51,7 @@ class OwnerGuardMixin:
         fallback = self.owner_cfg.get("name", "Sahibim")
         return mapping.get(style) or mapping.get("formal") or fallback
 
-    def _features_locked_for_request(self, text: str) -> bool:
+    def _features_locked_for_request(self, text: str, language: str | None = None) -> bool:
         if not text:
             return False
         if self._has_full_owner_authority():
@@ -60,7 +60,10 @@ class OwnerGuardMixin:
         lowered = text.lower()
         if any(k.lower() in lowered for k in keywords if k):
             alias = self._address_owner("affectionate")
-            message = f"{alias} yokken bunu yapamam."
+            from .vocal_prosody import resolve_autonomy_language
+
+            is_en = resolve_autonomy_language(self, language).startswith("en")
+            message = f"I can't do that while {alias} is away." if is_en else f"{alias} yokken bunu yapamam."
             self._speak_with_mood(message, emotion="fear")
             self.client.push_interaction_event("owner.locked")
             self.memory.add_event(f"Blocked sensitive request: {text}")
