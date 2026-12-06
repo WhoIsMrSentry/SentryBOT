@@ -449,6 +449,8 @@ class VocalMixin(VocalProsodyMixin):
 
     def _handle_follow_commands(self, text: str, speaker: str | None, language: str) -> bool:
         low = str(text or "").lower()
+        eff_lang = self._resolve_autonomy_language(language) if hasattr(self, "_resolve_autonomy_language") else (language or "tr")
+        is_en = str(eff_lang).strip().lower().startswith("en")
         stop_tokens = [
             "takibi bırak",
             "takibi birak",
@@ -457,19 +459,28 @@ class VocalMixin(VocalProsodyMixin):
             "takipten çık",
             "takipten cik",
             "takibi durdur",
+            "stop following",
+            "stop tracking",
+            "unfollow me",
         ]
         start_tokens = [
             "beni takip et",
             "beni izle",
             "yüzümü takip et",
             "yuzumu takip et",
+            "follow me",
+            "track me",
+            "follow my face",
         ]
 
         if any(token in low for token in stop_tokens):
             result = self.client.stop_face_follow()
             ok = bool(isinstance(result, dict) and result.get("ok", False))
-            message = "Yüz takibini durdurdum." if ok else "Yüz takibini şu an durduramıyorum."
-            self._speak_with_mood(message, emotion="neutral", language=language)
+            if is_en:
+                message = "I stopped face tracking." if ok else "I can't stop face tracking right now."
+            else:
+                message = "Yüz takibini durdurdum." if ok else "Yüz takibini şu an durduramıyorum."
+            self._speak_with_mood(message, emotion="neutral", language=eff_lang)
             self.memory.add_event("Face follow stopped by voice command.")
             return True
 
