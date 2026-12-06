@@ -311,6 +311,9 @@ class ScenarioRitualsMixin:
             return
         if getattr(self, "_speech_busy", False):
             return
+        from .vocal_prosody import resolve_autonomy_language
+
+        lang = resolve_autonomy_language(self)
         idle_s = max(0.0, now - float(self.state.get("last_interaction", now)))
         dominant = str(self.mood.get_dominant_emotion() or "neutral")
         speaker = str(self.state.get("last_speaker") or "")
@@ -330,6 +333,7 @@ class ScenarioRitualsMixin:
             social_profile=social_profile,
             scene=scene_ctx,
             needs=self.mood.get_needs() if hasattr(self.mood, "get_needs") else {},
+            language=lang,
         )
         if not plan:
             return
