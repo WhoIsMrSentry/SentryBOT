@@ -753,5 +753,8 @@ class DecisionMixin:
             self.mood.modify("energy", 100)
             self.client.push_interaction_event("autonomy.wake")
             if not self._run_scene("wake_entry", context={"hour": hour}):
-                self._speak_with_mood("Günaydın.", emotion="joy")
+                from .vocal_prosody import resolve_autonomy_language
+
+                is_en = resolve_autonomy_language(self).startswith("en")
+                self._speak_with_mood("Good morning." if is_en else "Günaydın.", emotion="joy")
             self.client.set_speech_tracking(True)
