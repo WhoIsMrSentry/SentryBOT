@@ -162,12 +162,24 @@ class VisionMixin:
         except Exception:
             pass
         if empathy.get("speak_on_mirror", False):
-            replies = {
-                "joy": "Mutlu görünüyorsun, ben de mutlu oldum.",
-                "sadness": "Üzgün görünüyorsun. İyi misin?",
-                "fear": "Bir şey mi korkuttu seni?",
-                "worried": "Endişeli görünüyorsun.",
-            }
+            from .vocal_prosody import resolve_autonomy_language
+
+            is_en = resolve_autonomy_language(self).startswith("en")
+            replies = (
+                {
+                    "joy": "You look happy, that makes me happy too.",
+                    "sadness": "You look sad. Are you okay?",
+                    "fear": "Did something scare you?",
+                    "worried": "You look worried.",
+                }
+                if is_en
+                else {
+                    "joy": "Mutlu görünüyorsun, ben de mutlu oldum.",
+                    "sadness": "Üzgün görünüyorsun. İyi misin?",
+                    "fear": "Bir şey mi korkuttu seni?",
+                    "worried": "Endişeli görünüyorsun.",
+                }
+            )
             line = replies.get(canon)
             if line:
                 self._speak_with_mood(line, emotion=canon)
