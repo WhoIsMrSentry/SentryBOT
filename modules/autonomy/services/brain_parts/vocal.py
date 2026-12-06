@@ -162,14 +162,15 @@ class VocalMixin(VocalProsodyMixin):
         return speaker
 
     def _handle_blocked_or_special_commands(self, text: str, speaker: str | None, lang: str) -> bool:
-        blocked_response = self._maybe_block_request(text)
+        eff_lang = self._resolve_autonomy_language(lang) if hasattr(self, "_resolve_autonomy_language") else lang
+        blocked_response = self._maybe_block_request(text, language=eff_lang)
         if blocked_response:
             message, emotion = blocked_response
-            self._speak_with_mood(message, emotion=emotion, language=lang)
+            self._speak_with_mood(message, emotion=emotion, language=eff_lang)
             return True
-        if self._features_locked_for_request(text):
+        if self._features_locked_for_request(text, language=eff_lang):
             return True
-        if self._handle_follow_commands(text, speaker, lang):
+        if self._handle_follow_commands(text, speaker, eff_lang):
             return True
         return False
 
@@ -179,9 +180,10 @@ class VocalMixin(VocalProsodyMixin):
             return False
         target_service = "ollama"
         if not self.client.is_service_available(target_service):
-            fallback = self._offline_reply(text, target_service)
+            eff_lang = self._resolve_autonomy_language(lang) if hasattr(self, "_resolve_autonomy_language") else lang
+            fallback = self._offline_reply(text, target_service, language=eff_lang)
             self.client.push_interaction_event("autonomy.offline", {"service": target_service})
-            self._speak_with_mood(fallback, emotion="neutral", language=lang)
+            self._speak_with_mood(fallback, emotion="neutral", language=eff_lang)
             self.memory.add_event(f"Offline fallback reply used for {target_service}: {fallback}")
             return True
         return False
