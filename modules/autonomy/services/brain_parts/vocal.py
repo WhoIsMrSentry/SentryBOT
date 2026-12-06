@@ -112,6 +112,8 @@ class VocalMixin(VocalProsodyMixin):
         voice_hint = str(meta.get("tts_voice_en") if speak_lang == "en" else meta.get("tts_voice") or "").strip() or None
         default_em = str(meta.get("default_emotion") or "neutral").strip().lower()
         self.state["active_persona"] = target_pid
+        if eff_lang in {"tr", "en"}:
+            self.state["last_speech_language"] = eff_lang
         self.state["last_interaction"] = time.time()
         try:
             self.client.push_interaction_event("persona.switched", {"persona": target_pid, "language": speak_lang})
