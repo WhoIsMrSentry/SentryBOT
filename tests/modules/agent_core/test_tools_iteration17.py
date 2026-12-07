@@ -229,3 +229,41 @@ def test_dynamic_mcp_tools_adapter_and_per_tool_metrics():
         assert m == {"calls": 2, "errors": 1, "timeouts": 1}
     finally:
         reg.close()
+
+
+def test_control_laser_propagates_arduino_failure_instead_of_fake_success():
+    from modules.agent_core.services.agent_handlers import register_default_action_handlers
+
+    arbiter = ActionArbiter(dedup_window_s=0.05)
+    client_none = SimpleNamespace(arduino_request=lambda payload, timeout=1.0: None)
+    orch = SimpleNamespace(
+        action_arbiter=arbiter,
+        safety_filter=ActionSafetyFilter(),
+        autonomy_client=client_none,
+        _gateway_base_url="http://127.0.0.1:8080",
+        _action_http_timeout_s=1.0,
+    )
+    register_default_action_handlers(orch)
+    reg = _make_registry(client=client_none, action_arbiter=arbiter)
+    try:
+        res_unavail = reg.execute("control_laser", {"state": "on"})
+        assert "failed" in res_unavail.lower()
+        assert not tool_result_succeeded("control_laser", res_unavail)
+
+        # Handler returning explicit firmware refusal (e.g. estopped) must also fail
+        orch.autonomy_client = SimpleNamespace(
+            arduino_request=lambda payload, timeout=1.0: {"ok": False, "err": "estopped"}
+        )
+        res_estop = reg.execute("control_laser", {"state": "on", "target": "left"})
+        assert "estopped" in res_estop.lower()
+        assert not tool_result_succeeded("control_laser", res_estop)
+
+        # Real hardware ack succeeds (only then schedules auto-off timer -> clean off immediately)
+        orch.autonomy_client = SimpleNamespace(
+            arduino_request=lambda payload, timeout=1.0: {"ok": True, "ack": "laser_on"}
+        )
+        res_ok = reg.execute("control_laser", {"state": "on", "target": "right", "duration_s": 0.01})
+        assert res_ok.startswith("Action queued:")
+        assert tool_result_succeeded("control_laser", res_ok)
+    finally:
+        reg.close()
