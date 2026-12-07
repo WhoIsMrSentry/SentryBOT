@@ -64,6 +64,13 @@ class AgentTranslationMixin:
             return override
         return str(session_language or "tr").strip().lower() or "tr"
 
+    def _resolve_active_response_language(self, session_language: Optional[str] = None) -> str:
+        """Return active turn's effective response language, falling back to persona override or session default."""
+        active = str(getattr(self, "_active_response_language", "") or "").strip().lower()
+        if active and active not in {"auto", "follow_user", "user"}:
+            return active
+        return self._effective_response_language(str(session_language or "tr"))
+
     def _bridge_translation_active(
         self,
         session_language: str,
@@ -150,9 +157,7 @@ class AgentTranslationMixin:
     ) -> Tuple[str, str]:
         """Translate LLM-emitted English tool speech into active user language."""
         raw = str(text or "").strip()
-        target = str(
-            getattr(self, "_active_response_language", "") or "tr"
-        ).strip().lower() or "tr"
+        target = self._resolve_active_response_language("tr")
         if not raw:
             return "", target
         tr = getattr(self, "translator", None)
