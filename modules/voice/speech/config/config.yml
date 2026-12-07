@@ -36,7 +36,7 @@ recognition:
 
 direction:
   enabled: true
-  mic_distance_m: 0.06
+  mic_distance_m: 0.1051
   control:
     invert_direction: false   # reverse sign if L/R wiring swapped
     deadband_deg: 3.0         # ignore small changes
