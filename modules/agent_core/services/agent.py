@@ -617,7 +617,12 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 pass
 
         session_language = self._normalize_session_language(language)
-        progress_token = self.progress_manager.new_request(language=session_language)
+        effective_language = (
+            self._effective_response_language(session_language)
+            if hasattr(self, "_effective_response_language")
+            else session_language
+        )
+        progress_token = self.progress_manager.new_request(language=effective_language)
         self._active_progress_token = progress_token
         request_id = uuid.uuid4().hex
         self._active_laya_request_id = request_id
@@ -636,11 +641,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
 
         try:
             self._active_event_type = event_type
-            self._active_response_language = (
-                self._effective_response_language(session_language)
-                if hasattr(self, "_effective_response_language")
-                else session_language
-            )
+            self._active_response_language = effective_language
             self._active_bridge_translation = (
                 hasattr(self, "_bridge_translation_active")
                 and self._bridge_translation_active(session_language, event_type=event_type)
@@ -656,7 +657,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 if laya_eng and getattr(laya_eng, "enabled", True):
                     try:
                         if not use_fast_path:
-                            custom_ack = laya_eng.get_instant_filler(language=session_language)
+                            custom_ack = laya_eng.get_instant_filler(language=effective_language)
                         laya_dec = self._resolve_turn_laya_decision(prompt, laya_eng)
                         if laya_dec is not None:
                             self._bind_laya_action_request(laya_dec, request_id)
