@@ -103,6 +103,50 @@ def count_turkish_morph_hits(words: Iterable[str]) -> int:
             hits += 1
     return hits
 
+
+def extract_language_signals(text: str) -> Dict[str, Any]:
+    """Compute non-overlapping TR/EN character, morph, and lexical counts for STT/TTS scoring."""
+    value = str(text or "").strip()
+    words = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ']+", value.lower())
+    tr_chars = sum(1 for ch in value if ch in _TR_CHARS)
+    tr_morph = count_turkish_morph_hits(words)
+    pure_tr_hits = sum(1 for w in words if w in _TR_STOPWORDS and w not in _SHARED_TR_EN_TOKENS)
+    shared_tr_hits = sum(1 for w in words if w in _TR_STOPWORDS and w in _SHARED_TR_EN_TOKENS)
+    en_hits = sum(1 for w in words if w in _EN_STOPWORDS)
+    pure_en_hits = sum(
+        1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS and w not in _SHARED_TR_EN_TOKENS
+    )
+    shared_en_hits = sum(
+        1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS and w in _SHARED_TR_EN_TOKENS
+    )
+    weak_en_hits = sum(1 for w in words if w in _WEAK_EN_TOKENS)
+
+    has_independent_tr = tr_chars > 0 or pure_tr_hits > 0 or tr_morph > 0
+    if has_independent_tr:
+        tr_hits = pure_tr_hits + shared_tr_hits
+        strong_en_hits = pure_en_hits
+    elif pure_en_hits > 0:
+        tr_hits = 0
+        strong_en_hits = pure_en_hits + shared_en_hits
+    else:
+        tr_hits = shared_tr_hits
+        strong_en_hits = 0 if shared_tr_hits > 0 else shared_en_hits
+
+    tr_evidence = tr_hits + tr_morph
+    return {
+        "words": words,
+        "tr_chars": tr_chars,
+        "tr_morph": tr_morph,
+        "pure_tr_hits": pure_tr_hits,
+        "shared_tr_hits": shared_tr_hits,
+        "tr_hits": tr_hits,
+        "tr_evidence": tr_evidence,
+        "has_independent_tr": has_independent_tr,
+        "en_hits": en_hits,
+        "strong_en_hits": strong_en_hits,
+        "weak_en_hits": weak_en_hits,
+    }
+
 try:
     from langdetect import detect as _detect_lang  # type: ignore
     from langdetect import DetectorFactory  # type: ignore
