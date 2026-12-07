@@ -17,6 +17,8 @@ languages:
     plan_prefix: "My plan: "
     persona_start: "Putting the answer together."
     tool_error: "There was a problem while running {tool}."
+    safe_stop: "I stopped the action safely."
+    provider_unavailable: "LLM provider is currently unreachable."
     vision_capture: "Image captured, processing now."
     subagent_start: "Running the {module} module."
     vlm_processing:
@@ -51,6 +53,8 @@ languages:
     plan_prefix: "Planım: "
     persona_start: "Sonuçları birleştirip yanıt hazırlıyorum."
     tool_error: "{tool} çalışırken bir sorun oldu."
+    safe_stop: "İşlemi güvenli şekilde durdurdum."
+    provider_unavailable: "LLM servisine su anda ulasilamiyor."
     vision_capture: "Görüntüyü aldım, şimdi işliyorum."
     subagent_start: "{module} modülünü çalıştırıyorum."
     vlm_processing:
@@ -83,6 +87,7 @@ languages:
     plan_prefix: "Mein Plan: "
     persona_start: "Ich stelle die Antwort zusammen."
     tool_error: "Beim Ausführen von {tool} gab es ein Problem."
+    safe_stop: "Ich habe den Vorgang sicher gestoppt."
     vision_capture: "Bild aufgenommen, verarbeite es jetzt."
     subagent_start: "Ich starte das Modul {module}."
     vlm_processing:
@@ -97,6 +102,7 @@ languages:
     plan_prefix: "Mi plan: "
     persona_start: "Estoy preparando la respuesta."
     tool_error: "Hubo un problema al ejecutar {tool}."
+    safe_stop: "Detuve la acción de forma segura."
     vision_capture: "Imagen capturada, procesando ahora."
     subagent_start: "Ejecutando el módulo {module}."
     vlm_processing:
@@ -111,6 +117,7 @@ languages:
     plan_prefix: "Mon plan : "
     persona_start: "Je prépare la réponse."
     tool_error: "Un problème est survenu avec {tool}."
+    safe_stop: "J'ai arrêté l'action en toute sécurité."
     vision_capture: "Image capturée, traitement en cours."
     subagent_start: "J'exécute le module {module}."
     vlm_processing:
