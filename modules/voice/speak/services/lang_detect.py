@@ -171,13 +171,12 @@ def detect_text_language(text: str, *, default: str = "tr", prefer_online: bool 
     if not value:
         return normalize_lang(default)
 
-    tr_chars = sum(1 for ch in value if ch in _TR_CHARS)
-    words = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ']+", value.lower())
-    tr_hits = sum(1 for w in words if w in _TR_STOPWORDS)
-    tr_morph = count_turkish_morph_hits(words)
-    tr_evidence = tr_hits + tr_morph
-    en_hits = sum(1 for w in words if w in _EN_STOPWORDS)
-    strong_en_hits = sum(1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS)
+    sig = extract_language_signals(value)
+    tr_chars = sig["tr_chars"]
+    words = sig["words"]
+    tr_evidence = sig["tr_evidence"]
+    en_hits = sig["en_hits"]
+    strong_en_hits = sig["strong_en_hits"]
 
     if tr_chars >= 2:
         return "tr"
@@ -187,7 +186,7 @@ def detect_text_language(text: str, *, default: str = "tr", prefer_online: bool 
         return "tr"
     if strong_en_hits > tr_evidence and (
         strong_en_hits >= 2
-        or (tr_chars == 0 and tr_evidence == 0 and len(words) <= 3)
+        or (tr_chars == 0 and tr_evidence == 0 and len(words) <= 4)
     ):
         return "en"
     if en_hits >= 2 and strong_en_hits >= 1 and tr_chars == 0 and tr_evidence == 0:
@@ -195,7 +194,8 @@ def detect_text_language(text: str, *, default: str = "tr", prefer_online: bool 
     if tr_chars >= 1:
         return "tr"
 
-    if prefer_online and _detect_lang is not None and len(words) >= 5 and tr_chars == 0 and tr_evidence == 0:
+    min_langdetect_words = 4 if strong_en_hits >= 1 else 5
+    if prefer_online and _detect_lang is not None and len(words) >= min_langdetect_words and tr_chars == 0 and tr_evidence == 0:
         try:
             detected = normalize_lang(str(_detect_lang(value)), fallback=default)
             if detected in {"tr", "en"}:
