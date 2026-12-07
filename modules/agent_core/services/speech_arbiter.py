@@ -234,7 +234,14 @@ class SpeechArbiter:
             voice=voice,
         )
 
-    def enqueue_safety(self, text: str, tone: Optional[Dict[str, Any]] = None, trace_id: str = "") -> Optional[str]:
+    def enqueue_safety(
+        self,
+        text: str,
+        tone: Optional[Dict[str, Any]] = None,
+        trace_id: str = "",
+        language: str = "",
+        voice: str = "",
+    ) -> Optional[str]:
         # Safety speech is urgent by default; callers may pin an explicit tone.
         if tone is None:
             tone = {"rate": 205, "volume": 1.0}
@@ -243,9 +250,11 @@ class SpeechArbiter:
             text,
             priority=SpeechPriority.SAFETY,
             category="safety",
+            language=language,
             tone=tone,
             max_age_s=20.0,
             trace_id=trace_id,
+            voice=voice,
         )
 
     def enqueue_laya_filler(
