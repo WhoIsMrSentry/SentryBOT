@@ -23,6 +23,9 @@ _TR_STOPWORDS = frozenset({
     "aç", "ac", "kapat", "yak", "söndür", "sondur", "dinle", "sus", "konuş", "konus", "anlat", "söyle", "soyle",
     "kendini", "tanıt", "tanit", "yardım", "yardim", "yardımcı", "yardimci", "eder", "edebilir", "edebilirim", "yapabilirim",
     "araştır", "arastir", "araştırma", "arastirma", "tekrar", "yeniden", "geç", "gec", "dön", "don", "dene", "deneme",
+    "çevir", "cevir", "kafa", "kafanı", "kafani", "başını", "basini",
+    "sağa", "saga", "sola", "yukarı", "yukari", "aşağı", "asagi", "buraya",
+    "gitme", "yapma", "kapatma", "söyleme", "soyleme", "lazeri", "lazerleri", "işığı", "isigi", "takipten", "takip",
     "listele", "değiştir", "degistir", "başlat", "baslat", "durdur", "kişilik", "kisilik", "kişiliği", "kisiligi",
     "kişilikler", "kisilikler", "mod", "modu", "moduna", "yaratıcı", "yaratici", "yaratıcın", "yaraticin",
     "yaratıcının", "yaraticinin", "yaratıcını", "yaraticini", "internette", "kişi", "kisi",
@@ -53,7 +56,11 @@ _EN_STOPWORDS = frozenset({
     "what", "which", "who", "whom", "this", "that", "these", "those", "am",
     "i", "you", "he", "she", "it", "we", "they", "my", "your", "his", "her",
     "its", "our", "their", "me", "him", "us", "them", "yes", "no", "ok", "please",
-    "hello", "hi", "thanks", "thank", "sorry", "about", "tell", "know", "think",
+    "hello", "hi", "goodbye", "bye", "good", "morning", "night", "thanks", "thank",
+    "sorry", "about", "tell", "know", "think", "now", "wait", "later", "ready",
+    "turn", "open", "close", "shut", "give", "stop", "start", "move", "look",
+    "follow", "speak", "talk", "say", "show", "see", "head", "right", "left", "up", "down", "off",
+    "laser", "lasers", "light", "lights", "lamp", "notes", "note",
     "introduce", "yourself", "assist", "help", "name", "weather", "today", "check",
     "time", "explain", "search", "switch", "change", "set", "list", "persona", "personas",
     "mode", "browser", "creator", "camera", "internet", "retry", "again",
@@ -63,6 +70,8 @@ _EN_STOPWORDS = frozenset({
     "don't", "doesn't", "didn't", "can't", "couldn't", "won't", "wouldn't", "shouldn't",
     "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't",
 })
+# Cross-lingual tokens ("on"=ten/preposition, "lazer"/"mod"/"en"/"not") must not alone flip the opposite language.
+_SHARED_TR_EN_TOKENS = frozenset({"on", "lazer", "mod", "en", "not"})
 # Single-letter or cross-language interjection tokens that must NOT tip short ambiguous STT snippets to EN
 _WEAK_EN_TOKENS = frozenset({"a", "i", "oh", "ah", "um", "uh", "ok", "okay", "hey"})
 _TR_MORPH_RE = re.compile(
@@ -70,6 +79,10 @@ _TR_MORPH_RE = re.compile(
     r"yor(?:um|sun|uz|sunuz)?|"
     r"m[ıiuü]y?or(?:um|sun|uz)?|"
     r"[ae]c[ae][ğgk](?:[ıi]m|s[ıi]n)?|"
+    r"y[ae]c[ae][ğgk](?:[ıi]m|s[ıi]n)?|"
+    r"m[ae]y[ae]n|"
+    r"m[ae]d[ae]n|"
+    r"m[ae]d[ıiuü][ğgk](?:[ıiuü]m)?|"
     r"s[ıiuü]n[ıiuü]z|"
     r"m[ıiuü]s[ıiuü]n(?:[ıiuü]z)?|"
     r"abilir(?:im|sin|iz)?|"
