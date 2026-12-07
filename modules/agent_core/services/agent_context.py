@@ -302,15 +302,24 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             self.speech_arbiter.set_tts_state_callback(lambda active: self.autonomy_client.set_stt_suppressed(bool(active)))
         if self.autonomy_client and hasattr(self.autonomy_client, "stop_speaking"):
             self.speech_arbiter.set_stop_playback_fn(self.autonomy_client.stop_speaking)
+        def _fallback_speak_lang(explicit: Optional[str] = None) -> str:
+            raw_exp = str(explicit or "").strip()
+            if raw_exp:
+                return raw_exp
+            resolver = getattr(self, "_resolve_active_response_language", None)
+            if callable(resolver):
+                return resolver("tr")
+            return str(getattr(self, "_active_response_language", "") or "tr").strip().lower() or "tr"
+
         if self.autonomy_client and hasattr(self.autonomy_client, "speak_preferred"):
             self.speech_arbiter.set_speak_fn(
                 lambda text, tone=None, language=None, trace_id=None, voice=None: self.autonomy_client.speak_preferred(
                     text,
                     tone=tone,
-                    language=language or "tr",
+                    language=_fallback_speak_lang(language),
                     trace_id=trace_id,
                     voice=voice or (
-                        self.effective_tts_voice(language or "tr")
+                        self.effective_tts_voice(_fallback_speak_lang(language))
                         if hasattr(self, "effective_tts_voice")
                         else None
                     ),
@@ -321,7 +330,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
                 lambda text, tone=None, language=None, trace_id=None, voice=None: self._handle_speak_fallback(
                     text,
                     tone=tone,
-                    language=language or "tr",
+                    language=_fallback_speak_lang(language),
                     trace_id=trace_id,
                 )
             )
