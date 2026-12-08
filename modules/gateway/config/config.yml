@@ -25,6 +25,7 @@ include:
   diagnostics: true
   state_manager: true
   oled_faces: true
+  display: true
   scheduler: true
   notifier: false
   runtime_console: true
