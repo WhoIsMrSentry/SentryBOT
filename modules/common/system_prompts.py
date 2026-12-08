@@ -33,6 +33,7 @@ _TOOL_USAGE = (
     "- `express_emotion` — atomic emotion across ALL modalities (LEDs + OLED face + "
     "voice tone + head/ears motion at once). Use this for real emotional reactions.\n"
     "- `set_lights` / `oled_face` — direct NeoPixel effect or OLED eye face.\n"
+    "- `generate_display_image` / `get_display_status` — generate high-quality images asynchronously via PC ComfyUI and display them on the robot's screen.\n"
     "- `move_head` / `move_ears` — head pan/tilt or ear servo movement.\n"
     "- `robot_posture` / `move_body` — stand/sit/home legs or drive/turn body safely.\n"
     "- `control_laser` / `play_buzzer` / `print_to_lcd` — pointer lasers, buzzer/cute audio, LCD.\n"
