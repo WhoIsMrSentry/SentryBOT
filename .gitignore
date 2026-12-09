@@ -90,6 +90,7 @@ data/speaker_id.json
 *.txt
 !modules/ai_provider/config/personalities/**/persona.txt
 !modules/ai_provider/config/personalities/**/urls.txt
+!services/remote_image_server/requirements.txt
 
 #Rag Index
 knowledge/
