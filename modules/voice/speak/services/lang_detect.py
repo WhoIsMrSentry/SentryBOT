@@ -23,6 +23,9 @@ _TR_STOPWORDS = frozenset({
     "aç", "ac", "kapat", "yak", "söndür", "sondur", "dinle", "sus", "konuş", "konus", "anlat", "söyle", "soyle",
     "kendini", "tanıt", "tanit", "yardım", "yardim", "yardımcı", "yardimci", "eder", "edebilir", "edebilirim", "yapabilirim",
     "araştır", "arastir", "araştırma", "arastirma", "tekrar", "yeniden", "geç", "gec", "dön", "don", "dene", "deneme",
+    "çevir", "cevir", "kafa", "kafanı", "kafani", "başını", "basini",
+    "sağa", "saga", "sola", "yukarı", "yukari", "aşağı", "asagi", "buraya",
+    "gitme", "yapma", "kapatma", "söyleme", "soyleme", "lazeri", "lazerleri", "işığı", "isigi", "takipten", "takip",
     "listele", "değiştir", "degistir", "başlat", "baslat", "durdur", "kişilik", "kisilik", "kişiliği", "kisiligi",
     "kişilikler", "kisilikler", "mod", "modu", "moduna", "yaratıcı", "yaratici", "yaratıcın", "yaraticin",
     "yaratıcının", "yaraticinin", "yaratıcını", "yaraticini", "internette", "kişi", "kisi",
@@ -53,7 +56,11 @@ _EN_STOPWORDS = frozenset({
     "what", "which", "who", "whom", "this", "that", "these", "those", "am",
     "i", "you", "he", "she", "it", "we", "they", "my", "your", "his", "her",
     "its", "our", "their", "me", "him", "us", "them", "yes", "no", "ok", "please",
-    "hello", "hi", "thanks", "thank", "sorry", "about", "tell", "know", "think",
+    "hello", "hi", "goodbye", "bye", "good", "morning", "night", "thanks", "thank",
+    "sorry", "about", "tell", "know", "think", "now", "wait", "later", "ready",
+    "turn", "open", "close", "shut", "give", "stop", "start", "move", "look",
+    "follow", "speak", "talk", "say", "show", "see", "head", "right", "left", "up", "down", "off",
+    "laser", "lasers", "light", "lights", "lamp", "notes", "note",
     "introduce", "yourself", "assist", "help", "name", "weather", "today", "check",
     "time", "explain", "search", "switch", "change", "set", "list", "persona", "personas",
     "mode", "browser", "creator", "camera", "internet", "retry", "again",
@@ -63,6 +70,8 @@ _EN_STOPWORDS = frozenset({
     "don't", "doesn't", "didn't", "can't", "couldn't", "won't", "wouldn't", "shouldn't",
     "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't",
 })
+# Cross-lingual tokens ("on"=ten/preposition, "lazer"/"mod"/"en"/"not") must not alone flip the opposite language.
+_SHARED_TR_EN_TOKENS = frozenset({"on", "lazer", "mod", "en", "not"})
 # Single-letter or cross-language interjection tokens that must NOT tip short ambiguous STT snippets to EN
 _WEAK_EN_TOKENS = frozenset({"a", "i", "oh", "ah", "um", "uh", "ok", "okay", "hey"})
 _TR_MORPH_RE = re.compile(
@@ -70,6 +79,10 @@ _TR_MORPH_RE = re.compile(
     r"yor(?:um|sun|uz|sunuz)?|"
     r"m[ıiuü]y?or(?:um|sun|uz)?|"
     r"[ae]c[ae][ğgk](?:[ıi]m|s[ıi]n)?|"
+    r"y[ae]c[ae][ğgk](?:[ıi]m|s[ıi]n)?|"
+    r"m[ae]y[ae]n|"
+    r"m[ae]d[ae]n|"
+    r"m[ae]d[ıiuü][ğgk](?:[ıiuü]m)?|"
     r"s[ıiuü]n[ıiuü]z|"
     r"m[ıiuü]s[ıiuü]n(?:[ıiuü]z)?|"
     r"abilir(?:im|sin|iz)?|"
@@ -89,6 +102,50 @@ def count_turkish_morph_hits(words: Iterable[str]) -> int:
         if len(lw) >= 4 and _TR_MORPH_RE.search(lw):
             hits += 1
     return hits
+
+
+def extract_language_signals(text: str) -> Dict[str, Any]:
+    """Compute non-overlapping TR/EN character, morph, and lexical counts for STT/TTS scoring."""
+    value = str(text or "").strip()
+    words = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ']+", value.lower())
+    tr_chars = sum(1 for ch in value if ch in _TR_CHARS)
+    tr_morph = count_turkish_morph_hits(words)
+    pure_tr_hits = sum(1 for w in words if w in _TR_STOPWORDS and w not in _SHARED_TR_EN_TOKENS)
+    shared_tr_hits = sum(1 for w in words if w in _TR_STOPWORDS and w in _SHARED_TR_EN_TOKENS)
+    en_hits = sum(1 for w in words if w in _EN_STOPWORDS)
+    pure_en_hits = sum(
+        1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS and w not in _SHARED_TR_EN_TOKENS
+    )
+    shared_en_hits = sum(
+        1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS and w in _SHARED_TR_EN_TOKENS
+    )
+    weak_en_hits = sum(1 for w in words if w in _WEAK_EN_TOKENS)
+
+    has_independent_tr = tr_chars > 0 or pure_tr_hits > 0 or tr_morph > 0
+    if has_independent_tr:
+        tr_hits = pure_tr_hits + shared_tr_hits
+        strong_en_hits = pure_en_hits
+    elif pure_en_hits > 0:
+        tr_hits = 0
+        strong_en_hits = pure_en_hits + shared_en_hits
+    else:
+        tr_hits = shared_tr_hits
+        strong_en_hits = 0 if shared_tr_hits > 0 else shared_en_hits
+
+    tr_evidence = tr_hits + tr_morph
+    return {
+        "words": words,
+        "tr_chars": tr_chars,
+        "tr_morph": tr_morph,
+        "pure_tr_hits": pure_tr_hits,
+        "shared_tr_hits": shared_tr_hits,
+        "tr_hits": tr_hits,
+        "tr_evidence": tr_evidence,
+        "has_independent_tr": has_independent_tr,
+        "en_hits": en_hits,
+        "strong_en_hits": strong_en_hits,
+        "weak_en_hits": weak_en_hits,
+    }
 
 try:
     from langdetect import detect as _detect_lang  # type: ignore
@@ -114,13 +171,12 @@ def detect_text_language(text: str, *, default: str = "tr", prefer_online: bool 
     if not value:
         return normalize_lang(default)
 
-    tr_chars = sum(1 for ch in value if ch in _TR_CHARS)
-    words = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ']+", value.lower())
-    tr_hits = sum(1 for w in words if w in _TR_STOPWORDS)
-    tr_morph = count_turkish_morph_hits(words)
-    tr_evidence = tr_hits + tr_morph
-    en_hits = sum(1 for w in words if w in _EN_STOPWORDS)
-    strong_en_hits = sum(1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS)
+    sig = extract_language_signals(value)
+    tr_chars = sig["tr_chars"]
+    words = sig["words"]
+    tr_evidence = sig["tr_evidence"]
+    en_hits = sig["en_hits"]
+    strong_en_hits = sig["strong_en_hits"]
 
     if tr_chars >= 2:
         return "tr"
@@ -130,7 +186,7 @@ def detect_text_language(text: str, *, default: str = "tr", prefer_online: bool 
         return "tr"
     if strong_en_hits > tr_evidence and (
         strong_en_hits >= 2
-        or (tr_chars == 0 and tr_evidence == 0 and len(words) <= 3)
+        or (tr_chars == 0 and tr_evidence == 0 and len(words) <= 4)
     ):
         return "en"
     if en_hits >= 2 and strong_en_hits >= 1 and tr_chars == 0 and tr_evidence == 0:
@@ -138,7 +194,8 @@ def detect_text_language(text: str, *, default: str = "tr", prefer_online: bool 
     if tr_chars >= 1:
         return "tr"
 
-    if prefer_online and _detect_lang is not None and len(words) >= 5 and tr_chars == 0 and tr_evidence == 0:
+    min_langdetect_words = 4 if strong_en_hits >= 1 else 5
+    if prefer_online and _detect_lang is not None and len(words) >= min_langdetect_words and tr_chars == 0 and tr_evidence == 0:
         try:
             detected = normalize_lang(str(_detect_lang(value)), fallback=default)
             if detected in {"tr", "en"}:

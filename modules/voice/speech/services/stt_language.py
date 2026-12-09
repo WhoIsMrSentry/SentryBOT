@@ -1,16 +1,9 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Dict, Optional, Tuple
 
-from modules.voice.speak.services.lang_detect import (
-    _EN_STOPWORDS,
-    _TR_CHARS,
-    _TR_STOPWORDS,
-    _WEAK_EN_TOKENS,
-    count_turkish_morph_hits,
-)
+from modules.voice.speak.services.lang_detect import extract_language_signals
 from modules.voice.speech.services.recognizer import Recognizer
 
 logger = logging.getLogger("speech.stt_language")
@@ -27,19 +20,21 @@ def _transcript_score(text: str, target_lang: str, *, default_lang: str = "tr") 
     value = str(text or "").strip()
     if not value:
         return 0.0
-    words = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ']+", value.lower())
+    sig = extract_language_signals(value)
+    words = sig["words"]
     if not words:
         return 0.0
 
     tgt = str(target_lang or "tr").split("-", 1)[0].strip().lower()
     def_lang = str(default_lang or "tr").split("-", 1)[0].strip().lower()
 
-    tr_chars = sum(1 for ch in value if ch in _TR_CHARS)
-    tr_hits = sum(1 for w in words if w in _TR_STOPWORDS)
-    tr_morph = count_turkish_morph_hits(words)
-    tr_evidence = tr_hits + tr_morph
-    strong_en_hits = sum(1 for w in words if w in _EN_STOPWORDS and w not in _WEAK_EN_TOKENS)
-    weak_en_hits = sum(1 for w in words if w in _WEAK_EN_TOKENS)
+    tr_chars = sig["tr_chars"]
+    tr_hits = sig["tr_hits"]
+    tr_morph = sig["tr_morph"]
+    tr_evidence = sig["tr_evidence"]
+    has_independent_tr = sig["has_independent_tr"]
+    strong_en_hits = sig["strong_en_hits"]
+    weak_en_hits = sig["weak_en_hits"]
 
     # Pass target language as fallback default so EN/TR neutral short phrases aren't misscored
     detected = _detect_language(value, default=tgt or "tr", prefer_online=True)
@@ -50,10 +45,13 @@ def _transcript_score(text: str, target_lang: str, *, default_lang: str = "tr") 
         score += tr_hits * 1.5
         score += tr_morph * 1.5
         score += tr_chars * 1.0
-        if len(words) >= 2 and tr_evidence >= 1:
-            score += 2.0
-        if detected == "en" and tr_chars == 0 and tr_evidence == 0 and strong_en_hits >= 2:
-            score -= 2.0
+        if len(words) >= 2 and tr_evidence >= 1 and (has_independent_tr or strong_en_hits == 0):
+            score += 2.0 if has_independent_tr else 0.5
+        if detected == "en" and tr_chars == 0 and tr_evidence == 0:
+            if strong_en_hits >= 2:
+                score -= 2.0
+            elif strong_en_hits >= 1:
+                score -= 1.0
         score += default_prior
         return score
 
@@ -64,7 +62,7 @@ def _transcript_score(text: str, target_lang: str, *, default_lang: str = "tr") 
         score = 2.0 if detected == "en" else 0.5
         score += strong_en_hits * 1.5
         score += weak_en_hits * 0.25
-        if len(words) >= 2 and (strong_en_hits >= 2 or (strong_en_hits >= 1 and len(words) >= 3)):
+        if len(words) >= 2 and (strong_en_hits >= 2 or (strong_en_hits >= 1 and len(words) >= 4)):
             score += 2.0
         elif len(words) >= 2 and strong_en_hits >= 1 and default_prior == 0.0:
             score += 1.0
@@ -129,9 +127,9 @@ def resolve_stt_text_and_language(
     if dual_decode_only_if_ambiguous and primary_text:
         detected = _detect_language(primary_text, default=primary_lang, prefer_online=prefer_online_detect)
         primary_score = _transcript_score(primary_text, primary_lang, default_lang=default_language)
-        words = re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ']+", primary_text.lower())
-        tr_hits = sum(1 for w in words if w in _TR_STOPWORDS)
-        if detected == primary_lang and primary_score >= 3.0 and tr_hits >= 1:
+        sig = extract_language_signals(primary_text)
+        tr_hits = sig["tr_hits"]
+        if detected == primary_lang and primary_score >= 3.0 and (tr_hits >= 1 or sig["tr_morph"] >= 1):
             return primary_text, detected
 
     candidates: Dict[str, str] = {primary_lang: primary_text}

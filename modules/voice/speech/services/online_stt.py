@@ -159,10 +159,13 @@ def transcribe_google_multilang(
         return first_text, first_lang
 
     detected_lang = _detect_language(best_text, default=best_lang)
-    # Keep decoder's language when the primary/default decoder won cleanly and text has no strong opposite signal
+    # Never tag a primary-decoder transcript with independent Turkish cues as non-Turkish.
     if best_lang == default_lang and detected_lang != best_lang:
+        from modules.voice.speak.services.lang_detect import extract_language_signals
+
+        sig = extract_language_signals(best_text)
         alt_score = _transcript_score(best_text, detected_lang, default_lang=default_lang)
-        if best_score >= alt_score:
+        if best_score >= alt_score or (sig["has_independent_tr"] and sig["strong_en_hits"] < 2):
             detected_lang = best_lang
     logger.info("Google STT winner: [%s] %r (detected=%s score=%.2f)", best_lang, best_text, detected_lang, best_score)
     return best_text, detected_lang

@@ -60,6 +60,7 @@ VALID_ACTION_TYPES = frozenset({
     "vision_vlm_call", "vision_query", "lights", "oled_face", "animation",
     "sound", "follow", "follow_owner", "stop_follow", "look_around",
     "face_register", "face_focus", "idle_behavior", "tool_call", "notification",
+    "laser", "buzzer", "legs_posture", "legs_move", "ears",
 })
 
 # Exclusive resource groups â€“ at most one active action per group.
@@ -156,6 +157,30 @@ class ActionArbiter:
             try:
                 dispatch_result = handler(request)
                 decision["result"] = dispatch_result
+                if isinstance(dispatch_result, dict) and dispatch_result.get("ok") is False:
+                    fail_group = _EXCLUSIVE_GROUPS.get(request.type)
+                    if fail_group:
+                        with self._lock:
+                            held = self._exclusive_locks.get(fail_group)
+                            if held and held[0] == request.source:
+                                del self._exclusive_locks[fail_group]
+                    reason = str(
+                        dispatch_result.get("reason")
+                        or dispatch_result.get("error")
+                        or (
+                            dispatch_result.get("resp").get("err")
+                            if isinstance(dispatch_result.get("resp"), dict)
+                            else ""
+                        )
+                        or "handler_failed"
+                    )
+                    logger.warning("Action handler '%s' returned failure: %s", request.type, reason)
+                    return {
+                        "ok": False,
+                        "action_id": request.action_id,
+                        "reason": reason,
+                        "result": dispatch_result,
+                    }
             except Exception as exc:
                 logger.warning("Action handler for '%s' failed: %s", request.type, exc)
                 # Release the exclusive lock this request acquired so a failed

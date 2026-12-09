@@ -302,15 +302,24 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             self.speech_arbiter.set_tts_state_callback(lambda active: self.autonomy_client.set_stt_suppressed(bool(active)))
         if self.autonomy_client and hasattr(self.autonomy_client, "stop_speaking"):
             self.speech_arbiter.set_stop_playback_fn(self.autonomy_client.stop_speaking)
+        def _fallback_speak_lang(explicit: Optional[str] = None) -> str:
+            raw_exp = str(explicit or "").strip()
+            if raw_exp:
+                return raw_exp
+            resolver = getattr(self, "_resolve_active_response_language", None)
+            if callable(resolver):
+                return resolver("tr")
+            return str(getattr(self, "_active_response_language", "") or "tr").strip().lower() or "tr"
+
         if self.autonomy_client and hasattr(self.autonomy_client, "speak_preferred"):
             self.speech_arbiter.set_speak_fn(
                 lambda text, tone=None, language=None, trace_id=None, voice=None: self.autonomy_client.speak_preferred(
                     text,
                     tone=tone,
-                    language=language or "tr",
+                    language=_fallback_speak_lang(language),
                     trace_id=trace_id,
                     voice=voice or (
-                        self.effective_tts_voice(language or "tr")
+                        self.effective_tts_voice(_fallback_speak_lang(language))
                         if hasattr(self, "effective_tts_voice")
                         else None
                     ),
@@ -321,7 +330,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
                 lambda text, tone=None, language=None, trace_id=None, voice=None: self._handle_speak_fallback(
                     text,
                     tone=tone,
-                    language=language or "tr",
+                    language=_fallback_speak_lang(language),
                     trace_id=trace_id,
                 )
             )
@@ -573,18 +582,29 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
     def _provider_unavailable_payload(
         self,
         *,
-        session_language: str = "tr",
+        session_language: Optional[str] = None,
         event_type: Optional[str] = None,
         reason: str = "",
         trace_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        lang = str(session_language or "tr").strip().lower()
+        if session_language is None:
+            resolver = getattr(self, "_resolve_active_response_language", None)
+            lang = resolver("tr") if callable(resolver) else (str(getattr(self, "_active_response_language", "") or "tr").strip().lower() or "tr")
+        else:
+            raw_lang = str(session_language or "tr").strip().lower()
+            eff_fn = getattr(self, "_effective_response_language", None)
+            lang = eff_fn(raw_lang) if callable(eff_fn) else raw_lang
         if event_type:
             text = ""
-        elif lang.startswith("en"):
-            text = "LLM provider is currently unreachable."
         else:
-            text = "LLM servisine su anda ulasilamiyor."
+            from .progress import get_progress_message
+
+            default_txt = (
+                "LLM provider is currently unreachable."
+                if lang.startswith("en")
+                else "LLM servisine su anda ulasilamiyor."
+            )
+            text = get_progress_message(lang, "provider_unavailable", default_txt)
         payload: Dict[str, Any] = {
             "ok": False,
             "error": "ollama_unavailable",
@@ -600,12 +620,23 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         return payload
 
     def _check_provider_availability(self) -> Optional[Dict[str, Any]]:
+        resolver = getattr(self, "_resolve_active_response_language", None)
+        active_lang = (
+            resolver("tr")
+            if callable(resolver)
+            else (str(getattr(self, "_active_response_language", "") or "tr").strip().lower() or "tr")
+        )
         if self.llm_provider != "ollama":
             if self.provider_client is None:
+                text = (
+                    f"{self.llm_provider} sağlayıcısı şu anda kullanılamıyor."
+                    if active_lang.startswith("tr")
+                    else f"Provider {self.llm_provider} is not available"
+                )
                 return {
                     "ok": False,
                     "error": "provider_unavailable",
-                    "text": f"Provider {self.llm_provider} is not available",
+                    "text": text,
                     "thoughts": f"Provider {self.llm_provider} is not available.",
                     "actions": [],
                     "plan": [],
@@ -613,7 +644,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             return None
         reason = self._probe_ollama_connectivity()
         if reason:
-            return self._provider_unavailable_payload(reason=reason)
+            return self._provider_unavailable_payload(session_language=active_lang, reason=reason)
         return None
 
     def create_agent_runtime(self, **budget_overrides: Any):

@@ -406,11 +406,19 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
             if stop_loop:
                 # Do not issue another LLM turn after progress/abort stop.
                 if not final_content:
-                    final_content = (
-                        content
-                        if _extract_usable_reply(content)
-                        else (last_nonempty_content or "İşlemi güvenli şekilde durdurdum.")
-                    )
+                    if _extract_usable_reply(content):
+                        final_content = content
+                    elif last_nonempty_content:
+                        final_content = last_nonempty_content
+                    else:
+                        from .progress import get_progress_message
+
+                        active_lang = (
+                            self._resolve_active_response_language("tr")
+                            if hasattr(self, "_resolve_active_response_language")
+                            else (str(getattr(self, "_active_response_language", "") or "tr").strip().lower() or "tr")
+                        )
+                        final_content = get_progress_message(active_lang, "safe_stop", "I stopped the action safely.")
                 break
 
         if not _extract_usable_reply(final_content) and last_nonempty_content:

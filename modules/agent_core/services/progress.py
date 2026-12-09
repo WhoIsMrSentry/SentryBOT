@@ -110,6 +110,12 @@ def supported_progress_languages() -> List[str]:
     return sorted(_load_catalog().get("languages", {}).keys())
 
 
+def get_progress_message(lang: str, key: str, default: str = "") -> str:
+    """Public lookup for localized agent status/warning messages from the YAML catalog."""
+    code = str(lang or "tr").strip().lower()[:2] or "tr"
+    return _msg(code, key, default)
+
+
 class ProgressManager:
     """Manages staged execution progress with TTS forwarding.
 
@@ -400,4 +406,4 @@ class ProgressManager:
             return dict(self._latest_event)
 
 
-__all__ = ["ProgressManager", "PROGRESS_TYPES"]
+__all__ = ["ProgressManager", "PROGRESS_TYPES", "get_progress_message"]

@@ -406,7 +406,7 @@ speech:
       hangover_ms: 300
   direction:
     enabled: true
-    mic_distance_m: 0.06
+    mic_distance_m: 0.1051
     control:
       invert_direction: false
       deadband_deg: 3.0

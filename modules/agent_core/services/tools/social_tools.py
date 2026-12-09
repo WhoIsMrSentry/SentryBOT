@@ -101,7 +101,7 @@ class SocialToolsMixin:
             duration_s=3.0,
             modalities=["leds", "oled", "head"],
             text=None,
-            language="tr",
+            language="",
         )
 
     def express_emotion(
