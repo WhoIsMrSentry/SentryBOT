@@ -8,14 +8,14 @@ extern EbyteRadio g_ebyteRadio;
 
 NemaController g_nema(&robot.steppers, &g_ebyteRadio);
 
-NemaController::NemaController(StepperPair* pair, EbyteRadio* radio): steppers(pair), radio(radio) {}
+NemaController::NemaController(StepperPair* pair, EbyteRadio* radio) : steppers(pair), radio(radio) {}
 
-void NemaController::begin(){
+void NemaController::begin() {
   // StepperPair is already initialized by Robot::begin().
 }
 
-void NemaController::applyJoystick(int8_t x, int8_t y){
-  if (!_enabled){
+void NemaController::applyJoystick(int8_t x, int8_t y) {
+  if (!_enabled || robot.isEstopped()) {
     if (steppers) steppers->setSpeed(0.0f, 0.0f);
     return;
   }
@@ -32,14 +32,17 @@ void NemaController::applyJoystick(int8_t x, int8_t y){
   steppers->setSpeed(lspd, rspd);
 }
 
-void NemaController::update(){
-  if (radio && radio->newPacket){
+void NemaController::update() {
+  if (radio && radio->newPacket) {
     MasterPacket1 pkt = radio->lastPkt;
     radio->newPacket = false;
-    const uint16_t BTN_MOTOR1 = (1<<9);
-    const uint16_t BTN_MOTOR2 = (1<<10);
-    rightEnabled = (pkt.Buttons & BTN_MOTOR1);
-    leftEnabled  = (pkt.Buttons & BTN_MOTOR2);
+    if (!_enabled || robot.isEstopped()) {
+      return;
+    }
+    const uint16_t BTN_MOTOR1 = (1 << 9);
+    const uint16_t BTN_MOTOR2 = (1 << 10);
+    rightEnabled = (pkt.Buttons & BTN_MOTOR1) != 0;
+    leftEnabled  = (pkt.Buttons & BTN_MOTOR2) != 0;
     applyJoystick(pkt.Rstick_X, pkt.Rstick_Y);
     SERIAL_IO.print(F("{\"event\":\"nema_radio\",\"src\":\""));
     Protocol::printEscaped(SERIAL_IO, radio->lastSource);
@@ -49,19 +52,17 @@ void NemaController::update(){
     SERIAL_IO.print((int)pkt.Rstick_Y);
     SERIAL_IO.println('}');
   }
-  // Steppers are stepped once per loop inside robot.update().
 }
 
-void NemaController::setEnabled(bool en){
+void NemaController::setEnabled(bool en) {
   _enabled = en;
-  if (!_enabled && steppers){
+  if (!_enabled && steppers) {
     steppers->setSpeed(0.0f, 0.0f);
   }
-  if (steppers){
+  if (steppers) {
     steppers->setEnable(en);
   }
 }
-
 
 bool NemaController::isEnabled() const { return _enabled; }
 bool NemaController::isLeftMotorEnabled() const { return leftEnabled; }

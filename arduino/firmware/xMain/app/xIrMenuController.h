@@ -2,8 +2,8 @@
 #define SENTRY_APP_IR_MENU_CONTROLLER_H
 
 #include <Arduino.h>
-#include <EEPROM.h>
 #include "../xConfig.h"
+#include "../xNvsStorage.h"
 #include "../xRobot.h"
 #include "../peripherals/xEbyteRadio.h"
 #include "../actuators/xNemaController.h"
@@ -145,30 +145,29 @@ public:
         enterMenu();
         return;
       }
-      // Replace stand/sit animations with position-based stepper moves
+      // Replace stand/sit animations with position-based stepper moves (E-STOP guarded)
       if (k == "LEFT"){
-        // Steering left: move both tracks forward but inner (left) wheel fewer steps
+        if (robot.isEstopped()){ lcdPrint("E-STOP", "ACTIVE"); return; }
         float revs_per_deg = STEPPER_STEPS_PER_REV / 360.0f;
         long outer_steps = (long)(STEERING_FORWARD_DEG * revs_per_deg);
         long inner_steps = (long)(outer_steps * STEERING_INNER_SCALE);
-        // both forward, left inner slower (ramped)
         robot.steppers.startRampedDrive(0, 1, 20000UL, 800UL, 0.995f, inner_steps);
         robot.steppers.startRampedDrive(1, 1, 20000UL, 800UL, 0.995f, outer_steps);
         lcdPrint("TURN", "LEFT"); emitEvent("steer", -1);
         return;
       }
       if (k == "RIGHT"){
+        if (robot.isEstopped()){ lcdPrint("E-STOP", "ACTIVE"); return; }
         float revs_per_deg = STEPPER_STEPS_PER_REV / 360.0f;
         long outer_steps = (long)(STEERING_FORWARD_DEG * revs_per_deg);
         long inner_steps = (long)(outer_steps * STEERING_INNER_SCALE);
-        // both forward, right inner slower (ramped)
         robot.steppers.startRampedDrive(0, 1, 20000UL, 800UL, 0.995f, outer_steps);
         robot.steppers.startRampedDrive(1, 1, 20000UL, 800UL, 0.995f, inner_steps);
         lcdPrint("TURN", "RIGHT"); emitEvent("steer", 1);
         return;
       }
       if (k == "DOWN"){
-        // Move backward a short distance
+        if (robot.isEstopped()){ lcdPrint("E-STOP", "ACTIVE"); return; }
         float revs_per_deg = STEPPER_STEPS_PER_REV / 360.0f;
         long steps = (long)(STEERING_FORWARD_DEG * revs_per_deg);
         robot.steppers.startRampedDrive(0, -1, 20000UL, 800UL, 0.995f, steps);
@@ -177,7 +176,7 @@ public:
         return;
       }
       if (k == "UP"){
-        // Move forward a short distance
+        if (robot.isEstopped()){ lcdPrint("E-STOP", "ACTIVE"); return; }
         float revs_per_deg = STEPPER_STEPS_PER_REV / 360.0f;
         long steps = (long)(STEERING_FORWARD_DEG * revs_per_deg);
         robot.steppers.startRampedDrive(0, 1, 20000UL, 800UL, 0.995f, steps);
@@ -311,9 +310,7 @@ public:
       if (_freqAdjustMode){
         if (k == "#"){
 #if BUZZER_ENABLED
-          EEPROM.put(EEPROM_ADDR_BUZZER_FREQ_LOUD, g_buzzerFreqLoud);
-          EEPROM.put(EEPROM_ADDR_BUZZER_FREQ_QUIET, g_buzzerFreqQuiet);
-          EEPROM.update(EEPROM_ADDR_BUZZER_FREQ_MAGIC, EEPROM_BUZZER_MAGIC);
+          SentryStorage::saveBuzzerFreqs(g_buzzerFreqLoud, g_buzzerFreqQuiet);
 #endif
           _freqAdjustMode = false;
           _buzzerNumCapture = false;
@@ -583,7 +580,7 @@ public:
     // Plain ASCII rows so that no part of the home screen depends on CGRAM
     // custom characters being intact (which is fragile across menu repaints).
     lcdHubShow4(
-      F("   SentryBOT  V7    "),
+      F("  SentryBOT S3 N16  "),
       F("===================="),
       F("  STATUS: ONLINE    "),
       F(" [OK] OPEN MENU     ")
@@ -791,6 +788,10 @@ public:
       return;
     }
     if (_state == STATE_SERVO_DEG){
+      if (robot.isEstopped()){
+        lcdPrint("E-STOP", "ACTIVE");
+        return;
+      }
       float deg = (float)constrain(v, 0, 180);
       robot.writeServoLimited(_servoSel, deg);
       emitEvent("servo_set", _servoSel, (long)deg);

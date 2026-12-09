@@ -1,0 +1,7 @@
+#pragma once
+// Copy this file to "local_config.h" (ignored by git) before flashing ESP32-S3
+// to configure your Wi-Fi credentials and optional HTTP API token.
+
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASS "YOUR_WIFI_PASSWORD"
+#define BRIDGE_AUTH_TOKEN ""

@@ -5,13 +5,16 @@
 #include "../xConfig.h"
 
 #if IR_HW_ENABLED
-// Requires Arduino Library: IRremote (v4+)
+// Requires Arduino Library: IRremote (v4+); disable LED feedback so GPIO 48 NeoPixel stays untouched
+#ifndef NO_LED_FEEDBACK_CODE
+#define NO_LED_FEEDBACK_CODE
+#endif
 #include <IRremote.hpp>
 
 class IrKeyReader {
 public:
   void begin(uint8_t pin){
-    IrReceiver.begin(pin, ENABLE_LED_FEEDBACK);
+    IrReceiver.begin(pin, DISABLE_LED_FEEDBACK);
   }
 
   // Returns true when a key is decoded; outKey is one of: "0".."9","*","#","UP","DOWN","LEFT","RIGHT","OK","UNKNOWN"
@@ -23,10 +26,11 @@ public:
   // Same as poll(outKey) but also returns raw decoded data (32-bit) in outCode.
   bool poll(String &outKey, uint32_t &outCode){
     if (!IrReceiver.decode()) return false;
+    bool isRepeat = (IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT) != 0;
     outCode = IrReceiver.decodedIRData.decodedRawData;
     IrReceiver.resume();
+    if (isRepeat || outCode == 0) return false;
     outKey = decodeToKey(outCode);
-    // Do not print raw IR debug output in normal operation.
     return true;
   }
 

@@ -27,6 +27,7 @@ from .command_validators import (
     _validate_ir_key,
     _validate_menu_goto,
     _validate_temp_read,
+    _validate_status_led,
 )
 
 SERVO_INDEX_PAN = 0
@@ -45,7 +46,7 @@ SERVO_BOUNDS: list[tuple[float, float]] = [
 SIMPLE_CMDS: frozenset[str] = frozenset({
     "home", "zero_now", "calibrate", "stand", "sit",
     "imu_read", "imu_cal", "eeprom_save", "eeprom_load",
-    "get_state", "estop", "telemetry_stop", "hello", "hb",
+    "get_state", "estop", "estop_clear", "telemetry_stop", "hello", "hb",
     "rfid_last", "ultra_read", "speech_play",
 })
 
@@ -258,6 +259,7 @@ _VALIDATORS: dict[str, Any] = {
     "ir_key": _validate_ir_key,
     "menu_goto": _validate_menu_goto,
     "temp_read": _validate_temp_read,
+    "status_led": _validate_status_led,
 }
 
 
