@@ -112,6 +112,8 @@ class VocalMixin(VocalProsodyMixin):
         voice_hint = str(meta.get("tts_voice_en") if speak_lang == "en" else meta.get("tts_voice") or "").strip() or None
         default_em = str(meta.get("default_emotion") or "neutral").strip().lower()
         self.state["active_persona"] = target_pid
+        if eff_lang in {"tr", "en"}:
+            self.state["last_speech_language"] = eff_lang
         self.state["last_interaction"] = time.time()
         try:
             self.client.push_interaction_event("persona.switched", {"persona": target_pid, "language": speak_lang})
@@ -160,14 +162,15 @@ class VocalMixin(VocalProsodyMixin):
         return speaker
 
     def _handle_blocked_or_special_commands(self, text: str, speaker: str | None, lang: str) -> bool:
-        blocked_response = self._maybe_block_request(text)
+        eff_lang = self._resolve_autonomy_language(lang) if hasattr(self, "_resolve_autonomy_language") else lang
+        blocked_response = self._maybe_block_request(text, language=eff_lang)
         if blocked_response:
             message, emotion = blocked_response
-            self._speak_with_mood(message, emotion=emotion, language=lang)
+            self._speak_with_mood(message, emotion=emotion, language=eff_lang)
             return True
-        if self._features_locked_for_request(text):
+        if self._features_locked_for_request(text, language=eff_lang):
             return True
-        if self._handle_follow_commands(text, speaker, lang):
+        if self._handle_follow_commands(text, speaker, eff_lang):
             return True
         return False
 
@@ -177,9 +180,10 @@ class VocalMixin(VocalProsodyMixin):
             return False
         target_service = "ollama"
         if not self.client.is_service_available(target_service):
-            fallback = self._offline_reply(text, target_service)
+            eff_lang = self._resolve_autonomy_language(lang) if hasattr(self, "_resolve_autonomy_language") else lang
+            fallback = self._offline_reply(text, target_service, language=eff_lang)
             self.client.push_interaction_event("autonomy.offline", {"service": target_service})
-            self._speak_with_mood(fallback, emotion="neutral", language=lang)
+            self._speak_with_mood(fallback, emotion="neutral", language=eff_lang)
             self.memory.add_event(f"Offline fallback reply used for {target_service}: {fallback}")
             return True
         return False
@@ -445,6 +449,8 @@ class VocalMixin(VocalProsodyMixin):
 
     def _handle_follow_commands(self, text: str, speaker: str | None, language: str) -> bool:
         low = str(text or "").lower()
+        eff_lang = self._resolve_autonomy_language(language) if hasattr(self, "_resolve_autonomy_language") else (language or "tr")
+        is_en = str(eff_lang).strip().lower().startswith("en")
         stop_tokens = [
             "takibi bırak",
             "takibi birak",
@@ -453,19 +459,28 @@ class VocalMixin(VocalProsodyMixin):
             "takipten çık",
             "takipten cik",
             "takibi durdur",
+            "stop following",
+            "stop tracking",
+            "unfollow me",
         ]
         start_tokens = [
             "beni takip et",
             "beni izle",
             "yüzümü takip et",
             "yuzumu takip et",
+            "follow me",
+            "track me",
+            "follow my face",
         ]
 
         if any(token in low for token in stop_tokens):
             result = self.client.stop_face_follow()
             ok = bool(isinstance(result, dict) and result.get("ok", False))
-            message = "Yüz takibini durdurdum." if ok else "Yüz takibini şu an durduramıyorum."
-            self._speak_with_mood(message, emotion="neutral", language=language)
+            if is_en:
+                message = "I stopped face tracking." if ok else "I can't stop face tracking right now."
+            else:
+                message = "Yüz takibini durdurdum." if ok else "Yüz takibini şu an durduramıyorum."
+            self._speak_with_mood(message, emotion="neutral", language=eff_lang)
             self.memory.add_event("Face follow stopped by voice command.")
             return True
 
@@ -479,14 +494,21 @@ class VocalMixin(VocalProsodyMixin):
             result = self.client.start_face_follow(person=target)
             ok = bool(isinstance(result, dict) and result.get("ok", False))
             if ok:
-                if target:
+                if is_en:
+                    message = (
+                        f"Okay {target}, face tracking is on."
+                        if target
+                        else "Face tracking is enabled; I'll follow once I lock onto you."
+                    )
+                elif target:
                     message = f"Tamam {target}, yüzünden takip modunu açtım."
                 else:
                     message = "Yüz takibini açtım, seni kilitleyince takip edeceğim."
                 self.memory.add_event(f"Face follow started. target={target or 'auto'}")
-                self._speak_with_mood(message, emotion="joy", language=language)
+                self._speak_with_mood(message, emotion="joy", language=eff_lang)
             else:
-                self._speak_with_mood("Yüz takibini şu an başlatamıyorum.", emotion="neutral", language=language)
+                fail_msg = "I can't start face tracking right now." if is_en else "Yüz takibini şu an başlatamıyorum."
+                self._speak_with_mood(fail_msg, emotion="neutral", language=eff_lang)
             return True
 
         return False

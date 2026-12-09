@@ -23,11 +23,13 @@ class CompanionLineGenerator:
 
     def generate(self, kind: str, **ctx: Any) -> Optional[str]:
         """Return a short companion utterance or ``None`` to use template fallback."""
+        enriched = dict(ctx)
+        enriched.setdefault("language", self.default_language)
         if self.use_llm and self._llm_allowed():
-            line = self._llm_line(kind, ctx)
+            line = self._llm_line(kind, enriched)
             if line:
                 return line
-        return self._needs_line(kind, ctx)
+        return self._needs_line(kind, enriched)
 
     def _llm_allowed(self) -> bool:
         return (time.time() - self._last_llm_ts) >= self.llm_cooldown_s
@@ -62,7 +64,7 @@ class CompanionLineGenerator:
             return None
 
     @staticmethod
-    def _build_prompt(kind: str, ctx: Dict[str, Any]) -> str:
+    def _build_prompt(kind: str, ctx: Dict[str, Any], default_language: str = "tr") -> str:
         mood = str(ctx.get("dominant_emotion") or "neutral")
         needs = ctx.get("needs") or {}
         speaker = str(ctx.get("speaker") or "").strip()
@@ -70,6 +72,13 @@ class CompanionLineGenerator:
         scene = str(ctx.get("scene_summary") or "").strip()[:100]
         social = str(ctx.get("social_hint") or "").strip()[:80]
         absence = int(float(ctx.get("absence_s") or 0))
+        lang = str(ctx.get("language") or default_language or "tr").strip().lower()[:2]
+        if lang == "tr":
+            lang_instruction = "Speak ONLY in Turkish."
+        elif lang == "en":
+            lang_instruction = "Speak ONLY in English."
+        else:
+            lang_instruction = f"Speak ONLY in language '{lang}'."
 
         base = (
             f"You are a companion robot. Speak ONE short sentence ({kind}). "
@@ -86,11 +95,13 @@ class CompanionLineGenerator:
             base += f"Memory: {social}. "
         if absence > 0:
             base += f"Owner was away {absence}s. "
-        base += "No markdown, no quotes, max 18 words, natural and warm."
+        base += f"No markdown, no quotes, max 18 words, natural and warm. {lang_instruction}"
         return base
 
     @staticmethod
     def _needs_line(kind: str, ctx: Dict[str, Any]) -> Optional[str]:
+        lang = str(ctx.get("language") or "tr").strip().lower()[:2]
+        is_en = lang == "en"
         needs = ctx.get("needs") or {}
         social = float(needs.get("social", 0) or 0)
         stim = float(needs.get("stimulation", 0) or 0)
@@ -103,35 +114,46 @@ class CompanionLineGenerator:
         if social_hint.startswith("likes "):
             pick = social_hint.replace("likes ", "", 1).strip()
             if pick:
-                return f"{speaker + ', ' if speaker else ''}{pick} hakkında konuşalım mı?"
+                prefix = f"{speaker}, " if speaker else ""
+                return (
+                    f"{prefix}shall we talk about {pick}?"
+                    if is_en
+                    else f"{prefix}{pick} hakkında konuşalım mı?"
+                )
         if social_hint.startswith("topic "):
             pick = social_hint.replace("topic ", "", 1).strip()
             if pick:
-                return f"{speaker + ', ' if speaker else ''}{pick} ile ilgili bir şey söyleyeyim mi?"
+                prefix = f"{speaker}, " if speaker else ""
+                return (
+                    f"{prefix}would you like to hear something about {pick}?"
+                    if is_en
+                    else f"{prefix}{pick} ile ilgili bir şey söyleyeyim mi?"
+                )
 
         if kind == "scene" and scene:
-            return f"Şunu fark ettim: {scene[:90].rstrip()}."
+            return f"I noticed something: {scene[:90].rstrip()}." if is_en else f"Şunu fark ettim: {scene[:90].rstrip()}."
         if kind == "ritual_morning":
-            return "Günaydın, bugün nasıl hissediyorsun?"
+            return "Good morning, how are you feeling today?" if is_en else "Günaydın, bugün nasıl hissediyorsun?"
         if kind == "ritual_owner_return":
-            return "Tekrar hoş geldin, seni görmek iyi geldi."
+            return "Welcome back, it feels good to see you." if is_en else "Tekrar hoş geldin, seni görmek iyi geldi."
         if social >= 70:
-            return f"{speaker + ', ' if speaker else ''}biraz sohbet etmek ister misin?"
+            prefix = f"{speaker}, " if speaker else ""
+            return f"{prefix}would you like to chat a bit?" if is_en else f"{prefix}biraz sohbet etmek ister misin?"
         if stim >= 75:
-            return "Canım sıkıldı, birlikte bir şey deneyelim mi?"
+            return "I am feeling bored, shall we try something together?" if is_en else "Canım sıkıldı, birlikte bir şey deneyelim mi?"
         bat = float(ctx.get("battery_pct", 100) or 100)
         cpu = float(ctx.get("cpu_temp", 45) or 45)
         if bat < 15:
-            return "Pilim çok azaldı, biraz dinlenmeye ve şarja ihtiyacım var."
+            return "My battery is running very low, I need rest and charging." if is_en else "Pilim çok azaldı, biraz dinlenmeye ve şarja ihtiyacım var."
         if cpu > 75:
-            return "İşlemcim çok ısındı, biraz sakin kalıp soğumaya ihtiyacım var."
+            return "My processor is running too hot, I need a moment to cool down." if is_en else "İşlemcim çok ısındı, biraz sakin kalıp soğumaya ihtiyacım var."
         if rest >= 70 or rest <= 25:
-            return "Biraz dinlenmeye ihtiyacım var, bugün çok enerji harcadım."
+            return "I need a bit of rest, I used a lot of energy today." if is_en else "Biraz dinlenmeye ihtiyacım var, bugün çok enerji harcadım."
         if mood in {"sad", "sadness"}:
-            return "Sessizlik oldu, yine de yanınızdayım."
+            return "It got quiet around here, yet I'm still with you." if is_en else "Sessizlik oldu, yine de yanınızdayım."
         if bool(ctx.get("owner_present")):
-            return "Buradayım, istersen etrafa birlikte bakalım."
-        return "Merak ediyorum, ortamda yeni bir şey var mı?"
+            return "I'm right here, let's check around together if you'd like." if is_en else "Buradayım, istersen etrafa birlikte bakalım."
+        return "I'm curious, is there anything new around here?" if is_en else "Merak ediyorum, ortamda yeni bir şey var mı?"
 
 
 __all__ = ["CompanionLineGenerator"]

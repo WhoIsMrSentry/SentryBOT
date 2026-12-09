@@ -57,17 +57,32 @@ class TimelineMixin:
         favorite = self.timeline.get("favorite_question")
         if conv == 0 and not people and not favorite:
             return None
+        from .vocal_prosody import resolve_autonomy_language
+
+        is_en = resolve_autonomy_language(self).startswith("en")
         parts: list[str] = []
-        if conv:
-            parts.append(f"Bugün {conv} sohbet yaptım")
+        if is_en:
+            if conv:
+                parts.append(f"Today I had {conv} conversation(s)")
+            else:
+                parts.append("I didn't talk with anyone today")
+            if people:
+                top = sorted(people.items(), key=lambda item: item[1], reverse=True)[:2]
+                formatted = ", ".join(f"{name} ({count} times)" for name, count in top)
+                parts.append(f"I saw {formatted} the most")
+            if favorite:
+                parts.append(f"My favorite question was: {favorite}")
         else:
-            parts.append("Bugün kimseyle sohbet etmedim")
-        if people:
-            top = sorted(people.items(), key=lambda item: item[1], reverse=True)[:2]
-            formatted = ", ".join(f"{name} ile {count} kez" for name, count in top)
-            parts.append(f"En çok {formatted} görüştüm")
-        if favorite:
-            parts.append(f"En merak ettiğim soru: {favorite}")
+            if conv:
+                parts.append(f"Bugün {conv} sohbet yaptım")
+            else:
+                parts.append("Bugün kimseyle sohbet etmedim")
+            if people:
+                top = sorted(people.items(), key=lambda item: item[1], reverse=True)[:2]
+                formatted = ", ".join(f"{name} ile {count} kez" for name, count in top)
+                parts.append(f"En çok {formatted} görüştüm")
+            if favorite:
+                parts.append(f"En merak ettiğim soru: {favorite}")
         return ". ".join(parts) + "."
 
     def _deliver_timeline_summary(self) -> None:
