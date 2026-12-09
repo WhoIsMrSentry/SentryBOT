@@ -412,6 +412,51 @@ def _include_oled_faces(app: FastAPI, started: Dict[str, object]) -> None:
     logger.info("module oled_faces mounted")
 
 
+def _include_display(app: FastAPI, started: Dict[str, object]) -> None:
+    from modules.visual_output.display.config_loader import load_config as load_display_cfg  # type: ignore
+    from modules.visual_output.display.xDisplayService import DisplayService  # type: ignore
+    from modules.visual_output.display.api.router import get_router as get_display_router  # type: ignore
+
+    dcfg = _merge_with_agent_section(load_display_cfg(None), "display")
+    svc = DisplayService(dcfg, state_store=started.get("state_manager"))
+
+    def _on_image_ready(frame: Any, _job: Any) -> None:
+        if not bool(svc.remote_cfg.get("speak_on_ready", True)):
+            return
+        agent = started.get("agent_core")
+        arbiter = getattr(agent, "speech_arbiter", None) if agent is not None else None
+        msg = "Görsel hazır, ekrana yansıttım."
+        if arbiter is not None and hasattr(arbiter, "enqueue"):
+            try:
+                arbiter.enqueue(text=msg, priority=55, category="progress", language="tr")
+                return
+            except Exception:
+                pass
+        speak_svc = started.get("speak")
+        if speak_svc is not None and hasattr(speak_svc, "speak"):
+            import threading
+
+            threading.Thread(
+                target=lambda: speak_svc.speak(msg, language="tr"),
+                name="display-announce",
+                daemon=True,
+            ).start()
+
+    def _on_display_event(event_type: str, data: Dict[str, Any]) -> None:
+        try:
+            from modules.runtime_console.event_bus import get_event_bus  # type: ignore
+
+            get_event_bus().publish(event_type, data)
+        except Exception:
+            pass
+
+    svc.attach_callbacks(on_image_ready=_on_image_ready, on_event=_on_display_event)
+    started["display"] = svc
+    started.setdefault("_cleanup_hooks", []).append(svc.stop)
+    app.include_router(get_display_router(svc))
+    logger.info("module display mounted")
+
+
 def _include_mcp_client(app: FastAPI, started: Dict[str, object]) -> None:
     from modules.mcp_client.config_loader import load_config as load_mcp_cfg  # type: ignore
     from modules.mcp_client.xMcpClientService import McpClientService  # type: ignore

@@ -253,10 +253,10 @@ class SentryBotApp(App[int]):
             tab_main.update_service_card("TTS", "WARN", "Piper voice model missing", is_pc_expected=is_pc)
 
         # Move
-        if "esp bridge connected" in raw_l or "arduino ready" in raw_l:
-            tab_main.update_service_card("MOVE", "OK", "ESP32 serial bridge connected")
+        if "esp bridge connected" in raw_l or "arduino ready" in raw_l or "esp32s3" in raw_l:
+            tab_main.update_service_card("MOVE", "OK", "ESP32-S3 controller connected")
         elif "esp bridge unreachable" in raw_l:
-            tab_main.update_service_card("MOVE", "WARN", "ESP bridge unreachable", is_pc_expected=True)
+            tab_main.update_service_card("MOVE", "WARN", "ESP32-S3 controller unreachable", is_pc_expected=True)
 
     async def periodic_telemetry_tick(self) -> None:
         """Asynchronous poller for process, hardware, and gateway health."""
@@ -580,7 +580,7 @@ class SentryBotApp(App[int]):
                 f"• Motion State     : {motion} | Safety Brake: {brake_stat}"
             )
 
-            # Quad 2: ESP32 bridge / servos & deflection bars
+            # Quad 2: ESP32-S3 controller / servos & deflection bars
             serial_port = str(state_data.get("serial_port") or "N/A")
             protocol = str(state_data.get("protocol") or "strict_ndjson_contract_v2")
             stepper_speed = state_data.get("stepper_speed")

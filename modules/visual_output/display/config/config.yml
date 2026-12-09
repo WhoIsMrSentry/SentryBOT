@@ -1,0 +1,28 @@
+# Display Module Configuration (Screen-Agnostic Preparation)
+server:
+  host: 0.0.0.0
+  port: 8104
+
+enabled: true
+storage_dir: data/display_gallery
+max_stored_images: 20
+
+screen:
+  backend: virtual          # virtual | web_kiosk (physical drivers added later)
+  width: 0                  # 0 = screen size undecided yet; preserve source ratio
+  height: 0                 # e.g. 800x480 or 1024x600 once display hardware is chosen
+  fit_mode: contain         # contain | cover
+  image_format: png         # png | jpeg | webp
+
+remote_image_gen:
+  enabled: false            # enable when PC remote_image_server is running
+  endpoint: http://whoismrsentry.local:8092
+  auth_token: ""
+  timeout_s: 15.0
+  poll_interval_s: 1.5
+  max_wait_s: 240.0
+  enhance_prompt: true
+  default_aspect_ratio: "16:9 (Widescreen)"
+  default_megapixels: 4.0
+  steps: 6
+  speak_on_ready: true

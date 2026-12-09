@@ -82,6 +82,7 @@ _PROFILE_SECTION_KEYS: Tuple[str, ...] = (
     "tri_layer",
     "realtime_profile",
     "safety",
+    "display",
 )
 
 _ENV_PATHS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
@@ -89,6 +90,7 @@ _ENV_PATHS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("SENTRYBOT_VLM_AUTH_TOKEN", ("vlm_bridge", "remote", "auth_token")),
     ("SENTRYBOT_VLM_AUTH_TOKEN", ("vlm_bridge", "remote_multimodal", "auth_token")),
     ("SENTRYBOT_TTS_AUTH_TOKEN", ("speak", "tts", "remote", "auth_token")),
+    ("SENTRYBOT_IMAGE_GEN_AUTH_TOKEN", ("display", "remote_image_gen", "auth_token")),
 )
 
 # =============================================================================

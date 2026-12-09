@@ -153,6 +153,17 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
             allowed_tools=("get_sensor_data", "search_memory"),
             keywords=("diagnostic", "health", "error", "fault", "status"),
         ),
+        "display": SubAgentProfile(
+            module="display",
+            role="Display artist specialist",
+            goal="Generate high-quality artwork via PC ComfyUI and check display screen status.",
+            allowed_tools=("generate_display_image", "get_display_status"),
+            keywords=(
+                "görsel", "resim", "çiz", "çizim", "yansıt", "comfy", "poster",
+                "görsel oluştur", "resim çiz", "ekrana çiz", "ekrana yansıt",
+                "generate image", "create image", "draw", "illustrate", "artwork", "display image",
+            ),
+        ),
         "gateway": SubAgentProfile(
             module="gateway",
             role="Gateway specialist",
@@ -382,6 +393,13 @@ class TriLayerRouter:
             ({"navigate", "navigation", "route", "where", "location", "path"}, {"agent_core": 1.2, "autonomy": 0.8}),
             ({"health", "fault", "diagnostic", "error", "status"}, {"diagnostics": 1.2}),
             ({"schedule", "timer", "later", "remind", "periodic"}, {"scheduler": 1.1}),
+            (
+                {
+                    "görsel", "görseli", "resim", "resmi", "çiz", "çizer", "çizim",
+                    "illustrate", "draw", "artwork", "poster", "comfy", "comfyui",
+                },
+                {"display": 6.0},
+            ),
         ]
         for trigger_tokens, boosts in _PRIORS:
             if q_tokens & trigger_tokens:

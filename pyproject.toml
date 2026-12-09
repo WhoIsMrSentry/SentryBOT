@@ -46,6 +46,7 @@ testpaths = [
     "tests",
     "services/remote_multimodal_server/tests",
     "services/remote_tts_server/tests",
+    "services/remote_image_server/tests",
 ]
 python_files = ["test_*.py"]
 addopts = ["--import-mode=importlib"]

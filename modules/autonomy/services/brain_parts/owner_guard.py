@@ -51,7 +51,7 @@ class OwnerGuardMixin:
         fallback = self.owner_cfg.get("name", "Sahibim")
         return mapping.get(style) or mapping.get("formal") or fallback
 
-    def _features_locked_for_request(self, text: str) -> bool:
+    def _features_locked_for_request(self, text: str, language: str | None = None) -> bool:
         if not text:
             return False
         if self._has_full_owner_authority():
@@ -60,7 +60,10 @@ class OwnerGuardMixin:
         lowered = text.lower()
         if any(k.lower() in lowered for k in keywords if k):
             alias = self._address_owner("affectionate")
-            message = f"{alias} yokken bunu yapamam."
+            from .vocal_prosody import resolve_autonomy_language
+
+            is_en = resolve_autonomy_language(self, language).startswith("en")
+            message = f"I can't do that while {alias} is away." if is_en else f"{alias} yokken bunu yapamam."
             self._speak_with_mood(message, emotion="fear")
             self.client.push_interaction_event("owner.locked")
             self.memory.add_event(f"Blocked sensitive request: {text}")
@@ -91,15 +94,22 @@ class OwnerGuardMixin:
             self._rfid_active(),
         ])
 
-    def _maybe_block_request(self, text: str) -> tuple[str, str] | None:
+    def _maybe_block_request(self, text: str, language: str | None = None) -> tuple[str, str] | None:
         if not self._owner_guard_enabled():
             return None
         if self._has_full_owner_authority():
             return None
+        from .vocal_prosody import resolve_autonomy_language
+
+        is_en = resolve_autonomy_language(self, language).startswith("en")
         entry = self._record_external_request(text)
         affectionate = self._address_owner("affectionate")
         if self._owner_cooldown_active():
-            msg = self.owner_cfg.get("cooldown_message", "Sahibim gelene kadar konuşmak istemiyorum.")
+            msg = (
+                self.owner_cfg.get("cooldown_message_en", "I don't want to talk until my owner returns.")
+                if is_en
+                else self.owner_cfg.get("cooldown_message", "Sahibim gelene kadar konuşmak istemiyorum.")
+            )
             return (msg.replace("{nickname}", affectionate), "fear")
         threshold = self.owner_cfg.get("max_requests_without_owner", 3)
         if entry["recent_count"] >= threshold:
@@ -111,9 +121,17 @@ class OwnerGuardMixin:
             else:
                 self.mood.modify("happiness", -10)
                 self.mood.modify("fear", 15)
-            msg = self.owner_cfg.get("angry_message", "Yeter artık! Sahibim olmadan seni dinlemeyeceğim.")
+            msg = (
+                self.owner_cfg.get("angry_message_en", "Enough! I won't listen to you without my owner.")
+                if is_en
+                else self.owner_cfg.get("angry_message", "Yeter artık! Sahibim olmadan seni dinlemeyeceğim.")
+            )
             return (msg.replace("{nickname}", affectionate), "fear")
-        msg = self.owner_cfg.get("polite_message", "Sahibim olmadan isteğini yerine getiremiyorum.")
+        msg = (
+            self.owner_cfg.get("polite_message_en", "I can't fulfill your request without my owner.")
+            if is_en
+            else self.owner_cfg.get("polite_message", "Sahibim olmadan isteğini yerine getiremiyorum.")
+        )
         return (msg.replace("{nickname}", affectionate), "neutral")
 
     def _record_external_request(self, text: str) -> Dict[str, Any]:
@@ -206,7 +224,14 @@ class OwnerGuardMixin:
             except Exception:
                 pass
 
-            greeting = self.owner_cfg.get("greeting", "Hoş geldin {name}! Geldiğine çok sevindim.")
+            from .vocal_prosody import resolve_autonomy_language
+
+            is_en = resolve_autonomy_language(self).startswith("en")
+            greeting = (
+                self.owner_cfg.get("greeting_en", "Welcome back {name}! I am so glad you're here.")
+                if is_en
+                else self.owner_cfg.get("greeting", "Hoş geldin {name}! Geldiğine çok sevindim.")
+            )
             display_name = self.owner_cfg.get("name") or "Emir"
             if "{nickname}" in greeting:
                 greeting = greeting.replace("{nickname}", affectionate)
@@ -244,13 +269,23 @@ class OwnerGuardMixin:
             data["angered"] = data["angered"] or entry.get("angered", False)
         if not stats:
             return None
+        from .vocal_prosody import resolve_autonomy_language
+
+        is_en = resolve_autonomy_language(self).startswith("en")
         fragments: list[str] = []
         for person, data in stats.items():
-            base = f"{person} benden {data['count']} kez bir şey istedi"
-            if data["examples"]:
-                base += f" (örnek: '{data['examples'][0]}')"
-            if data["angered"]:
-                base += " ve beni sinirlendirdi"
+            if is_en:
+                base = f"{person} asked me {data['count']} time(s)"
+                if data["examples"]:
+                    base += f" (e.g. '{data['examples'][0]}')"
+                if data["angered"]:
+                    base += " and made me upset"
+            else:
+                base = f"{person} benden {data['count']} kez bir şey istedi"
+                if data["examples"]:
+                    base += f" (örnek: '{data['examples'][0]}')"
+                if data["angered"]:
+                    base += " ve beni sinirlendirdi"
             fragments.append(base)
         alias = self._address_owner("handle")
         return f"{alias}, " + "; ".join(fragments) + "."

@@ -66,7 +66,19 @@ def _autodetect_port(
                 _text(getattr(p, "hwid", "")),
             ]
         )
-        keys = ("arduino", "mega", "2560", "ch340", "cp210", "usb serial")
+        keys = (
+            "arduino",
+            "mega",
+            "2560",
+            "esp32",
+            "espressif",
+            "s3",
+            "ch340",
+            "ch343",
+            "cp210",
+            "jtag",
+            "usb serial",
+        )
         return any(k in txt for k in keys)
 
     for p in ports:

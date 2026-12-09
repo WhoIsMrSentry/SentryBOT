@@ -162,12 +162,24 @@ class VisionMixin:
         except Exception:
             pass
         if empathy.get("speak_on_mirror", False):
-            replies = {
-                "joy": "Mutlu görünüyorsun, ben de mutlu oldum.",
-                "sadness": "Üzgün görünüyorsun. İyi misin?",
-                "fear": "Bir şey mi korkuttu seni?",
-                "worried": "Endişeli görünüyorsun.",
-            }
+            from .vocal_prosody import resolve_autonomy_language
+
+            is_en = resolve_autonomy_language(self).startswith("en")
+            replies = (
+                {
+                    "joy": "You look happy, that makes me happy too.",
+                    "sadness": "You look sad. Are you okay?",
+                    "fear": "Did something scare you?",
+                    "worried": "You look worried.",
+                }
+                if is_en
+                else {
+                    "joy": "Mutlu görünüyorsun, ben de mutlu oldum.",
+                    "sadness": "Üzgün görünüyorsun. İyi misin?",
+                    "fear": "Bir şey mi korkuttu seni?",
+                    "worried": "Endişeli görünüyorsun.",
+                }
+            )
             line = replies.get(canon)
             if line:
                 self._speak_with_mood(line, emotion=canon)
@@ -264,32 +276,57 @@ class VisionMixin:
                 summary = ((record.get("record") or {}).get("last_summary") or {}).get("text")
         except Exception:
             summary = None
+        from .vocal_prosody import resolve_autonomy_language
+
+        target_lang = resolve_autonomy_language(self)
+        is_en = target_lang.startswith("en")
         distance = result.get("distance_m")
         prefer_llm = self._vision_cfg.get("prefer_llm_greetings", False)
         if prefer_llm and self.config.get("llm", {}).get("enabled", False):
-            prompt = (
-                "Kisa ve sicak bir selamlama uret.\n"
-                f"İsim: {name}\n"
-                f"Mesafe: {distance if distance else 'bilinmiyor'}\n"
-                f"Özet: {summary or 'özel bilgi yok'}\n"
-                f"Mutluluk: {int(self.mood['happiness'])}/100, Enerji: {int(self.mood['energy'])}/100.\n"
-                "10 kelimeyi geçme, Türkçe konuş."
-            )
+            if is_en:
+                prompt = (
+                    "Generate a short, warm greeting.\n"
+                    f"Name: {name}\n"
+                    f"Distance: {distance if distance else 'unknown'}\n"
+                    f"Summary: {summary or 'no special notes'}\n"
+                    f"Happiness: {int(self.mood['happiness'])}/100, Energy: {int(self.mood['energy'])}/100.\n"
+                    "Keep it under 10 words, speak ONLY in English."
+                )
+            else:
+                prompt = (
+                    "Kisa ve sicak bir selamlama uret.\n"
+                    f"İsim: {name}\n"
+                    f"Mesafe: {distance if distance else 'bilinmiyor'}\n"
+                    f"Özet: {summary or 'özel bilgi yok'}\n"
+                    f"Mutluluk: {int(self.mood['happiness'])}/100, Enerji: {int(self.mood['energy'])}/100.\n"
+                    "10 kelimeyi geçme, Türkçe konuş."
+                )
             try:
-                resp = self.client.chat(prompt)
+                resp = self.client.chat(prompt, source_lang=target_lang, response_lang=target_lang)
                 if resp and resp.get("answer"):
                     return resp["answer"].strip()
             except Exception:
                 pass
-        pieces = [f"Merhaba {name}"]
-        conf = result.get("confidence")
-        if isinstance(conf, (int, float)) and float(conf) < 0.5 and name != "Unknown":
-            pieces = [f"Merhaba, bu kişi {name} olabilir"]
-        if distance:
-            try:
-                pieces.append(f"yaklaşık {float(distance):.1f} metre uzaklıktasın.")
-            except Exception:
-                pass
+        if is_en:
+            pieces = [f"Hello {name}"]
+            conf = result.get("confidence")
+            if isinstance(conf, (int, float)) and float(conf) < 0.5 and name != "Unknown":
+                pieces = [f"Hello, this might be {name}"]
+            if distance:
+                try:
+                    pieces.append(f"you are about {float(distance):.1f} meters away.")
+                except Exception:
+                    pass
+        else:
+            pieces = [f"Merhaba {name}"]
+            conf = result.get("confidence")
+            if isinstance(conf, (int, float)) and float(conf) < 0.5 and name != "Unknown":
+                pieces = [f"Merhaba, bu kişi {name} olabilir"]
+            if distance:
+                try:
+                    pieces.append(f"yaklaşık {float(distance):.1f} metre uzaklıktasın.")
+                except Exception:
+                    pass
         if summary:
             pieces.append(summary[:120])
         return " ".join(pieces)

@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from modules.arduino_serial.api.router import get_router
 from modules.arduino_serial.contract import (
     build_ack_cmd,
+    build_simple_cmd,
+    build_status_led_cmd,
     build_telemetry_start_cmd,
     validate_arduino_payload,
 )
@@ -223,6 +225,11 @@ def test_validators_reject_bool_nan_and_new_builders_and_catalog() -> None:
     assert validate_arduino_payload({"cmd": "set_servo", "index": 0, "deg": float("inf")}) is not None
     assert validate_arduino_payload(build_ack_cmd(12)) is None
     assert validate_arduino_payload(build_telemetry_start_cmd(150)) is None
+    assert validate_arduino_payload(build_simple_cmd("estop_clear")) is None
+    led_cmd = build_status_led_cmd(mode="test", brightness=80, ms=2000)
+    assert led_cmd == {"cmd": "status_led", "mode": "test", "brightness": 80, "ms": 2000}
+    assert validate_arduino_payload(led_cmd) is None
+    assert validate_arduino_payload({"cmd": "status_led", "brightness": 300}) is not None
 
     svc = xArduinoSerialService(config_overrides={"watchdog": {"enabled": False}})
     assert "happy" in svc.CUTE_SOUND_CATALOG

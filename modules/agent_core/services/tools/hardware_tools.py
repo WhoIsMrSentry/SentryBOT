@@ -192,6 +192,15 @@ class HardwareToolsMixin:
                 except Exception:
                     return "Queue action failed: invalid JSON response"
             if isinstance(data, dict) and data.get("ok") is True:
+                nested = data.get("result")
+                if isinstance(nested, dict) and nested.get("ok") is False:
+                    err_reason = (
+                        nested.get("reason")
+                        or nested.get("error")
+                        or (nested.get("resp").get("err") if isinstance(nested.get("resp"), dict) else None)
+                        or "handler_failed"
+                    )
+                    return f"Queue action failed: {err_reason}"
                 action_id = data.get("action_id", "unknown")
                 return f"Action queued: {action_id}"
             reason = (
@@ -199,7 +208,7 @@ class HardwareToolsMixin:
                 if isinstance(data, dict)
                 else "unknown"
             )
-            return f"Queue action rejected: {reason}"
+            return f"Queue action failed ({reason}): rejected"
         except Exception as exc:
             return f"Queue action failed: {exc}"
 
@@ -293,6 +302,8 @@ class HardwareToolsMixin:
 
         if st == "off":
             resp = self._send_arduino_request(build_laser_cmd(on=False, both=True))
+            if not resp or (isinstance(resp, dict) and resp.get("ok") is False):
+                return f"Lasers off command failed: {resp}"
             return f"Lasers turned off. Response: {resp}"
         cmd = (
             build_laser_cmd(on=True, id_=1)
@@ -302,6 +313,8 @@ class HardwareToolsMixin:
             else build_laser_cmd(on=True, both=True)
         )
         resp = self._send_arduino_request(cmd)
+        if not resp or (isinstance(resp, dict) and resp.get("ok") is False):
+            return f"Laser {tgt} command failed: {resp}"
         return f"Laser {tgt} turned on (duration<={dur:.1f}s). Response: {resp}"
 
     def move_ears(self, left: Optional[int] = None, right: Optional[int] = None, gesture: str = "") -> str:

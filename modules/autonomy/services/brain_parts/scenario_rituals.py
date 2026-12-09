@@ -277,6 +277,9 @@ class ScenarioRitualsMixin:
     def _run_companion_rituals(self, now: float) -> None:
         if getattr(self, "_speech_busy", False):
             return
+        from .vocal_prosody import resolve_autonomy_language
+
+        lang = resolve_autonomy_language(self)
         owner_present = bool(self._owner_seen_recently()) if hasattr(self, "_owner_seen_recently") else False
         plan = self.companion_rituals.propose(
             now_ts=now,
@@ -286,6 +289,7 @@ class ScenarioRitualsMixin:
             needs=self.mood.get_needs() if hasattr(self.mood, "get_needs") else {},
             dominant_emotion=str(self.mood.get_dominant_emotion() or "neutral"),
             absence_s=max(0.0, self._owner_absence_seconds(now)),
+            language=lang,
         )
         if not plan:
             return
@@ -298,7 +302,7 @@ class ScenarioRitualsMixin:
             self.client.push_interaction_event(event, {"text": text, "emotion": emotion})
         except TypeError:
             self.client.push_interaction_event(event)
-        self._speak_with_mood(text, emotion=emotion)
+        self._speak_with_mood(text, emotion=emotion, language=lang)
         self.memory.add_event(f"Companion ritual: {text}")
         logger.info("Companion ritual fired | event=%s emotion=%s text=%s", event, emotion, text)
 
@@ -307,6 +311,9 @@ class ScenarioRitualsMixin:
             return
         if getattr(self, "_speech_busy", False):
             return
+        from .vocal_prosody import resolve_autonomy_language
+
+        lang = resolve_autonomy_language(self)
         idle_s = max(0.0, now - float(self.state.get("last_interaction", now)))
         dominant = str(self.mood.get_dominant_emotion() or "neutral")
         speaker = str(self.state.get("last_speaker") or "")
@@ -326,6 +333,7 @@ class ScenarioRitualsMixin:
             social_profile=social_profile,
             scene=scene_ctx,
             needs=self.mood.get_needs() if hasattr(self.mood, "get_needs") else {},
+            language=lang,
         )
         if not plan:
             return
@@ -340,6 +348,6 @@ class ScenarioRitualsMixin:
             self.client.push_interaction_event(event, {"text": text, "emotion": emotion})
         except TypeError:
             self.client.push_interaction_event(event)
-        self._speak_with_mood(text, emotion=emotion)
+        self._speak_with_mood(text, emotion=emotion, language=lang)
         self.memory.add_event(f"Proactive companion line: {text}")
         logger.info("Companion proactive fired | event=%s emotion=%s text=%s", event, emotion, text)

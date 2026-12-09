@@ -4,38 +4,84 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <stdlib.h>
+#include <math.h>
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/pgmspace.h>
 #endif
 #include "xConfig.h"
 
-// Line-delimited JSON protocol (NDJSON).
-// Each line is a JSON object, e.g.:
-// {"cmd":"hello"}
-// {"cmd":"set_servo","index":0,"deg":90}
-// {"cmd":"set_pose","pose":[90,90,90,90],"duration_ms":1000}
-// {"cmd":"stepper","id":0,"mode":"pos","value":1000}
-// {"cmd":"imu_cal"}
-// Replies are also JSON lines with {"ok":true,...} or {"ok":false,"err":"..."}
-
 // Forward declaration so temperature alerts & cute sounds share one retry queue.
 inline void emitNeopixelRequest(const String &name, const String &color = "", int iterations = 1);
 
+// Lightweight in-memory Print sink used to capture synchronous /request command replies
+// cleanly inside the FreeRTOS control task without touching Serial.
+class StringPrint : public Print {
+public:
+  explicit StringPrint(size_t reserveBytes = 256) { _buf.reserve(reserveBytes); }
+  size_t write(uint8_t c) override {
+    if (_buf.length() < SERIAL_BUF_SIZE - 4) _buf += (char)c;
+    return 1;
+  }
+  size_t write(const uint8_t *buffer, size_t size) override {
+    if (!buffer || size == 0) return 0;
+    size_t n = 0;
+    while (n < size && _buf.length() < SERIAL_BUF_SIZE - 4) {
+      _buf += (char)buffer[n++];
+    }
+    return n;
+  }
+  const String &str() const { return _buf; }
+  void clear() { _buf = ""; }
+private:
+  String _buf;
+};
+
 class Protocol {
 public:
+  // Initialize shared I2C bus once with ESP32-S3 pins & timeout.
+  static void beginWire() {
+    if (wireInitialized) return;
+#if defined(ARDUINO_ARCH_ESP32)
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, I2C_FREQ_HZ);
+    Wire.setTimeOut(I2C_WIRE_TIMEOUT_MS);
+#else
+    Wire.begin();
+  #if defined(ARDUINO_ARCH_AVR)
+    Wire.setWireTimeout((uint32_t)I2C_WIRE_TIMEOUT_MS * 1000UL, true);
+  #endif
+#endif
+    wireInitialized = true;
+  }
+
   static bool readLine(Stream &s, String &out) {
-    // Non-blocking line read (\n terminated)
     while (s.available()) {
       char c = (char)s.read();
       if (c == '\r') continue;
       if (c == '\n') { out = buf; buf = ""; return true; }
-      buf += c;
-      if (buf.length() > 256) { buf = ""; } // guard
+      if (buf.length() < SERIAL_BUF_SIZE - 4) {
+        buf += c;
+      } else {
+        buf = ""; // guard overflow
+      }
     }
     return false;
   }
 
-  // Request sequence tracking so every synchronous reply can echo "seq"
+  // Reply destination redirection (Serial for USB CLI, StringPrint for HTTP /request)
+  static void setReplyTarget(Print *target) {
+    replyTarget = target ? target : static_cast<Print *>(&SERIAL_IO);
+  }
+  static Print &replyStream() {
+    return replyTarget ? *replyTarget : static_cast<Print &>(SERIAL_IO);
+  }
+
+  struct ReplyScope {
+    explicit ReplyScope(Print *target) : prev(replyTarget) { setReplyTarget(target); }
+    ~ReplyScope() { replyTarget = prev; }
+    Print *prev;
+  };
+
+  // Request sequence tracking so every synchronous reply echoes "seq"
   static void setRequestSeq(bool hasSeq, long seq) {
     hasCurrentSeq = hasSeq;
     currentSeq = seq;
@@ -49,61 +95,66 @@ public:
     ~SeqScope() { clearRequestSeq(); }
   };
 
-  static void writeSeqSuffix(Stream &out = SERIAL_IO) {
+  static void writeSeqSuffix(Print &out) {
     if (hasCurrentSeq) {
       out.print(F(",\"seq\":"));
       out.print(currentSeq);
     }
   }
+  static void writeSeqSuffix() { writeSeqSuffix(replyStream()); }
 
-  static void endJsonReply(Stream &out = SERIAL_IO) {
+  static void endJsonReply(Print &out) {
     writeSeqSuffix(out);
     out.println('}');
   }
+  static void endJsonReply() { endJsonReply(replyStream()); }
 
   static void sendOk(const String &msg = "") {
-    SERIAL_IO.print(F("{\"ok\":true"));
+    Print &out = replyStream();
+    out.print(F("{\"ok\":true"));
     if (msg.length()) {
-      SERIAL_IO.print(F(",\"msg\":\""));
-      printEscaped(SERIAL_IO, msg);
-      SERIAL_IO.print('"');
+      out.print(F(",\"msg\":\""));
+      printEscaped(out, msg);
+      out.print('"');
     }
-    endJsonReply(SERIAL_IO);
+    endJsonReply(out);
   }
   static void sendOk(const __FlashStringHelper *msg) {
-    SERIAL_IO.print(F("{\"ok\":true"));
+    Print &out = replyStream();
+    out.print(F("{\"ok\":true"));
     if (msg) {
-      SERIAL_IO.print(F(",\"msg\":\""));
-      SERIAL_IO.print(msg);
-      SERIAL_IO.print('"');
+      out.print(F(",\"msg\":\""));
+      out.print(msg);
+      out.print('"');
     }
-    endJsonReply(SERIAL_IO);
+    endJsonReply(out);
   }
   static void sendErr(const String &err) {
-    SERIAL_IO.print(F("{\"ok\":false,\"err\":\""));
-    printEscaped(SERIAL_IO, err);
-    SERIAL_IO.print('"');
-    endJsonReply(SERIAL_IO);
+    Print &out = replyStream();
+    out.print(F("{\"ok\":false,\"err\":\""));
+    printEscaped(out, err);
+    out.print('"');
+    endJsonReply(out);
   }
   static void sendErr(const __FlashStringHelper *err) {
-    SERIAL_IO.print(F("{\"ok\":false,\"err\":\""));
-    SERIAL_IO.print(err);
-    SERIAL_IO.print('"');
-    endJsonReply(SERIAL_IO);
+    Print &out = replyStream();
+    out.print(F("{\"ok\":false,\"err\":\""));
+    out.print(err);
+    out.print('"');
+    endJsonReply(out);
   }
 
-  static void printEscaped(Stream &out, const String &s){
-    for (size_t i = 0; i < s.length(); ++i){
+  static void printEscaped(Print &out, const String &s) {
+    for (size_t i = 0; i < s.length(); ++i) {
       char c = s[i];
-      if (c=='"' || c=='\\') { out.print('\\'); out.print(c); }
-      else if (c=='\n') out.print(F("\\n"));
-      else if (c=='\r') out.print(F("\\r"));
-      else if (c=='\t') out.print(F("\\t"));
+      if (c == '"' || c == '\\') { out.print('\\'); out.print(c); }
+      else if (c == '\n') out.print(F("\\n"));
+      else if (c == '\r') out.print(F("\\r"));
+      else if (c == '\t') out.print(F("\\t"));
       else out.print(c);
     }
   }
 
-  // Flash-string JSON parsing helpers (zero SRAM key literals & no fixed index offsets)
   static int findKey(const String &line, const __FlashStringHelper *key, int startFrom = 0, int maxEnd = -1) {
     if (!key || startFrom < 0 || startFrom >= (int)line.length()) return -1;
     const char *base = line.c_str();
@@ -204,7 +255,7 @@ public:
     return false;
   }
 
-  // I2C error & timeout counter reported in telemetry / get_state
+  // I2C error & timeout tracking (ESP32 TwoWire returns status == 5 on bus timeout)
   static void recordI2cError() { i2cErrors++; }
   static void recordWireStatus(uint8_t status) {
     if (status != 0) i2cErrors++;
@@ -225,10 +276,11 @@ private:
   static long currentSeq;
   static bool hasCurrentSeq;
   static uint32_t i2cErrors;
+  static bool wireInitialized;
+  static Print *replyTarget;
 };
 
-// Keep backward-compatible wrapper accepting Flash or const char keys
-static inline String parseJsonStringAfter(const String &line, const char *key){
+static inline String parseJsonStringAfter(const String &line, const char *key) {
   int p = line.indexOf(key);
   if (p < 0) return "";
   p += (int)strlen(key);
@@ -236,9 +288,5 @@ static inline String parseJsonStringAfter(const String &line, const char *key){
   if (e < p) return "";
   return line.substring(p, e);
 }
-
-// Note: `Protocol::buf` is declared in the class but must be defined
-// in a single translation unit to avoid multiple-definition link errors.
-// See xProtocol.cpp for the single-definition.
 
 #endif // ROBOT_PROTOCOL_H

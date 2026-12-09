@@ -48,6 +48,7 @@ from .contract_validators import (  # noqa: F401
     _validate_ir_key,
     _validate_menu_goto,
     _validate_temp_read,
+    _validate_status_led,
     _VALIDATORS,
     validate_arduino_payload,
     validate_liveliness_cmd,
@@ -257,4 +258,21 @@ def build_lcd_cmd(
         payload["overlay"] = bool(overlay)
     if restore is not None:
         payload["restore"] = bool(restore)
+    return payload
+
+
+def build_status_led_cmd(
+    *,
+    mode: Optional[str] = None,
+    brightness: Optional[int] = None,
+    ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Build a status_led command controlling ESP32-S3 GPIO 48 onboard NeoPixel."""
+    payload: Dict[str, Any] = {"cmd": "status_led"}
+    if mode is not None:
+        payload["mode"] = str(mode).strip().lower()
+    if brightness is not None:
+        payload["brightness"] = int(brightness)
+    if ms is not None:
+        payload["ms"] = int(ms)
     return payload

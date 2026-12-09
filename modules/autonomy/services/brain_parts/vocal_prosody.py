@@ -14,6 +14,44 @@ from modules.common.persona_scope import get_active_persona_meta
 
 logger = logging.getLogger("autonomy.vocal_prosody")
 
+_FOLLOW_USER_LANGS = frozenset({"", "auto", "follow_user", "user"})
+_STATIC_LANG_FALLBACK_REPLIES_EN = {
+    "question": "The connection is unavailable right now, but I can try again shortly.",
+    "generic": "{service} is currently unreachable, I am still here.",
+}
+
+
+def resolve_autonomy_language(obj: Any = None, explicit_lang: str | None = None) -> str:
+    """Resolve active autonomy language (explicit > persona pin > session speech > config/tr)."""
+    raw = str(explicit_lang or "").strip().lower()
+    if raw and raw not in _FOLLOW_USER_LANGS:
+        return raw[:2]
+
+    agent_obj = getattr(obj, "agent", None) if obj is not None else None
+    if agent_obj is not None:
+        agent_lang = str(getattr(agent_obj, "_active_response_language", "") or "").strip().lower()
+        if agent_lang and agent_lang not in _FOLLOW_USER_LANGS:
+            return agent_lang[:2]
+        persona_lang = str(getattr(agent_obj, "_persona_response_language", "") or "").strip().lower()
+        if persona_lang and persona_lang not in _FOLLOW_USER_LANGS:
+            return persona_lang[:2]
+
+    meta = get_active_persona_meta()
+    if isinstance(meta, dict):
+        meta_lang = str(meta.get("response_language") or "").strip().lower()
+        if meta_lang and meta_lang not in _FOLLOW_USER_LANGS:
+            return meta_lang[:2]
+
+    state = getattr(obj, "state", None) if obj is not None else None
+    state_lang = str(state.get("last_speech_language") or "").strip().lower() if isinstance(state, dict) else ""
+    if state_lang and state_lang not in _FOLLOW_USER_LANGS:
+        return state_lang[:2]
+
+    cfg = getattr(obj, "config", None) if obj is not None else None
+    tts_cfg = cfg.get("tts", {}) if isinstance(cfg, dict) else {}
+    cfg_lang = str(tts_cfg.get("language") or "tr").strip().lower() if isinstance(tts_cfg, dict) else "tr"
+    return cfg_lang[:2] or "tr"
+
 
 class VocalProsodyMixin:
     """Tone profiles, mood speaking, sound reactions, and offline speech generation."""
@@ -52,6 +90,10 @@ class VocalProsodyMixin:
         "neutral": {"rate": 170, "volume": 0.85},
     }
 
+    def _resolve_autonomy_language(self, explicit_lang: str | None = None) -> str:
+        """Resolve active response language (explicit > persona pin > session speech > tr)."""
+        return resolve_autonomy_language(self, explicit_lang)
+
     def _speak_with_mood(
         self,
         text: str,
@@ -61,7 +103,7 @@ class VocalProsodyMixin:
     ) -> None:
         if not text:
             return
-        state_lang = str((getattr(self, "state", None) or {}).get("last_speech_language") or "tr")
+        state_lang = self._resolve_autonomy_language(language)
         if not language and detect_text_language:
             language = detect_text_language(text, default=state_lang)
         elif not language:
@@ -210,9 +252,28 @@ class VocalProsodyMixin:
             pass
         return False
 
-    def _offline_reply(self, text: str, service: str) -> str:
+    def _offline_reply(self, text: str, service: str, language: str | None = None) -> str:
         cfg = self.config.get("offline_mode", {})
+        lang = self._resolve_autonomy_language(language)
+        is_en = lang.startswith("en")
         context = self._offline_context_label(text)
+        if is_en:
+            contextual_en = cfg.get("contextual_replies_en", {}) if isinstance(cfg.get("contextual_replies_en", {}), dict) else {}
+            ctx_pool_en = contextual_en.get(context)
+            if isinstance(ctx_pool_en, list) and ctx_pool_en:
+                return str(random.choice(ctx_pool_en))
+            persona_en = cfg.get("persona_replies_en", {}) if isinstance(cfg.get("persona_replies_en", {}), dict) else {}
+            mood_key = str(self.mood.get_dominant_emotion() or "neutral")
+            mood_en = persona_en.get(mood_key) or persona_en.get("neutral")
+            if isinstance(mood_en, list) and mood_en:
+                return str(random.choice(mood_en))
+            replies_en = cfg.get("fallback_replies_en", []) if isinstance(cfg.get("fallback_replies_en", []), list) else []
+            if replies_en:
+                return str(random.choice(replies_en))
+            if "?" in str(text):
+                return _STATIC_LANG_FALLBACK_REPLIES_EN["question"]
+            return _STATIC_LANG_FALLBACK_REPLIES_EN["generic"].format(service=service)
+
         contextual = cfg.get("contextual_replies", {}) if isinstance(cfg.get("contextual_replies", {}), dict) else {}
         ctx_pool = contextual.get(context)
         if isinstance(ctx_pool, list) and ctx_pool:
@@ -241,9 +302,9 @@ class VocalProsodyMixin:
             return "generic"
         if "?" in t:
             return "question"
-        if any(k in t for k in ["merhaba", "selam", "hey", "gunaydin", "iyi aksamlar"]):
+        if any(k in t for k in ["merhaba", "selam", "hey", "gunaydin", "iyi aksamlar", "hello", "hi", "good morning", "good evening"]):
             return "greeting"
-        if any(k in t for k in ["yap", "ac", "kapat", "calistir", "dur", "git", "don"]):
+        if any(k in t for k in ["yap", "ac", "kapat", "calistir", "dur", "git", "don", "turn", "open", "close", "stop", "start", "move", "laser"]):
             return "command"
         return "generic"
 

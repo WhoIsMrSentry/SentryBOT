@@ -729,8 +729,11 @@ class DecisionMixin:
             self.client.push_interaction_event("autonomy.sleep")
             ran = self._run_scene("sleepy_entry", context={"hour": hour})
             if not ran:
+                from .vocal_prosody import resolve_autonomy_language
+
+                is_en = resolve_autonomy_language(self).startswith("en")
                 self.client.queue_action("head_move", priority=70, payload={"pan": 90, "tilt": 120})
-                self._speak_with_mood("İyi geceler.", emotion="tired")
+                self._speak_with_mood("Good night." if is_en else "İyi geceler.", emotion="tired")
             self.client.set_speech_tracking(False)
 
         elif not should_sleep and self.state["is_sleeping"]:
@@ -750,5 +753,8 @@ class DecisionMixin:
             self.mood.modify("energy", 100)
             self.client.push_interaction_event("autonomy.wake")
             if not self._run_scene("wake_entry", context={"hour": hour}):
-                self._speak_with_mood("Günaydın.", emotion="joy")
+                from .vocal_prosody import resolve_autonomy_language
+
+                is_en = resolve_autonomy_language(self).startswith("en")
+                self._speak_with_mood("Good morning." if is_en else "Günaydın.", emotion="joy")
             self.client.set_speech_tracking(True)

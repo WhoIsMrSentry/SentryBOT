@@ -1,6 +1,6 @@
 # SentryBOT V5 — Arduino Seri Haberleşme Modülü (`modules/arduino_serial`)
 
-SentryBOT V5'in yüksek seviyeli bilişsel süreçleri ile alt seviye mikrodenetleyicileri (Arduino Mega & ESP32) arasındaki donanım soyutlama katmanıdır (HAL). Servo motorların, diferansiyel sürüş adım motorlarının, RC522 RFID okuyucunun ve piezo buzzer seslerinin yönetimini üstlenir.
+SentryBOT V5'in yüksek seviyeli bilişsel süreçleri ile tek kartlı **ESP32-S3 N16R8** robot denetleyicisi arasındaki donanım soyutlama katmanıdır (HAL). Servo motorların, diferansiyel sürüş adım motorlarının, RC522 RFID okuyucunun, yerleşik `GPIO 48` durum NeoPixel LED'inin ve çift kanallı LEDC piezo buzzer seslerinin yönetimini üstlenir.
 
 > [!IMPORTANT]
 > **KRİTİK KONTRAKT KURALI:**
@@ -40,7 +40,7 @@ modules/arduino_serial/
 │   └── router.py                         # FastAPI Uç Noktaları (:8091 - /arduino/*)
 ├── transports/                           # Taşıma Katmanı
 │   ├── serial_transport.py               # PySerial Doğrudan USB/UART Bağlantısı
-│   ├── esp_transport.py                  # ESP32 WiFi / HTTP Köprü İstemcisi
+│   ├── esp_transport.py                  # ESP32-S3 N16R8 WiFi / HTTP İstemcisi
 │   └── firmware_helpers.py               # Donanım El Sıkışma & Versiyon Kontrolü
 └── services/                             # Yardımcı Donanım Servisleri
     ├── port_detector.py                  # Doğrudan pyserial / Glob Otomatik Port Tespiti
@@ -55,7 +55,7 @@ modules/arduino_serial/
 
 ## Güvenlik, Watchdog ve Protokol Kuralları
 
-- **Watchdog & `esp_http` Beslemesi:** Başarılı ESP `/send` (`hb` dahil) ve `/request` cevapları `watchdog.feed(...)` çağırır; `watchdog.timeout_s` (`6.0s`) `> 2 * heartbeat_ms` (`2000ms`) olacak şekilde ayarlıdır ve timeout tetiklemesi `build_simple_cmd("estop")` üretir.
+- **Watchdog & `esp_http` Beslemesi:** Başarılı ESP `/send` (`hb` dahil) ve `/request` cevapları `watchdog.feed(...)` çağırır; `watchdog.timeout_s` (`6.0s`) `> 2 * heartbeat_ms` (`800ms`, firmware `HEARTBEAT_TIMEOUT_MS=4500ms` altında kalacak şekilde) ayarlıdır ve timeout tetiklemesi `build_simple_cmd("estop")` üretir.
 - **Eşzamanlılık & İstek Doğrulaması:** `_esp_http` (`requests.Session`) ve devre kesici durumu `_esp_lock` (`RLock`), metrikler `_metrics_lock` (`get_metrics()`), kafa hakemi eksenleri fail-closed kilitli sarmalayıcı (`HeadArbiterTransportWrapper`) ile korunur.
 - **Yeni Teşhis Uçları (`/arduino/*`):**
   - `GET /arduino/watchdog/status` ve `POST /arduino/watchdog/reset`

@@ -3,8 +3,8 @@ server:
   port: 8080
 include:
   social_db: true
-  esp_link: false
-  arduino: false
+  esp_link: true
+  arduino: true
   vlm_bridge: true
   neopixel: true
   interactions: true
@@ -25,6 +25,7 @@ include:
   diagnostics: true
   state_manager: true
   oled_faces: true
+  display: true
   scheduler: true
   notifier: false
   runtime_console: true

@@ -36,6 +36,7 @@ class CompanionRituals:
         needs: Optional[Dict[str, Any]] = None,
         dominant_emotion: str = "neutral",
         absence_s: float = 0.0,
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not self.enabled or is_sleeping:
             self._update_owner_presence(now_ts, owner_present)
@@ -46,6 +47,7 @@ class CompanionRituals:
             line_generator=line_generator,
             needs=needs or {},
             dominant_emotion=dominant_emotion,
+            language=language,
         )
         if proposal:
             self._update_owner_presence(now_ts, owner_present)
@@ -58,6 +60,7 @@ class CompanionRituals:
             needs=needs or {},
             dominant_emotion=dominant_emotion,
             absence_s=absence_s,
+            language=language,
         )
         self._update_owner_presence(now_ts, owner_present)
         return proposal
@@ -69,13 +72,16 @@ class CompanionRituals:
         needs: Dict[str, Any],
         dominant_emotion: str,
         absence_s: float = 0.0,
+        language: Optional[str] = None,
     ) -> str:
-        ctx = {
+        ctx: Dict[str, Any] = {
             "dominant_emotion": dominant_emotion,
             "owner_present": True,
             "needs": needs,
             "absence_s": absence_s,
         }
+        if language:
+            ctx["language"] = str(language).strip().lower()[:2]
         if line_generator is not None and hasattr(line_generator, "generate"):
             text = line_generator.generate(kind, **ctx)
             if text:
@@ -90,6 +96,7 @@ class CompanionRituals:
         line_generator: Any = None,
         needs: Optional[Dict[str, Any]] = None,
         dominant_emotion: str = "joy",
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not owner_present:
             return None
@@ -117,9 +124,10 @@ class CompanionRituals:
                 )
             except Exception:
                 pass
-        text = self._line("ritual_morning", line_generator, needs or {}, dominant_emotion)
+        text = self._line("ritual_morning", line_generator, needs or {}, dominant_emotion, language=language)
         if not text:
-            text = "Günaydın, bugün nasıl hissediyorsun?"
+            is_en = str(language or "tr").strip().lower().startswith("en")
+            text = "Good morning, how are you feeling today?" if is_en else "Günaydın, bugün nasıl hissediyorsun?"
         return {
             "text": text,
             "emotion": "joy",
@@ -134,6 +142,7 @@ class CompanionRituals:
         needs: Optional[Dict[str, Any]] = None,
         dominant_emotion: str = "joy",
         absence_s: float = 0.0,
+        language: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         if not owner_present:
             return None
@@ -159,9 +168,11 @@ class CompanionRituals:
             needs or {},
             dominant_emotion,
             absence_s=absence_s or absence,
+            language=language,
         )
         if not text:
-            text = "Tekrar hoş geldin, seni görmek iyi hissettirdi."
+            is_en = str(language or "tr").strip().lower().startswith("en")
+            text = "Welcome back, it feels good to see you." if is_en else "Tekrar hoş geldin, seni görmek iyi hissettirdi."
         return {
             "text": text,
             "emotion": "joy",

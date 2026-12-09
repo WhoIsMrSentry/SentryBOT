@@ -158,18 +158,42 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         )
 
 
+    def _resolve_orchestrator_language(explicit: Any = "") -> str:
+        raw_explicit = str(explicit or "").strip().lower()
+        if raw_explicit and raw_explicit not in {"auto", "follow_user", "user"}:
+            return raw_explicit[:2]
+        resolver = getattr(orchestrator, "_resolve_active_response_language", None)
+        if callable(resolver):
+            return str(resolver("tr") or "tr").strip().lower()[:2] or "tr"
+        active = str(getattr(orchestrator, "_active_response_language", "") or "").strip().lower()
+        if active and active not in {"auto", "follow_user", "user"}:
+            return active[:2]
+        return "tr"
+
     def _handle_notification(req):
         payload = req.payload if isinstance(req.payload, dict) else {}
         event_type = str(payload.get("event_type", payload.get("type", "notification")) or "notification").strip().lower()
         silent = bool(payload.get("silent", False))
+        target_lang = _resolve_orchestrator_language(payload.get("language"))
+        is_en = target_lang.startswith("en")
 
-        default_messages = {
-            "hazard_detected": "Dikkat, olasi bir tehlike algiladim.",
-            "owner_follow_intent": "Seni takip etmeye hazirim.",
-            "new_person_seen": "Yeni birini goruyorum.",
-            "idle_comment_request": "Buradayim ve etrafi izliyorum.",
-            "notification": "Bildirim alindi.",
-        }
+        default_messages = (
+            {
+                "hazard_detected": "Caution, I detected a possible hazard.",
+                "owner_follow_intent": "I am ready to follow you.",
+                "new_person_seen": "I see someone new.",
+                "idle_comment_request": "I am here keeping an eye around.",
+                "notification": "Notification received.",
+            }
+            if is_en
+            else {
+                "hazard_detected": "Dikkat, olasi bir tehlike algiladim.",
+                "owner_follow_intent": "Seni takip etmeye hazirim.",
+                "new_person_seen": "Yeni birini goruyorum.",
+                "idle_comment_request": "Buradayim ve etrafi izliyorum.",
+                "notification": "Bildirim alindi.",
+            }
+        )
 
         text = str(
             payload.get("text")
@@ -194,12 +218,15 @@ def register_default_action_handlers(orchestrator: Any) -> None:
 
         if not silent and text:
             try:
+                voice_fn = getattr(orchestrator, "effective_tts_voice", None)
+                voice_hint = str(payload.get("voice") or (voice_fn(target_lang) if callable(voice_fn) else "") or "").strip()
                 orchestrator.speech_arbiter.enqueue(
                     text=text,
                     priority=max(1, min(100, int(req.priority))),
                     category="final" if req.priority >= 60 else "progress",
-                    language=str(payload.get("language", "") or ""),
+                    language=target_lang,
                     tone=payload.get("tone") if payload.get("tone") else None,
+                    voice=voice_hint,
                 )
                 return {"ok": True, "event_type": event_type, "spoken": True, "text": text}
             except Exception as exc:
@@ -228,10 +255,31 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         cli = getattr(orchestrator, "autonomy_client", None)
         if cli is not None and hasattr(cli, "arduino_request"):
             resp = cli.arduino_request(payload, timeout=timeout_s)
+            if resp is None:
+                return {"ok": False, "reason": "arduino_unreachable_or_not_mounted", "resp": None}
             if isinstance(resp, dict):
-                return {"ok": bool(resp.get("ok", True)), "resp": resp}
-            return {"ok": bool(resp is not None), "resp": resp}
+                ok = bool(resp.get("ok", True))
+                out: Dict[str, Any] = {"ok": ok, "resp": resp}
+                if not ok:
+                    out["reason"] = str(resp.get("err") or resp.get("error") or resp.get("reason") or "arduino_rejected")
+                return out
+            return {"ok": True, "resp": resp}
         data = _http_post("/arduino/request", payload)
+        if isinstance(data, dict) and data.get("ok") and isinstance(data.get("data"), dict):
+            inner = data["data"]
+            inner_ok = bool(inner.get("ok", True))
+            resp_obj = inner.get("resp")
+            if isinstance(resp_obj, dict) and resp_obj.get("ok") is False:
+                inner_ok = False
+            if not inner_ok:
+                reason = ""
+                if isinstance(resp_obj, dict):
+                    reason = str(resp_obj.get("err") or resp_obj.get("error") or "")
+                return {
+                    "ok": False,
+                    "reason": reason or str(inner.get("error") or inner.get("detail") or "arduino_rejected"),
+                    "resp": resp_obj,
+                }
         return data
 
     _laser_off_timer_lock = threading.Lock()
@@ -287,7 +335,7 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         else:
             cmd = build_laser_cmd(on=True, both=True)
         res = _arduino_exec(cmd, timeout_s=1.0)
-        if duration_s > 0.05:
+        if isinstance(res, dict) and res.get("ok") is True and duration_s > 0.05:
             def _auto_off() -> None:
                 try:
                     _arduino_exec(build_laser_cmd(on=False, both=True), timeout_s=1.0)

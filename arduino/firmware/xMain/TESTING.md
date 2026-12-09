@@ -1,59 +1,31 @@
-SentryBOT Arduino firmware — Test talimatları (Stepper PID & Hall)
+SentryBOT ESP32-S3 N16R8 Firmware — Test Talimatları
 
 Amaç
-- Kapalı döngü (Hall) stepper PID kontrolünü güvenli şekilde doğrulamak, PID kazançlarını test etmek ve EEPROM'a kaydetme/geri yükleme işlevlerini doğrulamak.
+- Tek kart ESP32-S3 N16R8 üzerinde gerçek zamanlı aktüatör/sensör güvenliğini (`esp_task_wdt`, E-STOP, non-blocking ultrasonik, interrupt Hall PID), NVS Preferences kalıcılığını, GPIO 48 NeoPixel durum göstergesini ve HTTP/Web Dashboard uçlarını doğrulamak.
 
 Güvenlik Önlemleri (MUST)
-1. Motor sürücülerin tahrik gücünü sınırlayın veya güç kaynağını düşük voltajda başlatın.
-2. Fiziksel olarak tekerlekleri/şasi bağlantılarını sabitleyin; küçük hızlarda test edin.
-3. `PIN_STEPPER_ENABLE` manuel olarak düşük seviyeye alınabilmesi için erişim sağlayın.
-4. Eğer motor ısınır veya anormal davranış görülürse hemen güç kesip `pid_clear_stall` komutunu gönderin.
-
-Seri Komutlar (NDJSON)
-- Temel format: Tek satır JSON, örn: {"cmd":"pid_enable","id":0,"enable":true}
-- Önemli komutlar:
-  - `{"cmd":"pid_enable","id":<0|1>,"enable":true|false}`
-  - `{"cmd":"pid_set","id":<0|1>,"kp":<float>,"ki":<float>,"kd":<float>,"target":<steps/s>}`
-  - `{"cmd":"pid_status","id":<0|1>}` -> döner: {"ok":true,"id":0,"measured":<steps/s>,"target":<steps/s>,"stalled":true|false}
-  - `{"cmd":"pid_save","id":<0|1>}`
-  - `{"cmd":"pid_load","id":<0|1>}`
-  - `{"cmd":"pid_clear_stall","id":<0|1>}`
-  - `{"cmd":"stepper_cfg","maxSpeed":<float>,"accel":<float>}`
-  - `{"cmd":"home"}` (zamanaşımı `home_timeout` / `no_limit_switches` kontrollü) ve `{"cmd":"zero_now"}` için pozisyon testleri
-  - `{"cmd":"estop"}` ve `{"cmd":"estop_clear"}` E-STOP kilitleme/yeniden-kurma döngüsü
-  - `{"cmd":"encoder_calibrate","duration_ms":5000}` non-blocking enkoder kalibrasyonu (`encoder_calibrating` + bitişte `event:"encoder_calibrated"`)
-  - İsteklerde opsiyonel `"seq":<int>` gönderilerek yanıtta `"seq"` yankı doğrulaması ve `get_state`/telemetride `"estop"`, `"i2c_errors"` izleme
+1. Test sırasında tekerlekleri/şasiyi yerden kaldırın; motor sürücü akım limitini düşük başlatın.
+2. `GPIO 21` (`PIN_STEPPER_ENABLE`) aktif-LOW ve kartta pull-up ile boot'ta pasif olmalıdır.
+3. `5V` sensörlerin (`HC-SR04 ECHO -> GPIO 7`, `20x4 LCD I2C -> GPIO 8/9`) 3.3V seviye dönüşümünü ölçmeden besleme vermeyin.
+4. `GPIO 26–37` (Flash & Octal PSRAM) pinlerine hiçbir sinyal bağlanmadığından emin olun.
+5. Pan (`GPIO 42`) ve Tilt (`GPIO 47`) servolarının `V+` gücü harici `5 V BEC` üzerinden verilmeli ve `GND` ESP32-S3 ile ortaklanmalıdır (`3.3 V` pininden servo beslemeyin).
 
 Derleme Doğrulaması (Arduino CLI)
 ```powershell
-arduino-cli compile --fqbn arduino:avr:mega arduino/firmware/xMain
-arduino-cli compile --fqbn arduino:avr:mega --build-property "build.extra_flags=-DLCD_ENABLED=0" arduino/firmware/xMain
+arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB arduino/firmware/xMain
+arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB --build-property "build.extra_flags=-DLCD_ENABLED=0" arduino/firmware/xMain
 ```
 
-Manuel hızlı test akışı
-1. Seri bağlantıyı açın (ör: `Serial3` bağlıysa uygun USB-UART ile) ve baud: 115200.
-2. PID'i etkinleştirin (düşük hedef hızla):
-  {"cmd":"pid_enable","id":0,"enable":true}
-  {"cmd":"pid_set","id":0,"kp":1.0,"ki":0.0,"kd":0.05,"target":20}
-3. Durumu sorgulayın: {"cmd":"pid_status","id":0}
-4. Hız artışı yaparken tekerleğin fiziksel davranışını gözleyin. Eğer `stalled:true` dönerse hemen `pid_clear_stall` gönderin ve fiziksel inceleme yapın.
-5. Kazançlardan memnun kalırsanız EEPROM'a kaydedin: {"cmd":"pid_save","id":0}
+HTTP & Web Dashboard Testleri (Wi-Fi)
+1. Tarayıcıdan `http://sentrybot-2.local:8080/` (veya seri konsolda yazan IP) adresini açın.
+2. Üst başlıktaki **LED** butonuna basın (`GPIO 48` 3 sn rainbow test animasyonu göstermeli).
+3. **Web Keepalive (HB)** anahtarını açıp sırasıyla `STAND`, servo slider'ları, `EMERGENCY STOP` ve `RE-ARM` kontrollerini doğrulayın.
+4. API testi:
+   - `GET /healthz` -> `"board":"esp32s3-n16r8"`, `"led_pin":48`, `"psram_size"` > 0
+   - `POST /request` ile `{"cmd":"hello","seq":1}` -> aynı `seq` ile yanıt dönmeli
+   - `POST /request` ile `{"cmd":"pid_status","id":0,"seq":2}` -> `measured`, `target`, `stalled` dönmeli
 
-Otomatik test (örnek Python script)
-- Repository içinde `scripts/serial_stepper_test.py` örneği bulunmaktadır. Script:
-  - Seri porttan komut gönderir,
-  - Hedef hızları tarar (sweep),
-  - Her adımda `pid_status` dönen ölçümü loglar (CSV).
-
-Örnek komut (Windows PowerShell):
+Seri Komut Süpürme Testi (Type-C Portu ile İsteğe Bağlı)
 ```powershell
 python .\scripts\serial_stepper_test.py --port COM4 --baud 115200 --id 0 --start 10 --stop 200 --step 10 --log pid_log.csv
 ```
-
-Log formatı (CSV)
-- timestamp_ms,id,target,measured,stalled,raw
-- Örnek satır: 1677661234567,0,50.0,48.3,false,{"cmd":"pid_status",...}
-
-Notlar
-- İlk testleri düşük hızlarda (<=100 steps/s) yapın.
-- PID kazançları `xConfig.h` içindeki varsayılanlara ayarlı. Kalıcı kaydetme `pid_save` ile yapılır.
