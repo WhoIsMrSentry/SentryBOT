@@ -13,6 +13,7 @@ import logging
 import threading
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from .display_tools import DisplayToolsMixin
 from .hardware_tools import HardwareToolsMixin
 from .http_client import HttpClient
 from .motion_tools import MotionToolsMixin
@@ -41,7 +42,7 @@ def _validate_param_type(val: Any, expected: str, arg_name: str) -> None:
         raise ValueError(f"argument '{arg_name}' must be array")
 
 
-class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, HardwareToolsMixin, WebToolsMixin, PersonaToolsMixin):
+class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, HardwareToolsMixin, DisplayToolsMixin, WebToolsMixin, PersonaToolsMixin):
     """
     Registers Python functions as native tools for the LLM.
     Provides JSON schemas for Ollama, validates tool arguments, and bridges connected MCP tools.

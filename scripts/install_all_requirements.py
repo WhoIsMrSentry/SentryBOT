@@ -167,8 +167,8 @@ def filter_requirements_for_profile(files: Iterable[Path], profile: str, repo_ro
     if prof == "all":
         return items
     excluded_labels = {
-        "pi": {"remote_tts_server", "remote_multimodal_server"},
-        "ci": {"remote_tts_server", "remote_multimodal_server"},
+        "pi": {"remote_tts_server", "remote_multimodal_server", "remote_image_server"},
+        "ci": {"remote_tts_server", "remote_multimodal_server", "remote_image_server"},
         "pc": set(),
     }.get(prof, set())
     return [p for p in items if label_for(p, repo_root) not in excluded_labels]

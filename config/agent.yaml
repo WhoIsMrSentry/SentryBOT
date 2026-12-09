@@ -639,3 +639,26 @@ startup:
     bluetoothctl_command: bluetoothctl
     pactl_command: pactl
     command_timeout_s: 20
+
+display:
+  enabled: true
+  storage_dir: data/display_gallery
+  max_stored_images: 20
+  screen:
+    backend: virtual
+    width: 0
+    height: 0
+    fit_mode: contain
+    image_format: png
+  remote_image_gen:
+    enabled: false
+    endpoint: http://whoismrsentry.local:8092
+    auth_token: ""
+    timeout_s: 15.0
+    poll_interval_s: 1.5
+    max_wait_s: 240.0
+    enhance_prompt: true
+    default_aspect_ratio: "16:9 (Widescreen)"
+    default_megapixels: 4.0
+    steps: 6
+    speak_on_ready: true

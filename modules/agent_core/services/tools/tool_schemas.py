@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .display_schemas import get_display_tool_definitions
 from .hardware_schemas import get_hardware_tool_definitions
 from .perception_schemas import get_perception_tool_definitions
 from .persona_schemas import get_persona_tool_definitions
@@ -22,6 +23,7 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
     Hardware schemas are selected through a safe allow-list. Physical movement and hazardous outputs must go through safety-reviewed action paths.
     """
     hw = get_hardware_tool_definitions()
+    display = get_display_tool_definitions()
     perception = get_perception_tool_definitions()
     web = get_web_tool_definitions()
     persona = get_persona_tool_definitions()
@@ -35,6 +37,8 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
         "play_sound",
         "set_lights",
         "oled_face",
+        "generate_display_image",
+        "get_display_status",
         "set_emotion",
         "interaction_event",
         "search_memory",
@@ -71,7 +75,7 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
         "search_persona_knowledge",
     ]
     lookup: Dict[str, Dict[str, Any]] = {}
-    for item in hw + perception + web + persona:
+    for item in hw + display + perception + web + persona:
         name = item.get("function", {}).get("name")
         if name:
             lookup[name] = item
