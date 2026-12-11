@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from modules.agent_core.services.laya_engine import LayaDecision
+from modules.agent_core.services.system1_engine import System1Decision
 from modules.agent_core.services.system1_rules import (
     is_conversational_query,
     is_negated_command,
@@ -98,6 +98,13 @@ _INTENT_CORPUS: Tuple[Tuple[str, bool, str], ...] = (
     ("speak", True, "bize neşeli bir melodi mırıldan"),
     ("speak", True, "bebek uyuyor sesini kıs"),
     ("speak", True, "çok sessiz oldu bize bir şarkı mırıldan"),
+    # --- display (image generation / artwork display, distinct from camera capture) ---
+    ("display", False, "bana bir robot resmi çiz"),
+    ("display", False, "yağmurlu siberpunk şehir görseli oluştur"),
+    ("display", False, "ekranda uzay manzarası göster"),
+    ("display", False, "ekranı temizle"),
+    ("display", False, "generate a futuristic artwork on screen"),
+    ("display", False, "draw a cybernetic owl picture"),
     # --- system2_chat (conversational, reflective, or passive observations) ---
     ("system2_chat", False, "bugün nasılsın"),
     ("system2_chat", False, "bana bir hikaye anlat"),
@@ -301,6 +308,13 @@ def extract_action_slots(text: str, target_module: str) -> Optional[Dict[str, An
                 pass
         return slots
 
+    if mod in {"display", "visual_output", "screen"}:
+        if any(kw in low for kw in ("temizle", "clear display", "clear screen", "ekranı boşalt")):
+            return {"tool": "display_clear"}
+        if any(kw in low for kw in ("çiz", "ciz", "oluştur", "olustur", "görsel", "gorsel", "draw", "generate", "artwork", "illustrate")):
+            return {"tool": "generate_display_image"}
+        return None
+
     return None
 
 
@@ -315,11 +329,7 @@ class System1EmbedEngine:
     _instance_lock = threading.Lock()
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None) -> None:
-        cfg = cfg or {}
-        self.enabled = bool(cfg.get("enabled", True))
-        self.model_path = str(cfg.get("model_path", "models/e5-small-onnx"))
-        self.threshold_direct = float(cfg.get("threshold_direct", 0.80))
-        self.threshold_module = float(cfg.get("threshold_module", 0.55))
+        self._apply_config(cfg)
         self._session: Any = None
         self._tokenizer: Any = None
         self._matrix: Any = None
@@ -329,11 +339,20 @@ class System1EmbedEngine:
         self._is_available = False
         self._backend_name = "none"
 
+    def _apply_config(self, cfg: Optional[Dict[str, Any]]) -> None:
+        cfg = cfg or {}
+        self.enabled = bool(cfg.get("enabled", True))
+        self.model_path = str(cfg.get("model_path", "models/e5-small-onnx"))
+        self.threshold_direct = float(cfg.get("threshold_direct", 0.80))
+        self.threshold_module = float(cfg.get("threshold_module", 0.55))
+
     @classmethod
     def get_instance(cls, cfg: Optional[Dict[str, Any]] = None) -> "System1EmbedEngine":
         with cls._instance_lock:
             if cls._instance is None:
                 cls._instance = cls(cfg)
+            elif isinstance(cfg, dict) and cfg and not cls._instance._load_attempted:
+                cls._instance._apply_config(cfg)
             return cls._instance
 
     @property
@@ -543,7 +562,7 @@ class System1EmbedEngine:
         conf = round(min(0.95, max(0.60, 0.60 + margin * 4.5)), 3)
         return affect_label, conf
 
-    def decide(self, text: str) -> Optional[LayaDecision]:
+    def decide(self, text: str) -> Optional[System1Decision]:
         if not self._ensure_loaded():
             return None
         cleaned = str(text or "").strip()
@@ -621,7 +640,7 @@ class System1EmbedEngine:
         }
         if action_hint:
             raw_answers["action_hint"] = dict(action_hint)
-        decision = LayaDecision(
+        decision = System1Decision(
             target_module=target,
             module_confidence=round(module_conf, 3),
             is_direct_command=is_direct,
@@ -644,8 +663,8 @@ class System1EmbedEngine:
         )
         return decision
 
-    def route_intent(self, text: str) -> Optional[LayaDecision]:
-        """Route user utterance to a LayaDecision with semantic action slot hints."""
+    def route_intent(self, text: str) -> Optional[System1Decision]:
+        """Route user utterance to a System1Decision with semantic action slot hints."""
         decision = self.decide(text)
         if decision is not None:
             if decision.is_direct_command and "action_hint" not in decision.raw_answers:

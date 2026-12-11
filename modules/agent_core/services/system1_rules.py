@@ -5,9 +5,9 @@ import re
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from modules.agent_core.services.laya_engine import LayaDecision
-from modules.agent_core.services.laya_action_contract import (
-    build_laya_action_proposal,
+from modules.agent_core.services.system1_engine import System1Decision
+from modules.agent_core.services.system1_action_contract import (
+    build_system1_action_proposal,
 )
 
 logger = logging.getLogger("agent.system1_rules")
@@ -126,6 +126,16 @@ _SPEAK_SOFT_PATTERNS: Tuple[str, ...] = (
     r"\b(?:bana\s+)?(?:konuş|anlat)\s+(?:bana|bak)\b",
 )
 
+_DISPLAY_GENERATE_PATTERNS: Tuple[str, ...] = (
+    r"\b(?:görsel|gorsel|resim|resmi|illüstrasyon|poster)\s+(?:oluştur|olustur|çiz|ciz|üret|uret)\b",
+    r"\b(?:generate|create|draw|paint|illustrate)\s+(?:an?\s+)?(?:image|picture|artwork|poster)\b",
+)
+
+_DISPLAY_CLEAR_PATTERNS: Tuple[str, ...] = (
+    r"\bekran[ıi]\s+(?:temizle|boşalt|bosalt|kapat)\b",
+    r"\bclear\s+(?:the\s+)?(?:display|screen)\b",
+)
+
 _AFFECT_PATTERNS: Dict[str, Tuple[str, ...]] = {
     "user_praise": (
         r"\b(?:aferin\w*|bravo\w*|harika\w*|süper\w*|muhteşem\w*|tebrik(?:ler)?\w*|teşekkür\w*|sağol\w*|seni\s+seviyorum|love\s+you|good\s+job|great|awesome|perfect)\b",
@@ -162,6 +172,8 @@ _CAMERA_DIRECT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _CAMERA_DIRECT_P
 _CAMERA_SOFT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _CAMERA_SOFT_PATTERNS)
 _SPEAK_DIRECT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _SPEAK_DIRECT_PATTERNS)
 _SPEAK_SOFT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _SPEAK_SOFT_PATTERNS)
+_DISPLAY_GENERATE_RE = tuple(re.compile(p, re.IGNORECASE) for p in _DISPLAY_GENERATE_PATTERNS)
+_DISPLAY_CLEAR_RE = tuple(re.compile(p, re.IGNORECASE) for p in _DISPLAY_CLEAR_PATTERNS)
 _SELF_INTRO_OR_GREETING_RE = re.compile(
     r"\b("
     r"kendini\s+tan[ıi]t|kendinden\s+bahset|sen\s+kimsin|ad[ıi]n\s+ne|ismin\s+ne|"
@@ -227,11 +239,11 @@ def classify(
     text: str,
     *,
     action_proposal_cfg: Optional[Dict[str, Any]] = None,
-) -> Optional[LayaDecision]:
+) -> Optional[System1Decision]:
     """Instant (<1ms) rule-based System 1 classifier.
 
-    Mirrors the LayaDecision contract exactly. Returns None when no rule
-    applies, letting upstream cascade fall to the embedding or neural layer.
+    Mirrors the System1Decision contract exactly. Returns None when no rule
+    applies, letting upstream cascade fall through to the ONNX embedding layer.
     """
     cleaned = _norm_text(text)
     if not cleaned:
@@ -380,6 +392,34 @@ def classify(
             t0=t0,
         )
 
+    if _search(cleaned, _DISPLAY_CLEAR_RE):
+        return _build_decision(
+            rule="display_clear",
+            text=text,
+            target_module="display",
+            target_confidence=0.92,
+            direct=False,
+            direct_confidence=0.80,
+            urgency=urgency,
+            urgency_confidence=0.70,
+            t0=t0,
+            suggested_tool="display_clear",
+        )
+
+    if _search(cleaned, _DISPLAY_GENERATE_RE):
+        return _build_decision(
+            rule="display_generate",
+            text=text,
+            target_module="display",
+            target_confidence=0.90,
+            direct=False,
+            direct_confidence=0.75,
+            urgency=urgency,
+            urgency_confidence=0.65,
+            t0=t0,
+            suggested_tool="generate_display_image",
+        )
+
     if _search(cleaned, _CAMERA_DIRECT_RE):
         return _build_decision(
             rule="camera_direct",
@@ -483,7 +523,7 @@ def _build_light_decision(
     effect: Optional[str],
     rule: str,
     action_proposal_cfg: Optional[Dict[str, Any]] = None,
-) -> LayaDecision:
+) -> System1Decision:
     decision = _build_decision(
         rule=rule,
         text=text,
@@ -504,7 +544,7 @@ def _build_light_decision(
             },
         },
     )
-    decision.suggested_action = build_laya_action_proposal(
+    decision.suggested_action = build_system1_action_proposal(
         target_module=decision.target_module,
         module_confidence=decision.module_confidence,
         is_direct_command=decision.is_direct_command,
@@ -538,7 +578,7 @@ def _build_decision(
     affect_confidence: float = 0.5,
     suggested_tool: Optional[str] = None,
     extra_answers: Optional[Dict[str, Any]] = None,
-) -> LayaDecision:
+) -> System1Decision:
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     raw_answers: Dict[str, Any] = {
         "backend": "rules",
@@ -556,7 +596,7 @@ def _build_decision(
     }
     if extra_answers:
         raw_answers.update(extra_answers)
-    decision = LayaDecision(
+    decision = System1Decision(
         target_module=target_module,
         module_confidence=target_confidence,
         is_direct_command=direct,

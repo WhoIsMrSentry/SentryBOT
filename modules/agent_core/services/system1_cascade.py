@@ -12,11 +12,10 @@ logger = logging.getLogger("agent.system1_cascade")
 
 
 class System1CascadeEngine:
-    """Tiered System 1 engine: rules (<1ms) -> embedding (~50ms) -> Laya neural.
+    """Tiered System 1 engine: rules (<1ms) -> ONNX E5 embedding (~50ms).
 
-    Exposes the exact LayaEngine public contract, so any consumer can receive
-    this instance transparently. Falls through to the neural backend only when
-    the cheaper tiers do not produce a confident decision.
+    Exposes the exact System1Engine public contract so any consumer can receive
+    this instance transparently and benefit from sub-millisecond rule hits and caching.
     """
 
     _instance: Optional["System1CascadeEngine"] = None
@@ -28,10 +27,11 @@ class System1CascadeEngine:
         "emergency_stop": "stop_follow",
         "speak": "speak",
         "camera": "get_vision",
+        "display": "generate_display_image",
     }
 
-    def __init__(self, laya_engine: Any, s1_cfg: Dict[str, Any]) -> None:
-        self._laya = laya_engine
+    def __init__(self, system1_engine: Any, s1_cfg: Dict[str, Any]) -> None:
+        self._engine = system1_engine
         self.enabled = bool(s1_cfg.get("enabled", True))
         rules_cfg = s1_cfg.get("rules", {}) if isinstance(s1_cfg.get("rules"), dict) else {}
         self.rules_enabled = bool(rules_cfg.get("enabled", True))
@@ -39,7 +39,7 @@ class System1CascadeEngine:
         self._embed = None
         self._embed_enabled = bool(embed_cfg.get("enabled", True))
         self._embed_cfg = embed_cfg
-        self._tier_counts: Dict[str, int] = {"rules": 0, "embed": 0, "laya": 0, "none": 0}
+        self._tier_counts: Dict[str, int] = {"rules": 0, "embed": 0, "none": 0}
         self._last_backend = "none"
         cache_cfg = s1_cfg.get("cache", {}) if isinstance(s1_cfg.get("cache"), dict) else {}
         self._cache_maxsize = max(0, int(cache_cfg.get("max_entries", 128)))
@@ -98,31 +98,63 @@ class System1CascadeEngine:
                 s1_cfg = tri.get("system1", {})
                 if not isinstance(s1_cfg, dict):
                     s1_cfg = {}
-                laya = System1CascadeEngine._fresh_laya(config)
-                cls._instance = cls(laya, s1_cfg)
+                engine = System1CascadeEngine._fresh_engine(config)
+                cls._instance = cls(engine, s1_cfg)
             return cls._instance
 
     @staticmethod
-    def _fresh_laya(config: Optional[Dict[str, Any]]) -> Any:
-        from modules.agent_core.services import laya_engine as laya_mod
+    def _fresh_engine(config: Optional[Dict[str, Any]]) -> Any:
+        from modules.agent_core.services import system1_engine as s1_mod
 
-        return laya_mod.LayaEngine.get_instance(config, raw=True)
+        return s1_mod.System1Engine.get_instance(config, raw=True)
 
     @property
     def confidence_threshold(self) -> float:
-        return self._laya.confidence_threshold
+        return self._engine.confidence_threshold
 
     @property
     def is_available(self) -> bool:
         return True
 
     @property
-    def fast_path_enabled(self) -> bool:
-        return self._laya.fast_path_enabled
+    def _is_available(self) -> bool:
+        return self.is_available
 
     @property
-    def laya(self) -> Any:
-        return self._laya
+    def _last_decision(self) -> Optional[Any]:
+        return self._engine._last_decision
+
+    @property
+    def high_urgency_threshold(self) -> float:
+        return self._engine.high_urgency_threshold
+
+    @property
+    def sensor_boost_hz(self) -> float:
+        return self._engine.sensor_boost_hz
+
+    @property
+    def sensor_boost_hold_s(self) -> float:
+        return self._engine.sensor_boost_hold_s
+
+    @property
+    def emergency_threshold(self) -> float:
+        return self._engine.emergency_threshold
+
+    @property
+    def action_proposal_cfg(self) -> Dict[str, Any]:
+        return self._engine.action_proposal_cfg
+
+    @property
+    def palettes(self) -> Dict[str, Dict[str, Any]]:
+        return self._engine.palettes
+
+    @property
+    def fast_path_enabled(self) -> bool:
+        return self._engine.fast_path_enabled
+
+    @property
+    def engine(self) -> Any:
+        return self._engine
 
     @property
     def embed(self) -> Any:
@@ -143,7 +175,7 @@ class System1CascadeEngine:
             return cached_decision
 
         if self.rules_enabled:
-            decision = rules_classify(cleaned, action_proposal_cfg=self._laya.action_proposal_cfg)
+            decision = rules_classify(cleaned, action_proposal_cfg=self._engine.action_proposal_cfg)
             if decision is not None:
                 if decision.suggested_tool is None:
                     decision.suggested_tool = self.MODULE_TOOL_MAP.get(decision.target_module)
@@ -153,8 +185,8 @@ class System1CascadeEngine:
                     if hint:
                         decision.raw_answers["action_hint"] = dict(hint)
                 self._last_decision_text = cleaned
-                self._laya._last_decision_text = cleaned
-                self._laya._record_telemetry(cleaned, decision)
+                self._engine._last_decision_text = cleaned
+                self._engine._record_telemetry(cleaned, decision)
                 self._record("rules")
                 self._cache_put_decision(cache_key, decision)
                 return decision
@@ -166,18 +198,9 @@ class System1CascadeEngine:
                 if decision.suggested_tool is None:
                     decision.suggested_tool = self.MODULE_TOOL_MAP.get(decision.target_module)
                 self._last_decision_text = cleaned
-                self._laya._last_decision_text = cleaned
-                self._laya._record_telemetry(cleaned, decision)
+                self._engine._last_decision_text = cleaned
+                self._engine._record_telemetry(cleaned, decision)
                 self._record("embed")
-                self._cache_put_decision(cache_key, decision)
-                return decision
-
-        if getattr(self._laya, "_agent", None) is not None:
-            decision = self._laya.decide(cleaned)
-            if decision is not None:
-                self._last_decision_text = cleaned
-                self._laya._last_decision_text = cleaned
-                self._record("laya")
                 self._cache_put_decision(cache_key, decision)
                 return decision
 
@@ -210,8 +233,8 @@ class System1CascadeEngine:
             bat_val = float(battery)
         except (TypeError, ValueError):
             bat_val = 100.0
-        if bat_val < 15 and decision.urgency_score < self._laya.high_urgency_threshold:
-            decision.urgency_score = self._laya.high_urgency_threshold
+        if bat_val < 15 and decision.urgency_score < self._engine.high_urgency_threshold:
+            decision.urgency_score = self._engine.high_urgency_threshold
 
         follow_active = bool(world_state.get("follow_active", False))
         if follow_active and decision.target_module == "camera":
@@ -225,7 +248,7 @@ class System1CascadeEngine:
         world_state: Optional[Dict[str, Any]] = None,
         visual_context: Optional[str] = None,
     ) -> Tuple[bool, Optional[Any]]:
-        if not self._laya.fast_path_enabled:
+        if not self._engine.fast_path_enabled:
             return False, None
 
         decision = self.decide_with_context(
@@ -237,11 +260,11 @@ class System1CascadeEngine:
         if decision.is_emergency:
             return True, decision
 
-        if decision.urgency_score >= self._laya.high_urgency_threshold:
-            if decision.is_direct_command and decision.direct_confidence >= self._laya.confidence_threshold:
+        if decision.urgency_score >= self._engine.high_urgency_threshold:
+            if decision.is_direct_command and decision.direct_confidence >= self._engine.confidence_threshold:
                 return True, decision
 
-        if decision.is_direct_command and decision.direct_confidence >= self._laya.confidence_threshold:
+        if decision.is_direct_command and decision.direct_confidence >= self._engine.confidence_threshold:
             if decision.target_module in {"neopixel", "arduino_serial", "speak", "emergency_stop"}:
                 return True, decision
 
@@ -251,7 +274,13 @@ class System1CascadeEngine:
         decision = self.decide(user_prompt)
         if decision is None:
             return []
-        if decision.module_confidence < self._laya.confidence_threshold:
+        backend = (getattr(decision, "raw_answers", None) or {}).get("backend")
+        min_conf = (
+            self.embed.threshold_module
+            if backend == "embed" and self._embed is not None
+            else self._engine.confidence_threshold
+        )
+        if decision.module_confidence < min_conf:
             return []
         target = decision.target_module
         if target in available_modules:
@@ -259,6 +288,7 @@ class System1CascadeEngine:
         alias_map = {
             "emergency_stop": ["arduino_serial", "autonomy"],
             "camera": ["vlm_bridge", "camera"],
+            "display": ["display", "agent_core"],
             "speak": ["speak"],
             "neopixel": ["neopixel", "interactions"],
             "arduino_serial": ["arduino_serial", "hardware"],
@@ -268,28 +298,28 @@ class System1CascadeEngine:
         return [c for c in candidates if c in available_modules]
 
     def is_urgent(self, decision: Optional[Any] = None) -> bool:
-        dec = decision or self._last_decision()
+        dec = decision or self._current_last_decision()
         if dec is None:
             return False
         return bool(getattr(dec, "is_emergency", False)) or (
-            dec.urgency_score >= self._laya.high_urgency_threshold
-            and dec.urgency_confidence >= self._laya.high_urgency_confidence_threshold
+            dec.urgency_score >= self._engine.high_urgency_threshold
+            and dec.urgency_confidence >= self._engine.high_urgency_confidence_threshold
         )
 
     def is_emergency_decision(self, decision: Optional[Any] = None) -> bool:
-        dec = decision or self._last_decision()
+        dec = decision or self._current_last_decision()
         if dec is None:
             return False
         return bool(getattr(dec, "is_emergency", False))
 
     def get_instant_filler(self, language: str = "tr") -> str:
-        return self._laya.get_instant_filler(language)
+        return self._engine.get_instant_filler(language)
 
     def get_filler_with_affect(self, language: str = "tr", mood: str = "neutral") -> str:
-        return self._laya.get_filler_with_affect(language, mood)
+        return self._engine.get_filler_with_affect(language, mood)
 
     def get_fast_ack(self, language: str = "tr") -> str:
-        return self._laya.get_fast_ack(language)
+        return self._engine.get_fast_ack(language)
 
     def get_affective_reaction(self, affect: str, urgency: float = 0.0) -> Dict[str, Any]:
         key = f"{str(affect or '').strip().lower()}:{round(float(urgency or 0.0), 1)}"
@@ -299,7 +329,7 @@ class System1CascadeEngine:
                 self._emotion_cache.move_to_end(key)
                 self._cache_hits += 1
                 return dict(cached)
-        reaction = self._laya.get_affective_reaction(affect, urgency)
+        reaction = self._engine.get_affective_reaction(affect, urgency)
         if self._cache_maxsize > 0 and isinstance(reaction, dict):
             with self._cache_lock:
                 self._emotion_cache[key] = dict(reaction)
@@ -309,24 +339,24 @@ class System1CascadeEngine:
         return reaction
 
     def get_mood_deltas(self, decision: Optional[Any] = None) -> Dict[str, float]:
-        return self._laya.get_mood_deltas(decision or self._last_decision())
+        return self._engine.get_mood_deltas(decision or self._current_last_decision())
 
-    def _last_decision(self) -> Optional[Any]:
-        return self._laya._last_decision
+    def _current_last_decision(self) -> Optional[Any]:
+        return self._engine._last_decision
 
     def _record(self, backend: str) -> None:
         self._last_backend = backend
         self._tier_counts[backend] = self._tier_counts.get(backend, 0) + 1
 
     def get_telemetry(self) -> Dict[str, Any]:
-        laya_stats = self._laya.get_telemetry()
+        s1_stats = self._engine.get_telemetry()
         embed_stats = self.embed.get_telemetry() if self._embed_enabled else {"enabled": False}
-        laya_stats["cascade_backend"] = "cascade"
-        laya_stats["last_backend"] = self._last_backend
-        laya_stats["tier_counts"] = dict(self._tier_counts)
-        laya_stats["embed_backend"] = embed_stats
-        laya_stats["cache"] = self.cache_stats()
-        return laya_stats
+        s1_stats["cascade_backend"] = "cascade"
+        s1_stats["last_backend"] = self._last_backend
+        s1_stats["tier_counts"] = dict(self._tier_counts)
+        s1_stats["embed_backend"] = embed_stats
+        s1_stats["cache"] = self.cache_stats()
+        return s1_stats
 
 
 __all__ = ["System1CascadeEngine"]
