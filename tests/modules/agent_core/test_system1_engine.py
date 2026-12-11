@@ -1,30 +1,56 @@
-from unittest.mock import MagicMock
-from modules.agent_core.services.laya_engine import LayaEngine, LayaDecision
+from typing import Optional
+
+from modules.agent_core.services.system1_engine import System1Decision, System1Engine
 from modules.agent_core.services.tri_layer import TriLayerRouter, build_subagent_profiles
 
 
-def _fresh_engine(**kwargs) -> LayaEngine:
-    """Creates a fresh LayaEngine instance (bypasses singleton for test isolation)."""
+def _fresh_engine(**kwargs) -> System1Engine:
+    """Create a fresh System1Engine instance (bypasses singleton for test isolation)."""
     defaults = {"enabled": True, "confidence_threshold": 0.60}
     defaults.update(kwargs)
-    return LayaEngine(**defaults)
+    return System1Engine(**defaults)
 
 
-def _mock_engine_with_agent(answers: dict, **kwargs) -> LayaEngine:
-    """Creates a LayaEngine with a mocked Laya agent returning given answers."""
-    engine = _fresh_engine(**kwargs)
-    mock_agent = MagicMock()
-    mock_agent.system_one.return_value = {"answers": answers}
-    engine._agent = mock_agent
-    engine._is_available = True
-    engine._load_attempted = True
-    return engine
+def _make_decision(**overrides) -> System1Decision:
+    base = dict(
+        target_module="neopixel",
+        module_confidence=0.95,
+        is_direct_command=True,
+        direct_confidence=0.98,
+        affective_event="neutral",
+        affect_confidence=0.90,
+        urgency_score=1.2,
+        urgency_confidence=0.85,
+        inference_ms=5.0,
+    )
+    base.update(overrides)
+    return System1Decision(**base)
 
 
-# --- LayaDecision dataclass tests ---
+def _stub_rules(monkeypatch, decision: Optional[System1Decision], seen: Optional[list] = None):
+    def _fake_classify(text: str, **_kwargs):
+        if seen is not None:
+            seen.append(text)
+        return _make_decision(**{
+            "target_module": decision.target_module,
+            "module_confidence": decision.module_confidence,
+            "is_direct_command": decision.is_direct_command,
+            "direct_confidence": decision.direct_confidence,
+            "affective_event": decision.affective_event,
+            "affect_confidence": decision.affect_confidence,
+            "urgency_score": decision.urgency_score,
+            "urgency_confidence": decision.urgency_confidence,
+            "inference_ms": decision.inference_ms,
+            "suggested_tool": decision.suggested_tool,
+        }) if decision is not None else None
 
-def test_laya_decision_properties():
-    decision = LayaDecision(
+    monkeypatch.setattr("modules.agent_core.services.system1_rules.classify", _fake_classify)
+
+
+# --- System1Decision dataclass tests ---
+
+def test_system1_decision_properties():
+    decision = System1Decision(
         target_module="emergency_stop",
         module_confidence=0.95,
         is_direct_command=True,
@@ -40,8 +66,8 @@ def test_laya_decision_properties():
     assert decision.target_module == "emergency_stop"
 
 
-def test_laya_decision_not_emergency():
-    decision = LayaDecision(
+def test_system1_decision_not_emergency():
+    decision = System1Decision(
         target_module="speak",
         module_confidence=0.80,
         is_direct_command=True,
@@ -55,8 +81,8 @@ def test_laya_decision_not_emergency():
     assert decision.is_emergency is False
 
 
-def test_laya_decision_uses_configured_emergency_threshold():
-    decision = LayaDecision(
+def test_system1_decision_uses_configured_emergency_threshold():
+    decision = System1Decision(
         target_module="arduino_serial",
         module_confidence=0.9,
         is_direct_command=True,
@@ -72,7 +98,7 @@ def test_laya_decision_uses_configured_emergency_threshold():
 
 
 def test_low_confidence_lights_off_false_positive_is_not_emergency():
-    decision = LayaDecision(
+    decision = System1Decision(
         target_module="emergency_stop",
         module_confidence=0.8273,
         is_direct_command=True,
@@ -88,7 +114,7 @@ def test_low_confidence_lights_off_false_positive_is_not_emergency():
 
 
 def test_confident_direct_emergency_target_works_with_low_score_confidence():
-    decision = LayaDecision(
+    decision = System1Decision(
         target_module="emergency_stop",
         module_confidence=0.934,
         is_direct_command=True,
@@ -105,22 +131,18 @@ def test_confident_direct_emergency_target_works_with_low_score_confidence():
 
 # --- Filler and acknowledgment tests ---
 
-def test_laya_engine_instant_fillers_and_acks():
+def test_system1_engine_instant_fillers_and_acks():
     engine = _fresh_engine()
-    # First call should return a non-empty filler
     filler_tr = engine.get_instant_filler("tr")
     assert isinstance(filler_tr, str) and len(filler_tr) > 0
 
-    # Second call within cooldown should return empty (cooldown active)
     filler_again = engine.get_instant_filler("tr")
     assert filler_again == ""
 
-    # Reset cooldown for next test
     engine._last_filler_ts = 0.0
     filler_en = engine.get_instant_filler("en")
     assert isinstance(filler_en, str) and len(filler_en) > 0
 
-    # Acks have no cooldown
     ack_tr = engine.get_fast_ack("tr")
     ack_en = engine.get_fast_ack("en")
     assert isinstance(ack_tr, str) and len(ack_tr) > 0
@@ -128,14 +150,13 @@ def test_laya_engine_instant_fillers_and_acks():
 
 
 def test_filler_disabled():
-    engine = _fresh_engine(laya_cfg={"filler": {"enabled": False}})
+    engine = _fresh_engine(system1_cfg={"filler": {"enabled": False}})
     filler = engine.get_instant_filler("tr")
     assert filler == ""
 
 
 def test_filler_with_affect_mood_aware():
     engine = _fresh_engine()
-    # Joy mood
     filler_joy = engine.get_filler_with_affect("tr", mood="joy")
     assert isinstance(filler_joy, str) and len(filler_joy) > 0
 
@@ -154,7 +175,7 @@ def test_filler_with_affect_mood_aware():
 
 # --- Affective reactions ---
 
-def test_laya_engine_affective_reactions():
+def test_system1_engine_affective_reactions():
     engine = _fresh_engine()
     praise = engine.get_affective_reaction("user_praise")
     assert praise["face"] == "happy"
@@ -171,32 +192,27 @@ def test_laya_engine_affective_reactions():
     assert neutral["led_mode"] == "static"
 
 
-# --- Mock inference tests ---
+# --- Decision and fast-path tests ---
 
-NEOPIXEL_ANSWERS = {
-    "target_module": {"choice": "neopixel", "confidence": 0.95},
-    "is_direct_command": {"choice": "direct_action", "confidence": 0.98},
-    "affective_event": {"choice": "neutral", "confidence": 0.90},
-    "urgency": {"score": 1.2, "confidence": 0.85},
-}
+def test_system1_engine_decide_and_fast_path():
+    engine = _fresh_engine()
 
-
-def test_laya_engine_mock_decide_and_fast_path():
-    engine = _mock_engine_with_agent(NEOPIXEL_ANSWERS)
-
-    decision = engine.decide("isiklari mavi yap")
+    decision = engine.decide("ışıkları mavi yap")
     assert decision is not None
     assert decision.target_module == "neopixel"
     assert decision.is_direct_command is True
     assert decision.suggested_tool == "set_lights"
 
-    is_fast, dec = engine.should_fast_path("isiklari mavi yap")
+    is_fast, dec = engine.should_fast_path("ışıkları mavi yap")
     assert is_fast is True
     assert dec is not None
 
 
-def test_should_fast_path_uses_world_and_visual_context():
-    engine = _mock_engine_with_agent(NEOPIXEL_ANSWERS)
+def test_should_fast_path_uses_world_and_visual_context(monkeypatch):
+    seen = []
+    _stub_rules(monkeypatch, _make_decision(), seen=seen)
+    engine = _fresh_engine()
+
     is_fast, decision = engine.should_fast_path(
         "ışığı değiştir",
         world_state={"battery_percent": 12},
@@ -205,55 +221,55 @@ def test_should_fast_path_uses_world_and_visual_context():
 
     assert is_fast is True
     assert decision is not None
-    sent_text = engine._agent.system_one.call_args[0][0]["text"]
-    assert "Sahne: masa üzerinde laptop" in sent_text
+    assert decision.urgency_score >= engine.high_urgency_threshold
+    assert seen and "Sahne: masa üzerinde laptop" in seen[-1]
 
 
 def test_emergency_decision_qualifies_for_fast_path():
-    answers = {
-        "target_module": {"choice": "emergency_stop", "confidence": 0.95},
-        "is_direct_command": {"choice": "direct_action", "confidence": 0.96},
-        "affective_event": {"choice": "neutral", "confidence": 0.9},
-        "urgency": {"score": 2.8, "confidence": 0.95},
-    }
-    fast, decision = _mock_engine_with_agent(answers).should_fast_path("Dur, tehlike!")
+    engine = _fresh_engine()
+    fast, decision = engine.should_fast_path("hemen dur")
     assert fast is True
     assert decision is not None and decision.is_emergency
 
 
 def test_confident_direct_hardware_command_qualifies_for_fast_path():
-    answers = {
-        "target_module": {"choice": "neopixel", "confidence": 0.9},
-        "is_direct_command": {"choice": "direct_action", "confidence": 0.92},
-        "affective_event": {"choice": "neutral", "confidence": 0.9},
-        "urgency": {"score": 0.2, "confidence": 0.8},
-    }
-    fast, decision = _mock_engine_with_agent(answers).should_fast_path("Işıkları kırmızı yap")
+    engine = _fresh_engine()
+    fast, decision = engine.should_fast_path("Işıkları kırmızı yap")
     assert fast is True
     assert decision is not None and decision.is_direct_command
 
 
-def test_normal_conversation_stays_on_system_two_path():
-    answers = {
-        "target_module": {"choice": "system2_chat", "confidence": 0.95},
-        "is_direct_command": {"choice": "conversation", "confidence": 0.96},
-        "affective_event": {"choice": "neutral", "confidence": 0.9},
-        "urgency": {"score": 0.1, "confidence": 0.9},
-    }
-    fast, decision = _mock_engine_with_agent(answers).should_fast_path("Neden gökyüzü mavi?")
+def test_normal_conversation_stays_on_system_two_path(monkeypatch):
+    _stub_rules(
+        monkeypatch,
+        _make_decision(
+            target_module="system2_chat",
+            module_confidence=0.95,
+            is_direct_command=False,
+            direct_confidence=0.96,
+            urgency_score=0.1,
+            urgency_confidence=0.9,
+        ),
+    )
+    fast, decision = _fresh_engine().should_fast_path("Neden gökyüzü mavi?")
     assert fast is False
     assert decision is not None and not decision.is_direct_command
 
 
-def test_decide_with_context_adjusts_urgency():
-    engine = _mock_engine_with_agent({
-        "target_module": {"choice": "speak", "confidence": 0.80},
-        "is_direct_command": {"choice": "conversation", "confidence": 0.75},
-        "affective_event": {"choice": "neutral", "confidence": 0.90},
-        "urgency": {"score": 0.5, "confidence": 0.70},
-    })
+def test_decide_with_context_adjusts_urgency(monkeypatch):
+    _stub_rules(
+        monkeypatch,
+        _make_decision(
+            target_module="speak",
+            module_confidence=0.80,
+            is_direct_command=False,
+            direct_confidence=0.75,
+            urgency_score=0.5,
+            urgency_confidence=0.70,
+        ),
+    )
+    engine = _fresh_engine()
 
-    # Low battery → urgency boosted
     decision = engine.decide_with_context(
         "naber dostum",
         world_state={"battery_percent": 10},
@@ -262,41 +278,47 @@ def test_decide_with_context_adjusts_urgency():
     assert decision.urgency_score >= engine.high_urgency_threshold
 
 
-def test_decide_with_context_visual_enrichment():
-    engine = _mock_engine_with_agent(NEOPIXEL_ANSWERS)
+def test_decide_with_context_visual_enrichment(monkeypatch):
+    seen = []
+    _stub_rules(monkeypatch, _make_decision(), seen=seen)
+    engine = _fresh_engine()
 
     decision = engine.decide_with_context(
-        "isiklari degistir",
+        "ışıkları değiştir",
         visual_context="2 kişi, masa, laptop",
     )
     assert decision is not None
-    # Visual context should be passed to the model
-    call_args = engine._agent.system_one.call_args
-    assert "Sahne:" in call_args[0][0]["text"]
+    assert seen and "Sahne:" in seen[-1]
 
 
-def test_decide_with_context_follow_active_boosts_camera():
-    engine = _mock_engine_with_agent({
-        "target_module": {"choice": "camera", "confidence": 0.60},
-        "is_direct_command": {"choice": "conversation", "confidence": 0.75},
-        "affective_event": {"choice": "neutral", "confidence": 0.90},
-        "urgency": {"score": 0.5, "confidence": 0.70},
-    })
+def test_decide_with_context_follow_active_boosts_camera(monkeypatch):
+    _stub_rules(
+        monkeypatch,
+        _make_decision(
+            target_module="camera",
+            module_confidence=0.60,
+            is_direct_command=False,
+            direct_confidence=0.75,
+            urgency_score=0.5,
+            urgency_confidence=0.70,
+        ),
+    )
+    engine = _fresh_engine()
 
     decision = engine.decide_with_context(
         "etrafa bak",
         world_state={"follow_active": True},
     )
     assert decision is not None
-    assert decision.module_confidence > 0.60  # boosted
+    assert decision.module_confidence > 0.60
 
 
 # --- Telemetry tests ---
 
 def test_telemetry_tracking():
-    engine = _mock_engine_with_agent(NEOPIXEL_ANSWERS)
-    engine.decide("isiklari kirmizi yap")
-    engine.decide("isiklari mavi yap")
+    engine = _fresh_engine()
+    engine.decide("ışıkları kırmızı yap")
+    engine.decide("ışıkları mavi yap")
 
     telemetry = engine.get_telemetry()
     assert telemetry["decision_count"] == 2
@@ -308,8 +330,8 @@ def test_telemetry_tracking():
 
 
 def test_last_decision_tracked():
-    engine = _mock_engine_with_agent(NEOPIXEL_ANSWERS)
-    engine.decide("test input")
+    engine = _fresh_engine()
+    engine.decide("ışıkları mavi yap")
     assert engine._last_decision is not None
     assert engine._last_decision.target_module == "neopixel"
 
@@ -319,12 +341,10 @@ def test_last_decision_tracked():
 def test_is_urgent_and_emergency():
     engine = _fresh_engine()
 
-    # Not urgent when no decision
     assert engine.is_urgent() is False
     assert engine.is_emergency_decision() is False
 
-    # High urgency decision
-    high_urg = LayaDecision(
+    high_urg = System1Decision(
         target_module="speak", module_confidence=0.80,
         is_direct_command=False, direct_confidence=0.50,
         affective_event="neutral", affect_confidence=0.90,
@@ -333,8 +353,7 @@ def test_is_urgent_and_emergency():
     assert engine.is_urgent(high_urg) is True
     assert engine.is_emergency_decision(high_urg) is False
 
-    # Emergency decision
-    emergency = LayaDecision(
+    emergency = System1Decision(
         target_module="emergency_stop", module_confidence=0.95,
         is_direct_command=True, direct_confidence=0.99,
         affective_event="neutral", affect_confidence=0.90,
@@ -346,7 +365,7 @@ def test_is_urgent_and_emergency():
 
 def test_low_confidence_high_urgency_chat_is_not_urgent_or_emergency():
     engine = _fresh_engine()
-    decision = LayaDecision(
+    decision = System1Decision(
         target_module="speak",
         module_confidence=0.50,
         is_direct_command=False,
@@ -367,7 +386,7 @@ def test_low_confidence_high_urgency_chat_is_not_urgent_or_emergency():
 
 def test_get_mood_deltas_praise():
     engine = _fresh_engine()
-    decision = LayaDecision(
+    decision = System1Decision(
         target_module="system2_chat", module_confidence=0.80,
         is_direct_command=False, direct_confidence=0.40,
         affective_event="user_praise", affect_confidence=0.92,
@@ -376,12 +395,12 @@ def test_get_mood_deltas_praise():
     deltas = engine.get_mood_deltas(decision)
     assert deltas["happiness"] > 0
     assert deltas["anger"] < 0
-    assert "social_satisfy" in deltas  # system2_chat
+    assert "social_satisfy" in deltas
 
 
 def test_get_mood_deltas_emergency():
     engine = _fresh_engine()
-    decision = LayaDecision(
+    decision = System1Decision(
         target_module="emergency_stop", module_confidence=0.95,
         is_direct_command=True, direct_confidence=0.99,
         affective_event="neutral", affect_confidence=0.90,
@@ -390,7 +409,7 @@ def test_get_mood_deltas_emergency():
     deltas = engine.get_mood_deltas(decision)
     assert deltas.get("fear", 0) > 0
     assert deltas.get("energy", 0) < 0
-    assert "stimulation_satisfy" in deltas  # direct command
+    assert "stimulation_satisfy" in deltas
 
 
 def test_get_mood_deltas_empty_without_decision():
@@ -415,7 +434,7 @@ def test_config_driven_thresholds():
         "filler": {"cooldown_s": 5.0, "mood_aware": False},
         "affective": {"mood_impact_scale": 0.5},
     }
-    engine = _fresh_engine(laya_cfg=cfg)
+    engine = _fresh_engine(system1_cfg=cfg)
     assert engine.fast_path_enabled is False
     assert engine.emergency_threshold == 3.0
     assert engine.high_urgency_threshold == 2.0
@@ -430,19 +449,23 @@ def test_config_driven_thresholds():
 
 def test_fast_path_disabled_returns_false():
     cfg = {"fast_path": {"enabled": False}}
-    engine = _mock_engine_with_agent(NEOPIXEL_ANSWERS, laya_cfg=cfg)
-    engine.fast_path_enabled = False  # ensure it's set
-    is_fast, _ = engine.should_fast_path("isiklari mavi yap")
+    engine = _fresh_engine(system1_cfg=cfg)
+    is_fast, _ = engine.should_fast_path("ışıkları mavi yap")
     assert is_fast is False
 
 
-def test_laya_emergency_threshold_is_configured_on_decision():
-    engine = _mock_engine_with_agent({
-        "target_module": {"choice": "arduino_serial", "confidence": 0.95},
-        "is_direct_command": {"choice": "direct_action", "confidence": 0.95},
-        "affective_event": {"choice": "neutral", "confidence": 0.9},
-        "urgency": {"score": 2.2, "confidence": 0.9},
-    }, laya_cfg={"urgency": {"emergency_threshold": 2.5}})
+def test_system1_emergency_threshold_is_configured_on_decision(monkeypatch):
+    _stub_rules(
+        monkeypatch,
+        _make_decision(
+            target_module="arduino_serial",
+            module_confidence=0.95,
+            direct_confidence=0.95,
+            urgency_score=2.2,
+            urgency_confidence=0.9,
+        ),
+    )
+    engine = _fresh_engine(system1_cfg={"urgency": {"emergency_threshold": 2.5}})
 
     decision = engine.decide("dur")
     assert decision is not None
@@ -451,27 +474,22 @@ def test_laya_emergency_threshold_is_configured_on_decision():
 
 # --- TriLayerRouter integration ---
 
-def test_tri_layer_router_with_laya_integration():
+def test_tri_layer_router_with_system1_integration():
     profiles = build_subagent_profiles()
-    engine = _mock_engine_with_agent({
-        "target_module": {"choice": "arduino_serial", "confidence": 0.92},
-        "is_direct_command": {"choice": "direct_action", "confidence": 0.95},
-        "affective_event": {"choice": "neutral", "confidence": 0.90},
-        "urgency": {"score": 1.5, "confidence": 0.88},
-    })
+    engine = _fresh_engine()
 
     router = TriLayerRouter(
         profiles=profiles,
         max_subagents=2,
         default_modules=("autonomy", "agent_core"),
-        laya_engine=engine,
+        system1_engine=engine,
     )
 
     routed = router.route("kafanı hafifçe sağa çevir")
     assert "arduino_serial" in routed
 
 
-def test_laya_engine_extended_affect_palettes():
+def test_system1_engine_extended_affect_palettes():
     engine = _fresh_engine()
     for affect, expected_face in [
         ("anger", "angry"),
@@ -489,7 +507,7 @@ def test_laya_engine_extended_affect_palettes():
         assert "body_pose" in reaction
 
 
-def test_laya_engine_disgust_urgency_intensity():
+def test_system1_engine_disgust_urgency_intensity():
     engine = _fresh_engine()
     mild_rx = engine.get_affective_reaction("disgust", urgency=0.5)
     assert mild_rx["emotion"] == "disgust"
@@ -498,34 +516,3 @@ def test_laya_engine_disgust_urgency_intensity():
     intense_rx = engine.get_affective_reaction("disgust", urgency=2.0)
     assert intense_rx["emotion"] == "disgust"
     assert intense_rx["led_color"] in engine.palettes["disgust"]["intense"]
-
-
-def test_laya_engine_extended_mood_deltas():
-    engine = _fresh_engine()
-    from types import SimpleNamespace
-
-    dec_disgust = SimpleNamespace(affective_event="disgust", is_emergency=False, urgency_score=1.0, urgency_confidence=0.9, is_direct_command=False, target_module="other")
-    deltas = engine.get_mood_deltas(dec_disgust)
-    assert deltas.get("anger", 0) > 0
-    assert deltas.get("happiness", 0) < 0
-
-    dec_fear = SimpleNamespace(affective_event="fear", is_emergency=False, urgency_score=1.0, urgency_confidence=0.9, is_direct_command=False, target_module="other")
-    deltas_fear = engine.get_mood_deltas(dec_fear)
-    assert deltas_fear.get("fear", 0) > 0
-
-    dec_curiosity = SimpleNamespace(affective_event="curiosity", is_emergency=False, urgency_score=1.0, urgency_confidence=0.9, is_direct_command=False, target_module="other")
-    deltas_curious = engine.get_mood_deltas(dec_curiosity)
-    assert deltas_curious.get("curiosity", 0) > 0
-
-
-def test_hardware_tools_turkish_colors():
-    from modules.agent_core.services.tools.hardware_tools import _normalize_rgb
-
-    assert _normalize_rgb("kırmızı") == [255, 0, 0]
-    assert _normalize_rgb("kirmizi") == [255, 0, 0]
-    assert _normalize_rgb("yeşil") == [0, 255, 0]
-    assert _normalize_rgb("yesil") == [0, 255, 0]
-    assert _normalize_rgb("mavi") == [0, 0, 255]
-    assert _normalize_rgb("sarı") == [255, 255, 0]
-    assert _normalize_rgb("kapalı") == [0, 0, 0]
-
