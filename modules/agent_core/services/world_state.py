@@ -69,8 +69,8 @@ class WorldState:
         with self._state_lock:
             self.environment = environment
 
-    def get_laya_scene_summary(self, max_chars: int = 100) -> str:
-        """Return a bounded, thread-safe visual summary for Laya inference."""
+    def get_system1_scene_summary(self, max_chars: int = 100) -> str:
+        """Return a bounded, thread-safe visual summary for System 1 inference."""
         with self._state_lock:
             environment = dict(self.environment)
             hazards = list(environment.get("hazards", []))[:2]
@@ -88,17 +88,17 @@ class WorldState:
             parts.append(f"tehlikeler: {', '.join(str(item) for item in hazards)}")
         return "; ".join(parts)[:max(1, int(max_chars))]
 
-    def update_laya_state(self, decision: Any) -> None:
-        """Publish a compact snapshot of the latest Laya decision."""
+    def update_system1_state(self, decision: Any) -> None:
+        """Publish a compact snapshot of the latest System 1 decision."""
         if decision is None:
             return
         try:
             snapshot = {
-                "laya_last_target": str(getattr(decision, "target_module", "") or ""),
-                "laya_last_urgency": float(getattr(decision, "urgency_score", 0.0) or 0.0),
-                "laya_last_affect": str(getattr(decision, "affective_event", "neutral") or "neutral"),
-                "laya_last_direct": bool(getattr(decision, "is_direct_command", False)),
-                "laya_last_ms": float(getattr(decision, "inference_ms", 0.0) or 0.0),
+                "system1_last_target": str(getattr(decision, "target_module", "") or ""),
+                "system1_last_urgency": float(getattr(decision, "urgency_score", 0.0) or 0.0),
+                "system1_last_affect": str(getattr(decision, "affective_event", "neutral") or "neutral"),
+                "system1_last_direct": bool(getattr(decision, "is_direct_command", False)),
+                "system1_last_ms": float(getattr(decision, "inference_ms", 0.0) or 0.0),
             }
         except (TypeError, ValueError):
             return

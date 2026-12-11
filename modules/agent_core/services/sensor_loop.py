@@ -51,7 +51,7 @@ class SensorFeedbackLoop:
         vision_results_interval_s: float = 5.0,
         visual_context_interval_s: float = 10.0,
         skip_hardware_on_pc: bool = True,
-        laya_engine=None,
+        system1_engine=None,
     ):
         self.world_state = world_state
         self.client = client
@@ -61,7 +61,7 @@ class SensorFeedbackLoop:
         self.vision_results_interval_s = _safe_float(vision_results_interval_s, 5.0, 0.5)
         self.visual_context_interval_s = _safe_float(visual_context_interval_s, 10.0, 1.0)
         self.skip_hardware_on_pc = bool(skip_hardware_on_pc)
-        self.laya_engine = laya_engine
+        self.system1_engine = system1_engine
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self._last: dict[str, float] = {}
@@ -108,7 +108,7 @@ class SensorFeedbackLoop:
 
     def _current_loop_interval(self) -> float:
         """Increase the loop tick rate briefly after a high urgency decision."""
-        engine = self.laya_engine
+        engine = self.system1_engine
         if engine is None or not getattr(engine, "enabled", False):
             return self.loop_interval
         try:
@@ -123,7 +123,7 @@ class SensorFeedbackLoop:
             if urgency >= threshold and decision_age <= hold_s and boost_hz > 0:
                 return min(self.loop_interval, 1.0 / boost_hz)
         except (AttributeError, TypeError, ValueError, IndexError):
-            logger.debug("Unable to read Laya urgency for sensor scheduling", exc_info=True)
+            logger.debug("Unable to read System 1 urgency for sensor scheduling", exc_info=True)
         return self.loop_interval
 
     def _read_hardware(self) -> dict:

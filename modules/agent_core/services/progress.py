@@ -237,8 +237,8 @@ class ProgressManager:
         self._emit_interaction("agent.processing.start", {"stage": "ack"})
         if not speak:
             return
-        if custom_text and self._speech_arbiter is not None and hasattr(self._speech_arbiter, "enqueue_laya_filler"):
-            self._speech_arbiter.enqueue_laya_filler(
+        if custom_text and self._speech_arbiter is not None and hasattr(self._speech_arbiter, "enqueue_system1_filler"):
+            self._speech_arbiter.enqueue_system1_filler(
                 custom_text,
                 language=self._lang_for(token),
             )

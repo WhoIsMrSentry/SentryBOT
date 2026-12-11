@@ -344,8 +344,8 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
             self._emit_status({"type": "tool_error", "tool": tool_name, "error": str(exc)})
             return f"Error executing {tool_name}: {exc}"
 
-    def execute(self, tool_name: str, kwargs: Dict[str, Any], laya_hint: Optional[str] = None) -> str:
-        """Executes the LLM-selected tool; Laya hint is diagnostic only, never authority."""
+    def execute(self, tool_name: str, kwargs: Dict[str, Any], system1_hint: Optional[str] = None) -> str:
+        """Executes the LLM-selected tool; System 1 hint is diagnostic only, never authority."""
         if tool_name not in self.tools:
             mcp_map = self._collect_mcp_tools()
             if tool_name in mcp_map:
@@ -353,7 +353,7 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
             self._record_metric(str(tool_name), ok=False, timed_out=False)
             return f"Error: Tool '{tool_name}' not found."
 
-        hint = str(laya_hint or "").strip()[:64]
+        hint = str(system1_hint or "").strip()[:64]
         acquired = False
         vision_held = False
         try:
@@ -408,7 +408,7 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
                     "type": "tool_done",
                     "tool": tool_name,
                     "result": result_str,
-                    **({"laya_hint": hint, "laya_hint_matches": hint == tool_name} if hint else {}),
+                    **({"system1_hint": hint, "system1_hint_matches": hint == tool_name} if hint else {}),
                 }
             )
             return result_str
