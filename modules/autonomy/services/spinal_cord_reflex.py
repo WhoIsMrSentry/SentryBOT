@@ -6,21 +6,21 @@ from typing import Any, Dict
 logger = logging.getLogger("autonomy.spinal_cord")
 
 
-def _extract_voice_emergency_flag(laya_decision: Any) -> bool:
-    """Resolve emergency flag across LayaDecision objects, dicts, or emergency tokens."""
-    if isinstance(laya_decision, dict):
-        if "is_emergency" in laya_decision:
-            return bool(laya_decision.get("is_emergency"))
-        target = str(laya_decision.get("target_module") or "").strip().lower()
+def _extract_voice_emergency_flag(system1_decision: Any) -> bool:
+    """Resolve emergency flag across System1Decision objects, dicts, or emergency tokens."""
+    if isinstance(system1_decision, dict):
+        if "is_emergency" in system1_decision:
+            return bool(system1_decision.get("is_emergency"))
+        target = str(system1_decision.get("target_module") or "").strip().lower()
         return target == "emergency_stop"
-    if hasattr(laya_decision, "is_emergency"):
-        return bool(getattr(laya_decision, "is_emergency", False))
+    if hasattr(system1_decision, "is_emergency"):
+        return bool(getattr(system1_decision, "is_emergency", False))
     try:
-        from modules.agent_core.services.laya_engine import LayaEngine
+        from modules.agent_core.services.system1_engine import System1Engine
 
-        if callable(getattr(LayaEngine, "is_emergency_decision", None)):
-            # Respect Laya decision objects even if custom-wrapped
-            return bool(getattr(laya_decision, "target_module", "") == "emergency_stop")
+        if callable(getattr(System1Engine, "is_emergency_decision", None)):
+            # Respect System 1 decision objects even if custom-wrapped
+            return bool(getattr(system1_decision, "target_module", "") == "emergency_stop")
     except Exception:
         pass
     return False
@@ -108,9 +108,9 @@ class SpinalCordReflexEngine:
 
         return False
 
-    def observe_voice_emergency(self, laya_decision: Any) -> bool:
-        """Trigger spinal cord reflex from a Laya emergency voice decision."""
-        if not self.enabled or not _extract_voice_emergency_flag(laya_decision):
+    def observe_voice_emergency(self, system1_decision: Any) -> bool:
+        """Trigger spinal cord reflex from a System 1 emergency voice decision."""
+        if not self.enabled or not _extract_voice_emergency_flag(system1_decision):
             return False
 
         now = time.time()
@@ -120,22 +120,22 @@ class SpinalCordReflexEngine:
             self._last_reflex_ts = now
 
         urgency = float(
-            laya_decision.get("urgency_score", 0.0)
-            if isinstance(laya_decision, dict)
-            else getattr(laya_decision, "urgency_score", 0.0)
+            system1_decision.get("urgency_score", 0.0)
+            if isinstance(system1_decision, dict)
+            else getattr(system1_decision, "urgency_score", 0.0)
         )
         target = str(
-            laya_decision.get("target_module", "unknown")
-            if isinstance(laya_decision, dict)
-            else getattr(laya_decision, "target_module", "unknown")
+            system1_decision.get("target_module", "unknown")
+            if isinstance(system1_decision, dict)
+            else getattr(system1_decision, "target_module", "unknown")
         )
         logger.warning(
-            "SPINAL CORD REFLEX: Voice emergency detected via Laya! target=%s urgency=%.1f",
+            "SPINAL CORD REFLEX: Voice emergency detected via System 1! target=%s urgency=%.1f",
             target, urgency,
         )
 
         try:
-            self.client.push_interaction_event("motor.stop", {"priority": "emergency", "source": "laya_voice"})
+            self.client.push_interaction_event("motor.stop", {"priority": "emergency", "source": "system1_voice"})
         except Exception as exc:
             logger.error("Failed to send emergency stop from voice: %s", exc)
 

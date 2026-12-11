@@ -138,7 +138,7 @@ class MoodManager:
                 self._maybe_snapshot()
 
     def apply_affective_event(self, event_name: str) -> str:
-        """Apply a System 1 Laya affective event directly to internal mood state."""
+        """Apply a System 1 affective event directly to internal mood state."""
         event = str(event_name or "").strip().lower()
         with self._lock:
             if event == "user_praise":
@@ -151,14 +151,14 @@ class MoodManager:
                 self.modify("fear", 10)
         return self.get_dominant_emotion()
 
-    def apply_laya_decision(self, decision) -> str:
-        """Apply a full LayaDecision object to mood state.
+    def apply_system1_decision(self, decision) -> str:
+        """Apply a full System1Decision object to mood state.
 
         Processes affective event, urgency impact, direct command stimulation,
         and social chat satisfaction in one atomic operation.
 
         Args:
-            decision: LayaDecision instance from laya_engine.py
+            decision: System1Decision instance from system1_engine.py
         Returns:
             Dominant emotion string after update
         """

@@ -1,13 +1,13 @@
-"""System 1 Reflex Engine — LayaEngine Proxy (Backward Compatible).
+"""System 1 Reflex Engine — System1Engine Proxy (Backward Compatible).
 
 This class is maintained for backward compatibility. All core intelligence
-is now provided by modules.agent_core.services.laya_engine.LayaEngine.
+is now provided by modules.agent_core.services.system1_engine.System1Engine.
 
 Original İki Katmanlı Zihin (Two-Layered Mind) concept is preserved:
 1. Millisecond body language reactions while waiting for LLM (System 2).
 2. Verbal fillers for long-running queries.
 
-The proxy transparently delegates to LayaEngine when available, falling back
+The proxy transparently delegates to System1Engine when available, falling back
 to the original static behavior when it is not.
 """
 
@@ -37,51 +37,53 @@ THINKING_FILLERS_EN = [
 
 
 class System1ReflexEngine:
-    """DEPRECATED — Transparent proxy to LayaEngine.
+    """DEPRECATED — Transparent proxy to System1Engine.
 
     Preserves the original API surface so existing callers in AutonomyBrain
-    continue to work. When LayaEngine is available, delegates to it for
+    continue to work. When System1Engine is available, delegates to it for
     mood-aware fillers and affective body language. Falls back to static
     behavior otherwise.
     """
 
     def __init__(self, language: str = "tr") -> None:
         self.language = language
-        self._laya: Any = None
-        self._laya_checked = False
+        self._engine: Any = None
+        self._engine_checked = False
         self._last_filler_ts = 0.0
         self._filler_cooldown_s = 15.0
-        logger.info("System1ReflexEngine initialized (LayaEngine proxy mode)")
+        logger.info("System1ReflexEngine initialized (System1Engine proxy mode)")
 
-    def _get_laya(self) -> Any:
-        """Lazy-load the LayaEngine singleton."""
-        if self._laya is not None:
-            return self._laya
-        if self._laya_checked:
+    def _get_engine(self) -> Any:
+        """Lazy-load the System1Engine singleton."""
+        if self._engine is not None:
+            return self._engine
+        if self._engine_checked:
             return None
-        self._laya_checked = True
+        self._engine_checked = True
         try:
-            from modules.agent_core.services.laya_engine import LayaEngine
-            self._laya = LayaEngine.get_instance()
-            if self._laya and getattr(self._laya, '_is_available', False):
-                logger.info("System1ReflexEngine: Successfully connected to LayaEngine")
+            from modules.agent_core.services.system1_engine import System1Engine
+            self._engine = System1Engine.get_instance()
+            if self._engine and (
+                getattr(self._engine, "is_available", False) or getattr(self._engine, "_is_available", False)
+            ):
+                logger.info("System1ReflexEngine: Successfully connected to System 1 engine")
             else:
-                logger.info("System1ReflexEngine: LayaEngine found but model not loaded yet")
+                logger.info("System1ReflexEngine: System 1 engine found but unavailable")
         except Exception as exc:
-            logger.debug("System1ReflexEngine: LayaEngine not available: %s", exc)
-        return self._laya
+            logger.debug("System1ReflexEngine: System1Engine not available: %s", exc)
+        return self._engine
 
     def get_thinking_body_pose(self) -> Dict[str, Any]:
         """Return a natural thinking body pose for the robot.
 
-        When LayaEngine is available, uses affective reaction for LED color.
+        When System1Engine is available, uses affective reaction for LED color.
         Otherwise falls back to static defaults.
         """
-        laya = self._get_laya()
+        engine = self._get_engine()
         led_color = "#30e3ca"
-        if laya and getattr(laya, '_is_available', False):
+        if engine and (getattr(engine, "is_available", False) or getattr(engine, "_is_available", False)):
             try:
-                reaction = laya.get_affective_reaction("neutral")
+                reaction = engine.get_affective_reaction("neutral")
                 led_color = reaction.get("led_color", led_color)
             except Exception:
                 pass
@@ -109,21 +111,21 @@ class System1ReflexEngine:
     def get_verbal_filler(self, mood: str = "neutral") -> str:
         """Return a random thinking filler phrase.
 
-        When LayaEngine is available and mood_aware is enabled, uses mood-aware
+        When System1Engine is available and mood_aware is enabled, uses mood-aware
         fillers. Otherwise falls back to static phrase lists.
 
         Args:
             mood: Current dominant emotion (optional, defaults to "neutral")
         """
-        laya = self._get_laya()
-        if laya and getattr(laya, '_is_available', False):
+        engine = self._get_engine()
+        if engine and (getattr(engine, "is_available", False) or getattr(engine, "_is_available", False)):
             try:
-                if hasattr(laya, 'get_filler_with_affect') and mood != "neutral":
-                    filler = laya.get_filler_with_affect(self.language, mood=mood)
+                if hasattr(engine, 'get_filler_with_affect') and mood != "neutral":
+                    filler = engine.get_filler_with_affect(self.language, mood=mood)
                     if filler:
                         return filler
                 else:
-                    filler = laya.get_instant_filler(self.language)
+                    filler = engine.get_instant_filler(self.language)
                     if filler:
                         return filler
             except Exception:

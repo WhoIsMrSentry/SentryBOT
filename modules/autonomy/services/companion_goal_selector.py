@@ -99,15 +99,15 @@ class CompanionGoalSelector(CompanionGoalPoliciesMixin, CompanionGoalPlansMixin)
                 scores["safety"] = max(0.0, _as_float(scores.get("safety")) + _as_float(adjustment))
         snap["scores"] = scores
 
-        urgency_cfg = _as_dict(self.cfg.get("laya_urgency"))
-        laya_urgency = _as_dict(snap.get("laya_urgency"))
-        urgency_ts = _as_float(laya_urgency.get("timestamp"), 0.0)
+        urgency_cfg = _as_dict(self.cfg.get("system1_urgency"))
+        s1_urgency = _as_dict(snap.get("system1_urgency"))
+        urgency_ts = _as_float(s1_urgency.get("timestamp"), 0.0)
         freshness_s = max(0.0, _as_float(urgency_cfg.get("freshness_s"), 8.0))
-        urgency_score = _as_float(laya_urgency.get("score"), 0.0)
+        urgency_score = _as_float(s1_urgency.get("score"), 0.0)
         urgency_age = ts - urgency_ts
         urgency_override = (
             bool(urgency_cfg.get("enabled", True))
-            and bool(laya_urgency.get("high", False))
+            and bool(s1_urgency.get("high", False))
             and urgency_ts > 0.0
             and 0.0 <= urgency_age <= freshness_s
         )
@@ -212,7 +212,7 @@ class CompanionGoalSelector(CompanionGoalPoliciesMixin, CompanionGoalPlansMixin)
             "formation_disposition": (
                 formation_decision.disposition.value if formation_decision is not None else "legacy"
             ),
-            "laya_urgency_override": (
+            "system1_urgency_override": (
                 {"score": urgency_score, "age_s": round(max(0.0, urgency_age), 3)}
                 if urgency_override else None
             ),
