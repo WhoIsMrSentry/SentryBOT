@@ -207,7 +207,7 @@ class VisualContextCache:
                 "update_count": self._update_count,
             }
 
-    def get_laya_context(self, max_chars: int = 100) -> str:
+    def get_system1_context(self, max_chars: int = 100) -> str:
         """Return a compact Turkish scene hint suitable for System 1 input."""
         latest = self.get_latest()
         if latest is None:

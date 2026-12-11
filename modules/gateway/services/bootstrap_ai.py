@@ -584,16 +584,16 @@ def _wire_vlm_autonomy(started: Dict[str, object]) -> None:
         ):
 
             def _forward_vlm_event(event_type: str, data: Dict[str, Any]) -> None:
-                laya_events = {"face_emotion", "owner_seen", "new_person", "hazard_detected", "scene_changed"}
-                if event_type in laya_events and hasattr(brain, "handle_laya_vision_event"):
+                system1_events = {"face_emotion", "owner_seen", "new_person", "hazard_detected", "scene_changed"}
+                if event_type in system1_events and hasattr(brain, "handle_system1_vision_event"):
                     try:
                         executor = getattr(brain, "_worker_executor", None)
                         if executor is not None:
-                            executor.submit(brain.handle_laya_vision_event, event_type, dict(data))
+                            executor.submit(brain.handle_system1_vision_event, event_type, dict(data))
                         else:
-                            brain.handle_laya_vision_event(event_type, data)
+                            brain.handle_system1_vision_event(event_type, data)
                     except Exception:
-                        logger.debug("Laya vision event dispatch failed", exc_info=True)
+                        logger.debug("System 1 vision event dispatch failed", exc_info=True)
                 try:
                     if hasattr(brain, "client") and hasattr(brain.client, "emit_agent_event"):
                         brain.client.emit_agent_event(event_type, data)

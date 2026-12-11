@@ -139,7 +139,7 @@ event_map:
   owner.temp_revoked: { mode: bitmap, name: nervous }
   owner.locked: { mode: bitmap, name: scared }
 
-  # --- affect reactions (speech / laya affective events) ---
+  # --- affect reactions (speech / system1 affective events) ---
   user.praise: { mode: gesture, name: nod }
   user.rude: { mode: gesture, name: refuse }
   affect.praise: { mode: gesture, name: nod }
