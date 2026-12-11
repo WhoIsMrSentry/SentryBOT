@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-logger = logging.getLogger("agent.laya_engine")
+logger = logging.getLogger("agent.system1_engine")
 
 THINKING_FILLERS_TR = [
     "Hemen bakıyorum...",
@@ -132,8 +132,8 @@ _DEFAULT_AFFECT_PALETTES: Dict[str, Dict[str, Any]] = {
 
 
 @dataclass
-class LayaDecision:
-    """Represents a single System 1 reflex decision from the Laya neural model."""
+class System1Decision:
+    """Represents a single System 1 reflex decision."""
 
     target_module: str
     module_confidence: float
@@ -169,64 +169,15 @@ class LayaDecision:
         return direct_is_confident and (target_is_confident or urgency_is_confident)
 
 
-class LayaEngine:
-    """System 1 Reflex Engine powered by the Laya multilingual model.
+class System1Engine:
+    """System 1 Reflex Engine backed by Rules + ONNX E5 Semantic Router.
 
-    Provides sub-50ms neural intent routing, urgency scoring, affective event
+    Provides sub-50ms intent routing, urgency scoring, affective event
     classification, and fast-path reflex execution without invoking heavy LLMs.
     """
 
-    _instance: Optional["LayaEngine"] = None
+    _instance: Optional["System1Engine"] = None
     _lock = threading.Lock()
-
-    # SentryBOT standard question specification for Laya System 1
-    SENTRYBOT_QUESTIONS: Dict[str, Any] = {
-        "target_module": {
-            "type": "choice",
-            "instructions": "Bu kullanıcı girdisi SentryBOT robotunun hangi donanım/eylem modülüne ait?",
-            "criteria": {
-                "neopixel": "Işık, renk, parlaklık veya LED animasyonlarını değiştirme",
-                "arduino_serial": "Kafa hareketi, pan/tilt, motor, yürüme veya durdurma",
-                "emergency_stop": "Acil durum, anında durma, tehlike, çarpma riski veya acil kapatma",
-                "speak": "Robotun bir şey söylemesini, konuşmasını veya ses çıkarmasını isteme",
-                "camera": "Kamera, görme, etrafa bakma, nesne/yüz tanıma veya görsel soru",
-                "system2_chat": "Genel sohbet, soru-cevap, felsefe, akıl yürütme, hikaye veya tavsiye",
-            },
-        },
-        "is_direct_command": {
-            "type": "choice",
-            "instructions": "Bu girdi doğrudan hızlı icra edilecek bir donanım komutu mu yoksa düşünce gerektiren sohbet mi?",
-            "criteria": {
-                "direct_action": "Hemen uygulanacak net bir donanım/refleks komutu",
-                "conversation": "Düşünce, cevap veya diyalog gerektiren sohbet/soru",
-            },
-        },
-        "affective_event": {
-            "type": "choice",
-            "instructions": "Kullanıcının robota karşı duygusal/sosyal tutumu veya sözündeki duygu nedir?",
-            "criteria": {
-                "joy": "Övgü, tebrik, sevinç, sevgi, memnuniyet, teşekkür veya aferin",
-                "anger": "Öfke, kızgınlık, kabalık, hakaret, küfür, susturma veya bağırma",
-                "disgust": "İğrenme, tiksinti, beğenmeme, küçümseme, hoşnutsuzluk veya iticilik",
-                "fear": "Korku, panik, endişe, ürkme, tehlike veya kaza riski",
-                "curiosity": "Merak, soru sorma, keşfetme veya inceleme isteği",
-                "sadness": "Üzüntü, keder, mutsuzluk, yorgunluk veya yalnızlık",
-                "user_praise": "Övgü, sevgi, aferin, teşekkür, iltifat veya sevme",
-                "user_rude": "Kabalık, hakaret, küfür, susturma veya kızgınlık",
-                "neutral": "Duygusal olmayan nötr komut veya bilgi sorusu",
-            },
-        },
-        "urgency": {
-            "type": "score",
-            "instructions": "Bu girdinin aciliyet ve tehlike seviyesi nedir?",
-            "criteria": [
-                "sakin, normal konuşma veya bilgi sorusu",
-                "normal günlük hareket veya rutin eylem komutu",
-                "hızlı yapılması istenen öncelikli komut",
-                "son derece acil, tehlike, kaza riski veya anında durdurma",
-            ],
-        },
-    }
 
     MODULE_TOOL_MAP: Dict[str, str] = {
         "neopixel": "set_lights",
@@ -234,30 +185,35 @@ class LayaEngine:
         "emergency_stop": "stop_follow",
         "speak": "speak",
         "camera": "get_vision",
+        "display": "generate_display_image",
+    }
+
+    _ALIAS_MODULE_MAP: Dict[str, List[str]] = {
+        "emergency_stop": ["arduino_serial", "autonomy"],
+        "camera": ["vlm_bridge", "camera"],
+        "display": ["display", "agent_core"],
+        "speak": ["speak"],
+        "neopixel": ["neopixel", "interactions"],
+        "arduino_serial": ["arduino_serial", "hardware"],
+        "system2_chat": ["autonomy", "agent_core"],
     }
 
     def __init__(
         self,
         enabled: bool = True,
         confidence_threshold: float = 0.60,
-        model_name_or_path: Optional[str] = None,
-        subfolder: str = "multilingual",
-        device: str = "cpu",
-        laya_cfg: Optional[Dict[str, Any]] = None,
+        system1_cfg: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.enabled = enabled
         self.confidence_threshold = float(confidence_threshold)
-        self.subfolder = subfolder
-        self.device = device
-        self._model_path = model_name_or_path
-        self._agent: Any = None
-        self._load_lock = threading.Lock()
-        self._load_attempted = False
-        self._is_available = False
-        self._load_time_ms = 0.0
 
-        # Config-driven sub-sections
-        _cfg = laya_cfg or {}
+        _cfg = system1_cfg or {}
+        rules_cfg = _cfg.get("rules", {}) if isinstance(_cfg.get("rules"), dict) else {}
+        self.rules_enabled = bool(rules_cfg.get("enabled", True))
+        embed_cfg = _cfg.get("embed", {}) if isinstance(_cfg.get("embed"), dict) else {}
+        self.embed_enabled = bool(embed_cfg.get("enabled", True))
+        self._embed_cfg = dict(embed_cfg)
+
         fast_cfg = _cfg.get("fast_path", {}) if isinstance(_cfg.get("fast_path"), dict) else {}
         self.fast_path_enabled = bool(fast_cfg.get("enabled", True))
         self.emergency_bypass_safety = bool(fast_cfg.get("emergency_bypass_safety", False))
@@ -298,70 +254,60 @@ class LayaEngine:
         self._log_decisions = bool(telem_cfg.get("log_decisions", True))
         self._max_decision_log = int(telem_cfg.get("max_decision_log", 20))
 
-        # Telemetry counters
         self._decision_count = 0
         self._total_inference_ms = 0.0
         self._last_decisions: List[Dict[str, Any]] = []
-        self._last_decision: Optional["LayaDecision"] = None
+        self._last_decision: Optional["System1Decision"] = None
+        self._last_decision_text: str = ""
 
     @classmethod
-    def get_instance(cls, config: Optional[Dict[str, Any]] = None, raw: bool = False) -> "LayaEngine":
+    def get_instance(cls, config: Optional[Dict[str, Any]] = None, raw: bool = False) -> "System1Engine":
         """Thread-safe singleton accessor.
 
-        raw=True returns the bare neural LayaEngine (used by the cascade tier).
-        Otherwise the config may redirect to a System1CascadeEngine wrapper.
+        raw=True returns the base System1Engine (used by System1CascadeEngine).
+        Otherwise backend='cascade' returns the System1CascadeEngine wrapper.
         """
-        if not raw:
-            cfg_probe = config or {}
-            tri_cfg = cfg_probe.get("tri_layer", {}) if isinstance(cfg_probe.get("tri_layer"), dict) else {}
-            s1_cfg = tri_cfg.get("system1", {}) if isinstance(tri_cfg.get("system1"), dict) else {}
-            backend = str(s1_cfg.get("backend", "")).strip().lower()
-            if backend == "cascade":
-                from modules.agent_core.services.system1_cascade import System1CascadeEngine
+        cfg_probe = config or {}
+        tri_probe = cfg_probe.get("tri_layer", {}) if isinstance(cfg_probe.get("tri_layer"), dict) else {}
+        s1_probe = tri_probe.get("system1", {}) if isinstance(tri_probe.get("system1"), dict) else {}
+        backend = str(s1_probe.get("backend", "")).strip().lower()
+        if not raw and backend == "cascade":
+            from modules.agent_core.services.system1_cascade import System1CascadeEngine
 
-                return System1CascadeEngine.get_instance(config)  # type: ignore[return-value]
+            return System1CascadeEngine.get_instance(config)  # type: ignore[return-value]
+
         with cls._lock:
             if cls._instance is None:
-                cfg = config or {}
-                tri_cfg = cfg.get("tri_layer", {}) if isinstance(cfg.get("tri_layer"), dict) else {}
-                laya_cfg = tri_cfg.get("laya", {}) if isinstance(tri_cfg.get("laya"), dict) else {}
-                enabled = bool(laya_cfg.get("enabled", True))
-                threshold = float(laya_cfg.get("confidence_threshold", 0.60))
-                model_path = laya_cfg.get("model_path")
-                device = str(laya_cfg.get("device", "cpu"))
+                enabled = bool(s1_probe.get("enabled", True)) and backend != "off"
+                threshold = float(s1_probe.get("confidence_threshold", 0.60))
                 cls._instance = cls(
                     enabled=enabled,
                     confidence_threshold=threshold,
-                    model_name_or_path=model_path,
-                    device=device,
-                    laya_cfg=laya_cfg,
+                    system1_cfg=s1_probe,
                 )
             return cls._instance
-
-    @staticmethod
-    def _find_cached_snapshot() -> Optional[str]:
-        """Deprecated: neural Laya model removed in favor of ONNX Semantic Router."""
-        return None
-
-    def _ensure_loaded(self) -> bool:
-        """Checks if an injected mock agent is present (neural Laya dependency removed)."""
-        if not self.enabled:
-            return False
-        if self._agent is not None:
-            self._is_available = True
-            return True
-        self._load_attempted = True
-        self._is_available = True
-        return False
 
     @property
     def is_available(self) -> bool:
         return self.enabled
 
-    def _record_telemetry(self, cleaned: str, decision: LayaDecision) -> None:
+    @property
+    def _is_available(self) -> bool:
+        return self.enabled
+
+    def _apply_decision_defaults(self, decision: "System1Decision") -> None:
+        decision.emergency_threshold = self.emergency_threshold
+        decision.emergency_target_confidence_threshold = self.emergency_target_confidence_threshold
+        decision.emergency_direct_confidence_threshold = self.emergency_direct_confidence_threshold
+        decision.emergency_urgency_confidence_threshold = self.emergency_urgency_confidence_threshold
+        if decision.suggested_tool is None:
+            decision.suggested_tool = self.MODULE_TOOL_MAP.get(decision.target_module)
+
+    def _record_telemetry(self, cleaned: str, decision: "System1Decision") -> None:
         self._decision_count += 1
         self._total_inference_ms += decision.inference_ms
         self._last_decision = decision
+        self._last_decision_text = cleaned
         if self._log_decisions:
             self._last_decisions.append({
                 "text": cleaned[:50],
@@ -376,144 +322,39 @@ class LayaEngine:
             if len(self._last_decisions) > self._max_decision_log:
                 self._last_decisions = self._last_decisions[-self._max_decision_log:]
 
-    def decide(self, text: str) -> Optional[LayaDecision]:
-        """Runs fast System 1 inference on user input (Rules + ONNX Semantic Router, or injected mock)."""
+    def decide(self, text: str) -> Optional["System1Decision"]:
+        """Run fast System 1 inference on user input (Rules + ONNX Semantic Router)."""
         if not self.enabled:
             return None
         cleaned = str(text or "").strip()
         if not cleaned:
             return None
 
-        if self._agent is None:
+        decision: Optional[System1Decision] = None
+        if self.rules_enabled:
             from modules.agent_core.services.system1_rules import classify as rules_classify
-            from modules.agent_core.services.system1_embed import System1EmbedEngine
 
             decision = rules_classify(cleaned, action_proposal_cfg=self.action_proposal_cfg)
-            if decision is None:
-                decision = System1EmbedEngine.get_instance().decide(cleaned)
-            if decision is not None:
-                decision.emergency_threshold = self.emergency_threshold
-                decision.emergency_target_confidence_threshold = self.emergency_target_confidence_threshold
-                decision.emergency_direct_confidence_threshold = self.emergency_direct_confidence_threshold
-                decision.emergency_urgency_confidence_threshold = self.emergency_urgency_confidence_threshold
-                if decision.suggested_tool is None:
-                    decision.suggested_tool = self.MODULE_TOOL_MAP.get(decision.target_module)
-                self._record_telemetry(cleaned, decision)
-            return decision
+        if decision is None and self.embed_enabled:
+            from modules.agent_core.services.system1_embed import System1EmbedEngine
 
-        t0 = time.perf_counter()
-        try:
-            state = {"text": cleaned}
-            questions = self.SENTRYBOT_QUESTIONS
-            if self.action_proposal_cfg.get("enabled", False):
-                from modules.agent_core.services.laya_action_contract import get_laya_action_questions
-
-                questions = {**questions, **get_laya_action_questions()}
-            raw = self._agent.system_one(state, questions)
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            answers = raw.get("answers", {}) if isinstance(raw, dict) else {}
-
-            target_ans = answers.get("target_module", {})
-            target_mod = str(target_ans.get("choice") or target_ans.get("value") or "system2_chat")
-            target_conf = float(target_ans.get("confidence", 0.0))
-
-            direct_ans = answers.get("is_direct_command", {})
-            direct_choice = str(direct_ans.get("choice") or direct_ans.get("value") or "conversation")
-            direct_conf = float(direct_ans.get("confidence", 0.0))
-            is_direct = direct_choice == "direct_action"
-
-            affect_ans = answers.get("affective_event", {})
-            affect_choice = str(affect_ans.get("choice") or affect_ans.get("value") or "neutral")
-            affect_conf = float(affect_ans.get("confidence", 0.0))
-
-            urgency_ans = answers.get("urgency", {})
-            urgency_score = float(urgency_ans.get("score") if "score" in urgency_ans else urgency_ans.get("value", 0.0))
-            urgency_conf = float(urgency_ans.get("confidence", 0.0))
-
-            suggested_tool = self.MODULE_TOOL_MAP.get(target_mod)
-
-            decision = LayaDecision(
-                target_module=target_mod,
-                module_confidence=target_conf,
-                is_direct_command=is_direct,
-                direct_confidence=direct_conf,
-                affective_event=affect_choice,
-                affect_confidence=affect_conf,
-                urgency_score=urgency_score,
-                urgency_confidence=urgency_conf,
-                inference_ms=elapsed_ms,
-                suggested_tool=suggested_tool,
-                raw_answers=answers,
-                emergency_threshold=self.emergency_threshold,
-                emergency_target_confidence_threshold=self.emergency_target_confidence_threshold,
-                emergency_direct_confidence_threshold=self.emergency_direct_confidence_threshold,
-                emergency_urgency_confidence_threshold=self.emergency_urgency_confidence_threshold,
-            )
-            if self.action_proposal_cfg.get("enabled", False):
-                from modules.agent_core.services.laya_action_contract import build_laya_action_proposal
-
-                decision.suggested_action = build_laya_action_proposal(
-                    target_module=target_mod,
-                    module_confidence=target_conf,
-                    is_direct_command=is_direct,
-                    direct_confidence=direct_conf,
-                    answers=answers,
-                    policy=self.action_proposal_cfg,
-                )
-
-            # Telemetry tracking
-            self._decision_count += 1
-            self._total_inference_ms += elapsed_ms
-            self._last_decision = decision
-            if self._log_decisions:
-                self._last_decisions.append({
-                    "text": cleaned[:50],
-                    "target": target_mod,
-                    "conf": round(target_conf, 3),
-                    "direct": is_direct,
-                    "affect": affect_choice,
-                    "urgency": round(urgency_score, 2),
-                    "ms": elapsed_ms,
-                    "timestamp": time.time(),
-                })
-                if len(self._last_decisions) > self._max_decision_log:
-                    self._last_decisions = self._last_decisions[-self._max_decision_log:]
-                logger.debug(
-                    "Laya decision: target=%s conf=%.2f direct=%s affect=%s urgency=%.1f in %.1fms",
-                    target_mod, target_conf, is_direct, affect_choice, urgency_score, elapsed_ms,
-                )
-
-            return decision
-        except Exception as exc:
-            logger.warning("Laya inference failed for text '%s': %s", cleaned[:50], exc)
-            return None
+            decision = System1EmbedEngine.get_instance(self._embed_cfg).decide(cleaned)
+        if decision is not None:
+            self._apply_decision_defaults(decision)
+            self._record_telemetry(cleaned, decision)
+        return decision
 
     def route(self, user_prompt: str, available_modules: Sequence[str]) -> List[str]:
-        """Provides Laya-enhanced module routing.
-
-        Returns prioritized list of modules based on System 1 neural classification.
-        """
+        """Return prioritized list of modules based on System 1 classification."""
         decision = self.decide(user_prompt)
-        if decision is None:
-            return []
-
-        if decision.module_confidence < self.confidence_threshold:
+        if decision is None or decision.module_confidence < self.confidence_threshold:
             return []
 
         target = decision.target_module
         if target in available_modules:
             return [target]
 
-        # Aliases mapping
-        alias_map = {
-            "emergency_stop": ["arduino_serial", "autonomy"],
-            "camera": ["vlm_bridge", "camera"],
-            "speak": ["speak"],
-            "neopixel": ["neopixel", "interactions"],
-            "arduino_serial": ["arduino_serial", "hardware"],
-            "system2_chat": ["autonomy", "agent_core"],
-        }
-        candidates = alias_map.get(target, [])
+        candidates = self._ALIAS_MODULE_MAP.get(target, [])
         return [c for c in candidates if c in available_modules]
 
     def should_fast_path(
@@ -521,8 +362,8 @@ class LayaEngine:
         user_prompt: str,
         world_state: Optional[Dict[str, Any]] = None,
         visual_context: Optional[str] = None,
-    ) -> Tuple[bool, Optional["LayaDecision"]]:
-        """Determines if the prompt qualifies for instant hardware fast-path execution."""
+    ) -> Tuple[bool, Optional["System1Decision"]]:
+        """Determine if the prompt qualifies for instant hardware fast-path execution."""
         if not self.fast_path_enabled:
             return False, None
 
@@ -552,12 +393,8 @@ class LayaEngine:
         text: str,
         world_state: Optional[Dict[str, Any]] = None,
         visual_context: Optional[str] = None,
-    ) -> Optional["LayaDecision"]:
-        """Context-enriched System 1 decision.
-
-        Enriches the raw text with visual scene context and adjusts urgency
-        based on world state (battery, temperature, follow mode).
-        """
+    ) -> Optional["System1Decision"]:
+        """Context-enriched System 1 decision adjusted by world state."""
         enriched = str(text or "").strip()
         if not enriched:
             return None
@@ -570,7 +407,6 @@ class LayaEngine:
         if decision is None:
             return None
 
-        # World state adjustments
         if isinstance(world_state, dict):
             battery = world_state.get("battery_percent", 100)
             try:
@@ -580,13 +416,12 @@ class LayaEngine:
             if bat_val < 15 and decision.urgency_score < self.high_urgency_threshold:
                 decision.urgency_score = self.high_urgency_threshold
 
-            follow_active = world_state.get("follow_active", False)
-            if follow_active and decision.target_module == "camera":
+            if world_state.get("follow_active", False) and decision.target_module == "camera":
                 decision.module_confidence = min(1.0, decision.module_confidence + 0.15)
 
         return decision
 
-    def is_urgent(self, decision: Optional["LayaDecision"] = None) -> bool:
+    def is_urgent(self, decision: Optional["System1Decision"] = None) -> bool:
         """Check if the latest or given decision indicates high urgency."""
         dec = decision or self._last_decision
         if dec is None:
@@ -596,7 +431,7 @@ class LayaEngine:
             and dec.urgency_confidence >= self.high_urgency_confidence_threshold
         )
 
-    def is_emergency_decision(self, decision: Optional["LayaDecision"] = None) -> bool:
+    def is_emergency_decision(self, decision: Optional["System1Decision"] = None) -> bool:
         """Check if the latest or given decision is an emergency."""
         dec = decision or self._last_decision
         if dec is None:
@@ -604,20 +439,17 @@ class LayaEngine:
         return bool(getattr(dec, "is_emergency", False))
 
     def get_instant_filler(self, language: str = "tr") -> str:
-        """Returns an immediate conversational thinking filler (<100ms backchannel)."""
+        """Return an immediate conversational thinking filler (<100ms backchannel)."""
         if not self.filler_enabled:
             return ""
         now = time.time()
         if now - self._last_filler_ts < self.filler_cooldown_s:
             return ""
         self._last_filler_ts = now
-        lang = str(language or "tr").lower()
-        if lang.startswith("en"):
-            return random.choice(THINKING_FILLERS_EN)
-        return random.choice(THINKING_FILLERS_TR)
+        return self._pick_filler(language)
 
     def get_filler_with_affect(self, language: str = "tr", mood: str = "neutral") -> str:
-        """Mood-aware thinking filler — adjusts tone based on current emotion."""
+        """Mood-aware thinking filler adjusted for current emotion."""
         if not self.filler_enabled:
             return ""
         now = time.time()
@@ -626,49 +458,46 @@ class LayaEngine:
         self._last_filler_ts = now
 
         if not self.filler_mood_aware or mood == "neutral":
-            return self.get_instant_filler.__wrapped__(self, language) if hasattr(self.get_instant_filler, '__wrapped__') else self._pick_filler(language)
+            return self._pick_filler(language)
 
-        lang = str(language or "tr").lower()
-        is_en = lang.startswith("en")
-
+        is_en = str(language or "tr").lower().startswith("en")
         if mood in ("joy", "curiosity"):
-            pool = [
-                "Oh, interesting!", "Let me check!", "Curious about that...",
-            ] if is_en else [
-                "Hemen bakıyorum!", "Ooo, ilginç bir soru!", "Bakalım ne bulacağım...",
-            ]
+            pool = (
+                ["Oh, interesting!", "Let me check!", "Curious about that..."]
+                if is_en
+                else ["Hemen bakıyorum!", "Ooo, ilginç bir soru!", "Bakalım ne bulacağım..."]
+            )
         elif mood in ("sadness", "tired"):
-            pool = [
-                "Let me see...", "Thinking...", "Hmm...",
-            ] if is_en else [
-                "Hmm, bakayım...", "Bir kontrol edeyim...", "Düşünüyorum...",
-            ]
+            pool = (
+                ["Let me see...", "Thinking...", "Hmm..."]
+                if is_en
+                else ["Hmm, bakayım...", "Bir kontrol edeyim...", "Düşünüyorum..."]
+            )
         elif mood in ("anger", "furious"):
-            pool = [
-                "Fine, checking.", "One moment.", "Looking into it.",
-            ] if is_en else [
-                "Tamam, hemen bakıyorum.", "Bir dakika.", "İnceliyorum.",
-            ]
+            pool = (
+                ["Fine, checking.", "One moment.", "Looking into it."]
+                if is_en
+                else ["Tamam, hemen bakıyorum.", "Bir dakika.", "İnceliyorum."]
+            )
         elif mood in ("fear",):
-            pool = [
-                "O-okay, let me check...", "Hmm, checking...",
-            ] if is_en else [
-                "T-tamam, bakıyorum...", "Hemen kontrol ediyorum...",
-            ]
+            pool = (
+                ["O-okay, let me check...", "Hmm, checking..."]
+                if is_en
+                else ["T-tamam, bakıyorum...", "Hemen kontrol ediyorum..."]
+            )
         else:
             pool = THINKING_FILLERS_EN if is_en else THINKING_FILLERS_TR
 
         return random.choice(pool)
 
     def _pick_filler(self, language: str = "tr") -> str:
-        """Raw filler pick without cooldown check (internal use)."""
         lang = str(language or "tr").lower()
         if lang.startswith("en"):
             return random.choice(THINKING_FILLERS_EN)
         return random.choice(THINKING_FILLERS_TR)
 
     def get_fast_ack(self, language: str = "tr") -> str:
-        """Returns an instant verbal acknowledgment for direct actions."""
+        """Return an instant verbal acknowledgment for direct actions."""
         lang = str(language or "tr").lower()
         if lang.startswith("en"):
             return random.choice(FAST_ACK_EN)
@@ -688,7 +517,7 @@ class LayaEngine:
         return palettes
 
     def get_affective_reaction(self, affect: str, urgency: float = 0.0) -> Dict[str, Any]:
-        """Maps detected affective event to immediate OLED face, LED color cluster, and pose."""
+        """Map detected affective event to immediate OLED face, LED color cluster, and pose."""
         normalized = str(affect or "neutral").strip().lower()
         alias_map = {
             "praise": "user_praise",
@@ -706,7 +535,6 @@ class LayaEngine:
         if not pool:
             pool = entry.get("mild") or entry.get("intense") or ["#00d4ff"]
 
-        # Anti-flicker: pick a color from pool, preferring different from last used for this affect if possible
         last_color = self._last_palette_colors.get(key)
         candidates = [c for c in pool if c != last_color] if len(pool) > 1 else pool
         chosen_color = random.choice(candidates if candidates else pool)
@@ -724,14 +552,14 @@ class LayaEngine:
         }
 
     def get_telemetry(self) -> Dict[str, Any]:
-        """Returns Laya System 1 performance telemetry and decision history."""
+        """Return System 1 performance telemetry and decision history."""
         avg_ms = (
             round(self._total_inference_ms / self._decision_count, 2)
             if self._decision_count > 0
             else 0.0
         )
         return {
-            "available": self._is_available,
+            "available": self.enabled,
             "enabled": self.enabled,
             "fast_path_enabled": self.fast_path_enabled,
             "filler_enabled": self.filler_enabled,
@@ -744,17 +572,13 @@ class LayaEngine:
             "emergency_urgency_confidence_threshold": self.emergency_urgency_confidence_threshold,
             "decision_count": self._decision_count,
             "avg_inference_ms": avg_ms,
-            "load_time_ms": self._load_time_ms,
             "last_decisions": list(self._last_decisions[-5:]),
             "last_target": self._last_decision.target_module if self._last_decision else None,
             "last_urgency": self._last_decision.urgency_score if self._last_decision else None,
         }
 
-    def get_mood_deltas(self, decision: Optional["LayaDecision"] = None) -> Dict[str, float]:
-        """Compute mood state deltas from a Laya decision, scaled by mood_impact_scale.
-
-        Returns a dict of {mood_axis: delta} suitable for MoodManager.modify().
-        """
+    def get_mood_deltas(self, decision: Optional["System1Decision"] = None) -> Dict[str, float]:
+        """Compute mood state deltas from a System 1 decision, scaled by mood_impact_scale."""
         dec = decision or self._last_decision
         if dec is None:
             return {}
@@ -798,3 +622,13 @@ class LayaEngine:
             deltas["social_satisfy"] = 20.0 * scale
 
         return deltas
+
+
+__all__ = [
+    "FAST_ACK_EN",
+    "FAST_ACK_TR",
+    "THINKING_FILLERS_EN",
+    "THINKING_FILLERS_TR",
+    "System1Decision",
+    "System1Engine",
+]
