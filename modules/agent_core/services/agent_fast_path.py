@@ -18,7 +18,7 @@ class AgentFastPathMixin(AgentTranslationMixin):
     chat_history: List[Dict[str, Any]]
     progress_manager: Any
     world_state: Any
-    _last_laya_fast_path_decision: Any
+    _last_system1_fast_path_decision: Any
 
     @staticmethod
     def _normalize_session_language(language: Optional[str]) -> str:
@@ -51,16 +51,16 @@ class AgentFastPathMixin(AgentTranslationMixin):
         return _unified_progress_cb
 
     def _should_fast_path(self, user_prompt: str, *, native_tools: bool = False) -> bool:
-        self._last_laya_fast_path_decision = None
+        self._last_system1_fast_path_decision = None
         if native_tools:
             return True
         if not getattr(self, "fast_path_enabled", False):
             return False
 
-        # System 1 Laya fast-path check (skip for background/autonomous ack-suppressed turns)
+        # System 1 fast-path check (skip for background/autonomous ack-suppressed turns)
         ack_suppressed = bool(hasattr(self, "_is_ack_suppressed") and self._is_ack_suppressed())
-        laya_engine = getattr(self, "laya_engine", None)
-        if not ack_suppressed and laya_engine is not None and getattr(laya_engine, "enabled", True):
+        system1_engine = getattr(self, "system1_engine", None)
+        if not ack_suppressed and system1_engine is not None and getattr(system1_engine, "enabled", True):
             try:
                 world_state = (
                     self.world_state.get_state()
@@ -68,20 +68,20 @@ class AgentFastPathMixin(AgentTranslationMixin):
                     else None
                 )
                 visual_context = (
-                    self.world_state.get_laya_scene_summary()
-                    if hasattr(self, "world_state") and hasattr(self.world_state, "get_laya_scene_summary")
+                    self.world_state.get_system1_scene_summary()
+                    if hasattr(self, "world_state") and hasattr(self.world_state, "get_system1_scene_summary")
                     else None
                 )
                 try:
-                    is_fast, decision = laya_engine.should_fast_path(
+                    is_fast, decision = system1_engine.should_fast_path(
                         user_prompt,
                         world_state=world_state,
                         visual_context=visual_context,
                     )
                 except TypeError:
-                    # Keep compatibility with injected pre-context Laya adapters.
-                    is_fast, decision = laya_engine.should_fast_path(user_prompt)
-                self._last_laya_fast_path_decision = decision
+                    # Keep compatibility with injected pre-context System 1 adapters.
+                    is_fast, decision = system1_engine.should_fast_path(user_prompt)
+                self._last_system1_fast_path_decision = decision
                 if is_fast:
                     return True
                 if decision is not None and not decision.is_direct_command:
@@ -154,7 +154,7 @@ class AgentFastPathMixin(AgentTranslationMixin):
             system_prompt = f"{system_prompt}\n\n{survival_override}"
         if world_context:
             system_prompt = f"{system_prompt}\n\n[World State]\n{world_context}"
-        dec = getattr(self, "_last_laya_fast_path_decision", None)
+        dec = getattr(self, "_last_system1_fast_path_decision", None)
         raw_ans = getattr(dec, "raw_answers", None) if dec is not None else None
         action_hint = raw_ans.get("action_hint") if isinstance(raw_ans, dict) else None
         if isinstance(action_hint, dict) and action_hint:

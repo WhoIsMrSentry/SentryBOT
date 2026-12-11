@@ -366,9 +366,9 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                 if not name:
                     continue
 
-                laya_decision = getattr(self, "_last_laya_fast_path_decision", None)
-                laya_hint = getattr(laya_decision, "suggested_tool", None)
-                out = self.tool_registry.execute(name, args, laya_hint=laya_hint)
+                system1_decision = getattr(self, "_last_system1_fast_path_decision", None)
+                system1_hint = getattr(system1_decision, "suggested_tool", None)
+                out = self.tool_registry.execute(name, args, system1_hint=system1_hint)
                 recovery_meta = None
                 if recovery_handler is not None:
                     try:

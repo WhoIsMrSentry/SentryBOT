@@ -18,14 +18,14 @@ def get_core_router(agent) -> APIRouter:
 
     @router.get("/healthz")
     def healthz() -> Dict[str, Any]:
-        laya = getattr(agent, "laya_engine", None)
-        s1_summary: Dict[str, Any] = {"available": laya is not None}
-        if laya is not None and hasattr(laya, "get_telemetry"):
+        s1_engine = getattr(agent, "system1_engine", None)
+        s1_summary: Dict[str, Any] = {"available": s1_engine is not None}
+        if s1_engine is not None and hasattr(s1_engine, "get_telemetry"):
             try:
-                tel = laya.get_telemetry() or {}
+                tel = s1_engine.get_telemetry() or {}
                 s1_summary = {
                     "available": True,
-                    "backend": tel.get("cascade_backend") or ("laya" if hasattr(laya, "decide") else "none"),
+                    "backend": tel.get("cascade_backend") or ("system1" if hasattr(s1_engine, "decide") else "none"),
                     "last_backend": tel.get("last_backend", ""),
                     "tier_counts": tel.get("tier_counts", {}),
                     "cache": tel.get("cache", {}),

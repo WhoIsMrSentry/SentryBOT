@@ -354,15 +354,15 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         profiles_override = tri_cfg.get("profiles") if isinstance(tri_cfg.get("profiles"), dict) else None
         from .tri_layer import build_subagent_profiles
         self.subagent_profiles = build_subagent_profiles(profiles_override)
-        from .laya_engine import LayaEngine
+        from .system1_engine import System1Engine
 
-        self.laya_engine = LayaEngine.get_instance(config)
-        self.sensor_loop.laya_engine = self.laya_engine
+        self.system1_engine = System1Engine.get_instance(config)
+        self.sensor_loop.system1_engine = self.system1_engine
         self.router = TriLayerRouter(
             profiles=self.subagent_profiles,
             max_subagents=self._safe_int(router_cfg.get("max_subagents", 2), fallback=2, minimum=1),
             default_modules=default_modules,
-            laya_engine=self.laya_engine,
+            system1_engine=self.system1_engine,
         )
         self.tri_layer_enabled = bool(tri_cfg.get("enabled", True))
         self.api_native_tools = bool(tri_cfg.get("api_native_tools", False))

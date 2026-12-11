@@ -18,7 +18,7 @@ from modules.common.model_roles import (
     resolve_role_model,
 )
 from modules.common.persona_scope import get_active_persona
-from .laya_action_contract import bind_laya_action_proposal
+from .system1_action_contract import bind_system1_action_proposal
 
 logger = logging.getLogger("agent.orchestrator")
 
@@ -27,7 +27,6 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
     """LLM turn orchestrator invoked by autonomy. Does not own the life loop.
 
     Autonomy decides whether to act; this class runs one tool-calling turn.
-    See `.sentrybot/context/behavior-authority.md`.
     """
 
     def __init__(self, config: dict, autonomy_client=None):
@@ -98,9 +97,9 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
 
         def _warmup() -> None:
             try:
-                from .laya_engine import LayaEngine
+                from .system1_engine import System1Engine
 
-                engine = LayaEngine.get_instance()
+                engine = System1Engine.get_instance()
                 if engine is not None and getattr(engine, "enabled", True):
                     engine.decide("merhaba")
             except Exception as exc:
@@ -256,15 +255,15 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             logger.debug("Could not resolve mood-aware speech tone", exc_info=True)
             return None
 
-    def _record_laya_latency(self, trace_id: str) -> None:
+    def _record_system1_latency(self, trace_id: str) -> None:
         """Keep System 1 time separate from model TTFT in the turn trace."""
-        decision = getattr(self, "_last_laya_fast_path_decision", None)
+        decision = getattr(self, "_last_system1_fast_path_decision", None)
         if decision is None:
             return
         try:
             latency_trace.mark(
                 trace_id,
-                "laya.inference",
+                "system1.inference",
                 {
                     "inference_ms": max(0.0, float(getattr(decision, "inference_ms", 0.0) or 0.0)),
                     "target_module": str(getattr(decision, "target_module", "") or ""),
@@ -272,15 +271,15 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 },
             )
         except Exception:
-            logger.debug("Could not record Laya inference latency", exc_info=True)
+            logger.debug("Could not record System 1 inference latency", exc_info=True)
 
     @staticmethod
-    def _bind_laya_action_request(decision: Any, request_id: str) -> None:
-        """Attach the current internal request ID to an inert Laya proposal."""
+    def _bind_system1_action_request(decision: Any, request_id: str) -> None:
+        """Attach the current internal request ID to an inert System 1 proposal."""
         proposal = getattr(decision, "suggested_action", None)
         if proposal is None:
             return
-        decision.suggested_action = bind_laya_action_proposal(proposal, request_id)
+        decision.suggested_action = bind_system1_action_proposal(proposal, request_id)
 
     def _ensure_history_lock(self) -> threading.RLock:
         lock = getattr(self, "_history_lock", None)
@@ -355,32 +354,32 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         resolver = getattr(self, "_resolve_non_sentry_model", None)
         return resolver(selected) if callable(resolver) else selected
 
-    def _resolve_turn_laya_decision(self, user_prompt: str, laya_eng: Any) -> Any:
+    def _resolve_turn_system1_decision(self, user_prompt: str, s1_eng: Any) -> Any:
         """Reuse an existing System 1 decision for the current prompt when available."""
-        laya_dec = getattr(self, "_last_laya_fast_path_decision", None)
-        if laya_dec is not None:
-            return laya_dec
-        precomputed = getattr(self, "_precomputed_laya_decision", None)
+        s1_dec = getattr(self, "_last_system1_fast_path_decision", None)
+        if s1_dec is not None:
+            return s1_dec
+        precomputed = getattr(self, "_precomputed_system1_decision", None)
         if isinstance(precomputed, tuple) and len(precomputed) == 2 and precomputed[0] == user_prompt:
-            self._last_laya_fast_path_decision = precomputed[1]
+            self._last_system1_fast_path_decision = precomputed[1]
             return precomputed[1]
         if (
-            getattr(laya_eng, "_last_decision_text", None) == user_prompt
-            and getattr(laya_eng, "_last_decision", None) is not None
+            getattr(s1_eng, "_last_decision_text", None) == user_prompt
+            and getattr(s1_eng, "_last_decision", None) is not None
         ):
-            laya_dec = getattr(laya_eng, "_last_decision", None)
-            self._last_laya_fast_path_decision = laya_dec
-            return laya_dec
+            s1_dec = getattr(s1_eng, "_last_decision", None)
+            self._last_system1_fast_path_decision = s1_dec
+            return s1_dec
         try:
-            laya_dec = laya_eng.decide_with_context(
+            s1_dec = s1_eng.decide_with_context(
                 user_prompt,
                 world_state=self.world_state.get_state(),
-                visual_context=self.world_state.get_laya_scene_summary(),
+                visual_context=self.world_state.get_system1_scene_summary(),
             )
         except (AttributeError, TypeError):
-            laya_dec = laya_eng.decide(user_prompt)
-        self._last_laya_fast_path_decision = laya_dec
-        return laya_dec
+            s1_dec = s1_eng.decide(user_prompt)
+        self._last_system1_fast_path_decision = s1_dec
+        return s1_dec
 
     def _prepare_turn_context(
         self,
@@ -625,7 +624,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         progress_token = self.progress_manager.new_request(language=effective_language)
         self._active_progress_token = progress_token
         request_id = uuid.uuid4().hex
-        self._active_laya_request_id = request_id
+        self._active_system1_request_id = request_id
         callback = self._build_progress_callback(progress_token, progress_cb)
         self.tool_registry.status_hook = callback
 
@@ -648,27 +647,27 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             )
             is_short_fast = self._should_fast_path(prompt, native_tools=False)
             use_fast_path = bool(native_tools) or is_short_fast
-            self._record_laya_latency(trace_id)
+            self._record_system1_latency(trace_id)
 
             ack_suppressed = bool(event_type) or self._is_ack_suppressed()
             custom_ack = ""
             if not ack_suppressed:
-                laya_eng = getattr(self, "laya_engine", None)
-                if laya_eng and getattr(laya_eng, "enabled", True):
+                s1_eng = getattr(self, "system1_engine", None)
+                if s1_eng and getattr(s1_eng, "enabled", True):
                     try:
                         if not use_fast_path:
-                            custom_ack = laya_eng.get_instant_filler(language=effective_language)
-                        laya_dec = self._resolve_turn_laya_decision(prompt, laya_eng)
-                        if laya_dec is not None:
-                            self._bind_laya_action_request(laya_dec, request_id)
-                        if laya_dec and hasattr(self.world_state, "update_laya_state"):
-                            self.world_state.update_laya_state(laya_dec)
-                        if laya_dec and laya_dec.affective_event in {
+                            custom_ack = s1_eng.get_instant_filler(language=effective_language)
+                        s1_dec = self._resolve_turn_system1_decision(prompt, s1_eng)
+                        if s1_dec is not None:
+                            self._bind_system1_action_request(s1_dec, request_id)
+                        if s1_dec and hasattr(self.world_state, "update_system1_state"):
+                            self.world_state.update_system1_state(s1_dec)
+                        if s1_dec and s1_dec.affective_event in {
                             "user_praise", "user_rude", "joy", "anger", "disgust", "fear", "curiosity", "sadness",
                         }:
-                            reaction = laya_eng.get_affective_reaction(
-                                laya_dec.affective_event,
-                                urgency=float(getattr(laya_dec, "urgency_score", 0.0) or 0.0),
+                            reaction = s1_eng.get_affective_reaction(
+                                s1_dec.affective_event,
+                                urgency=float(getattr(s1_dec, "urgency_score", 0.0) or 0.0),
                             )
                             if autonomy_client and hasattr(autonomy_client, "set_expression_event"):
                                 autonomy_client.set_expression_event("agent.affect", reaction)
@@ -899,7 +898,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             self.progress_manager.emit_final(progress_token)
             self.tool_registry.status_hook = previous_hook
             self._active_progress_token = ""
-            self._active_laya_request_id = ""
+            self._active_system1_request_id = ""
             self._active_event_type = None
             self._active_bridge_translation = False
             self._active_response_language = ""
