@@ -54,7 +54,7 @@ def test_caller_high_importance_is_not_downgraded():
     assert proc.visual_context_cache.get_latest().importance_score >= 0.9
 
 
-def test_visual_context_cache_builds_compact_laya_scene_hint():
+def test_visual_context_cache_builds_compact_system1_scene_hint():
     cache = VisualContextCache()
     cache.update(VisionFrameContext(
         summary="at a desk",
@@ -63,5 +63,5 @@ def test_visual_context_cache_builds_compact_laya_scene_hint():
         hazards=[{"label": "knife"}],
     ))
 
-    assert cache.get_laya_context() == "1 kişi, laptop, cup, tehlike: knife"
-    assert len(cache.get_laya_context(max_chars=12)) <= 12
+    assert cache.get_system1_context() == "1 kişi, laptop, cup, tehlike: knife"
+    assert len(cache.get_system1_context(max_chars=12)) <= 12

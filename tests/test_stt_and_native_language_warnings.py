@@ -97,7 +97,7 @@ def test_agent_core_respects_effective_language_for_warnings_and_stop_fallback(t
     ag.speech_arbiter = SpeechArbiter()
     ag.translator = None
     ag._active_progress_token = ""
-    ag._active_laya_request_id = ""
+    ag._active_system1_request_id = ""
     ag._active_response_language = "en"
     ag._persona_response_language = "en"
     ag.tool_registry = MagicMock()
@@ -144,7 +144,7 @@ def test_agent_core_respects_effective_language_for_warnings_and_stop_fallback(t
     assert unavail is not None
     assert unavail["text"] == "LLM provider is currently unreachable."
 
-    # _run_turn_core passes effective persona language (en) to ProgressManager and Laya filler even if input language is tr
+    # _run_turn_core passes effective persona language (en) to ProgressManager and System 1 filler even if input language is tr
     captured_langs: dict[str, str] = {}
     orig_new_req = ag.progress_manager.new_request
 
@@ -153,13 +153,13 @@ def test_agent_core_respects_effective_language_for_warnings_and_stop_fallback(t
         return orig_new_req(language=language)
 
     ag.progress_manager.new_request = _capture_new_req
-    ag.laya_engine = SimpleNamespace(
+    ag.system1_engine = SimpleNamespace(
         enabled=True,
         get_instant_filler=lambda language="tr": captured_langs.__setitem__("filler", language) or "Checking...",
         decide=lambda *_a, **_k: None,
         get_affective_reaction=lambda *_a, **_k: {},
     )
-    ag.laya_engine.should_fast_path = lambda *_a, **_k: (False, None)
+    ag.system1_engine.should_fast_path = lambda *_a, **_k: (False, None)
     ag._persona_response_language = "en"
     ag._probe_ollama_connectivity = lambda: None
     ag._bind_speaker = lambda *_a, **_k: None

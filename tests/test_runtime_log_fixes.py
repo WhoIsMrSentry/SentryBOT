@@ -293,7 +293,7 @@ def test_agent_turn_core_skips_ack_on_unavailable_provider_or_event(monkeypatch)
 
     ag = AgentOrchestrator.__new__(AgentOrchestrator)
     ag.config = {}
-    ag.world_state = SimpleNamespace(update_laya_state=lambda _d: None)
+    ag.world_state = SimpleNamespace(update_system1_state=lambda _d: None)
     ag.tool_registry = SimpleNamespace(status_hook=None)
     ack_calls = []
     ag.progress_manager = SimpleNamespace(
@@ -305,7 +305,7 @@ def test_agent_turn_core_skips_ack_on_unavailable_provider_or_event(monkeypatch)
     ag._bind_speaker = lambda spk: None
     ag._exit_turn = lambda: None
     ag._should_fast_path = lambda prompt, native_tools=False: False
-    ag._record_laya_latency = lambda _tid: None
+    ag._record_system1_latency = lambda _tid: None
     ag._build_progress_callback = lambda tok, cb: (lambda _evt: None)
     ag._prepare_turn_context = lambda prompt, lang, tid: (None, "", "qwen3.5:9b")
     ag._normalize_session_language = lambda lang: lang or "tr"
@@ -682,7 +682,7 @@ def test_sound_detected_skips_llm_during_speech_and_boredom_suppresses_ack(tmp_p
         assert brain.state["is_bored"] is False
         brain._speech_busy = False
 
-        # Boredom agentic step on real AgentOrchestrator must suppress spoken Laya ack fillers
+        # Boredom agentic step on real AgentOrchestrator must suppress spoken System 1 ack fillers
         ag = AgentOrchestrator(config={"llm": {"enabled": False}, "agent": {"cooldown_s": 0.0}})
         ag.ollama_client = SimpleNamespace(chat=lambda **_k: {"message": {"content": "Sessiz gozlem."}})
         ag._probe_ollama_connectivity = lambda: None
