@@ -83,7 +83,7 @@ def test_behavior_composer_macro_replay():
     mock_shadow.replay_macro.assert_called_once_with("greeting_sequence", mock_client)
 
 
-def test_behavior_composer_speech_uses_current_laya_updated_mood_tone():
+def test_behavior_composer_speech_uses_current_system1_updated_mood_tone():
     brain = VocalProsodyMixin.__new__(VocalProsodyMixin)
     brain.client = MagicMock()
     brain.state = {}

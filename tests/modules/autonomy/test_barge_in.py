@@ -21,7 +21,7 @@ def test_single_word_does_not_interrupt_without_wakeword():
     assert bc.should_interrupt(robot_speaking=True, user_text="ee", now=100.0) is False
 
 
-def test_laya_urgent_single_word_interrupts_without_wakeword():
+def test_system1_urgent_single_word_interrupts_without_wakeword():
     bc = BargeInController({"min_words": 4, "cooldown_s": 0.0})
     assert bc.should_interrupt(
         robot_speaking=True,
@@ -50,10 +50,10 @@ def test_disabled_never_interrupts():
     assert bc.should_interrupt(robot_speaking=True, user_text="dur bir saniye", has_wakeword=True, now=100.0) is False
 
 
-def test_laya_emergency_reaches_brain_barge_in_controller():
+def test_system1_emergency_reaches_brain_barge_in_controller():
     class _Brain(VocalMixin):
         def __init__(self):
-            self.laya_engine = type("Laya", (), {
+            self.system1_engine = type("System1", (), {
                 "_is_available": True,
                 "decide": lambda _self, _text: "emergency-decision",
                 "is_emergency_decision": lambda _self, decision: decision == "emergency-decision",

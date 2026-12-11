@@ -50,10 +50,10 @@ def test_spinal_cord_hardware_and_voice_emergency_paths():
     # Imminent obstacle < 10cm triggers reflex
     assert engine.observe_hardware_event("ultra_dist", {"distance_cm": 6}) is True
 
-    # Dict-style Laya emergency decision (no .is_emergency attribute access crash)
+    # Dict-style System 1 emergency decision (no .is_emergency attribute access crash)
     client.reset_mock()
     assert engine.observe_voice_emergency({"is_emergency": True, "urgency_score": 2.9, "target_module": "emergency_stop"}) is True
-    client.push_interaction_event.assert_any_call("motor.stop", {"priority": "emergency", "source": "laya_voice"})
+    client.push_interaction_event.assert_any_call("motor.stop", {"priority": "emergency", "source": "system1_voice"})
 
     # Non-emergency dict & malformed payload rejected cleanly
     assert engine.observe_voice_emergency({"is_emergency": False, "target_module": "chat"}) is False
@@ -438,14 +438,14 @@ def test_brain_capability_emotion_sync_dream_cache_and_state_telemetry(tmp_path)
         assert brain._resolve_palette_rgb("mint") == (10, 200, 150)
 
         # 8. /autonomy/state returns thread-safe telemetry with stalled worker flag
-        brain.state["laya_last_inference_ms"] = 12.5
+        brain.state["system1_last_inference_ms"] = 12.5
         brain.state["agent_last_latency_ms"] = 410.0
         brain._agentic_decision_in_progress = True
         brain._agentic_decision_started_at = time.time() - 120.0
         router = get_router(brain)
         state_ep = next(r.endpoint for r in router.routes if getattr(r, "path", "").endswith("/state"))
         snap = state_ep()
-        assert snap["telemetry"]["laya_latency_ms"] == 12.5
+        assert snap["telemetry"]["system1_latency_ms"] == 12.5
         assert snap["telemetry"]["agent_latency_ms"] == 410.0
         assert snap["telemetry"]["worker"]["stalled"] is True
     finally:

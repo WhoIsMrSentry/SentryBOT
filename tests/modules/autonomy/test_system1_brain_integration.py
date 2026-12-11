@@ -20,7 +20,7 @@ class _Memory:
         pass
 
 
-class _Laya:
+class _System1:
     enabled = True
     _is_available = True
 
@@ -48,7 +48,7 @@ class _Mood:
         pass
 
 
-def test_laya_emergency_reaches_spinal_cord_motor_stop():
+def test_system1_emergency_reaches_spinal_cord_motor_stop():
     client = _Client()
     decision = SimpleNamespace(
         is_emergency=True,
@@ -57,7 +57,7 @@ def test_laya_emergency_reaches_spinal_cord_motor_stop():
         affective_event="neutral",
     )
     brain = DecisionMixin()
-    brain.laya_engine = _Laya(decision)
+    brain.system1_engine = _System1(decision)
     brain.state = {"last_speech_text": "Dur!"}
     brain.scene_register = None
     brain.spinal_cord = SpinalCordReflexEngine(
@@ -67,14 +67,14 @@ def test_laya_emergency_reaches_spinal_cord_motor_stop():
     brain.client = client
     brain.memory = _Memory()
 
-    brain._think_laya_reflexes()
+    brain._think_system1_reflexes()
 
-    assert ("motor.stop", {"priority": "emergency", "source": "laya_voice"}) in client.events
-    assert brain.state["laya_last_high_urgency"] is True
-    assert brain.state["laya_last_decision_ts"] > 0
+    assert ("motor.stop", {"priority": "emergency", "source": "system1_voice"}) in client.events
+    assert brain.state["system1_last_high_urgency"] is True
+    assert brain.state["system1_last_decision_ts"] > 0
 
 
-def test_non_emergency_laya_decision_does_not_stop_motor():
+def test_non_emergency_system1_decision_does_not_stop_motor():
     client = _Client()
     decision = SimpleNamespace(
         is_emergency=False,
@@ -83,7 +83,7 @@ def test_non_emergency_laya_decision_does_not_stop_motor():
         affective_event="neutral",
     )
     brain = DecisionMixin()
-    brain.laya_engine = _Laya(decision)
+    brain.system1_engine = _System1(decision)
     brain.state = {"last_speech_text": "Nasılsın?"}
     brain.scene_register = None
     brain.spinal_cord = SpinalCordReflexEngine(
@@ -93,7 +93,7 @@ def test_non_emergency_laya_decision_does_not_stop_motor():
     brain.client = client
     brain.memory = _Memory()
 
-    brain._think_laya_reflexes()
+    brain._think_system1_reflexes()
 
     assert not any(event == "motor.stop" for event, _payload in client.events)
-    assert brain.state["laya_last_high_urgency"] is False
+    assert brain.state["system1_last_high_urgency"] is False

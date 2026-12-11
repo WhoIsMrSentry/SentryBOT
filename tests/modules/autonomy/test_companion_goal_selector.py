@@ -37,43 +37,43 @@ def test_goal_selector_safety_is_critical():
     assert plan["expression_event"] == "needs.safety"
 
 
-def test_fresh_laya_urgency_supersedes_goal_with_safe_observation():
+def test_fresh_system1_urgency_supersedes_goal_with_safe_observation():
     selector = CompanionGoalSelector({
         "auto_execute": False,
         "goal_formation": {"enabled": False},
-        "laya_urgency": {"enabled": True, "freshness_s": 8.0, "safety_score_floor": 0.75},
+        "system1_urgency": {"enabled": True, "freshness_s": 8.0, "safety_score_floor": 0.75},
     })
     plan = selector.select(
         {
             "dominant_need": "social",
             "recommended_goal": "social_check_in",
             "scores": {"social": 0.9, "safety": 0.1},
-            "laya_urgency": {"high": True, "score": 1.8, "timestamp": 96.0},
+            "system1_urgency": {"high": True, "score": 1.8, "timestamp": 96.0},
         },
         now=100.0,
     )
 
     assert plan["dominant_need"] == "safety"
     assert plan["recommended_goal"] == "pause_and_observe"
-    assert plan["laya_urgency_override"] == {"score": 1.8, "age_s": 4.0}
+    assert plan["system1_urgency_override"] == {"score": 1.8, "age_s": 4.0}
 
 
-def test_expired_laya_urgency_does_not_supersede_goal():
+def test_expired_system1_urgency_does_not_supersede_goal():
     selector = CompanionGoalSelector({
         "auto_execute": False,
         "goal_formation": {"enabled": False},
-        "laya_urgency": {"enabled": True, "freshness_s": 8.0, "safety_score_floor": 0.75},
+        "system1_urgency": {"enabled": True, "freshness_s": 8.0, "safety_score_floor": 0.75},
     })
     plan = selector.select(
         {
             "dominant_need": "social",
             "recommended_goal": "social_check_in",
             "scores": {"social": 0.9, "safety": 0.1},
-            "laya_urgency": {"high": True, "score": 1.8, "timestamp": 80.0},
+            "system1_urgency": {"high": True, "score": 1.8, "timestamp": 80.0},
         },
         now=100.0,
     )
 
     assert plan["dominant_need"] == "social"
     assert plan["recommended_goal"] == "social_check_in"
-    assert plan["laya_urgency_override"] is None
+    assert plan["system1_urgency_override"] is None
