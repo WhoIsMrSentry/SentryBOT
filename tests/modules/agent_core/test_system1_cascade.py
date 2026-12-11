@@ -1,28 +1,28 @@
 import pytest
 
-from modules.agent_core.services.laya_engine import LayaEngine
+from modules.agent_core.services.system1_engine import System1Engine
 from modules.agent_core.services.system1_cascade import System1CascadeEngine
 
 
 @pytest.fixture
 def cascade_engine():
-    LayaEngine._instance = None
+    System1Engine._instance = None
     System1CascadeEngine._instance = None
     cfg = {
         "tri_layer": {"system1": {"backend": "cascade", "enabled": True, "embed": {"enabled": False}}}
     }
-    engine = LayaEngine.get_instance(cfg)
+    engine = System1Engine.get_instance(cfg)
     yield engine
     System1CascadeEngine._instance = None
 
 
 def test_factory_returns_cascade(cascade_engine):
     assert type(cascade_engine).__name__ == "System1CascadeEngine"
-    assert cascade_engine.laya is LayaEngine.get_instance(laya_config(), raw=True)
+    assert cascade_engine.engine is System1Engine.get_instance(rules_only_config(), raw=True)
 
 
-def laya_config():
-    return {"tri_layer": {"system1": {"backend": "laya"}}}
+def rules_only_config():
+    return {"tri_layer": {"system1": {"backend": "rules"}}}
 
 
 def test_rules_tier_short_circuits(cascade_engine):
@@ -48,11 +48,11 @@ def test_filler_and_affect_delegate(cascade_engine):
 
 
 def test_backend_switch_without_cascade():
-    LayaEngine._instance = None
+    System1Engine._instance = None
     System1CascadeEngine._instance = None
-    cfg = {"tri_layer": {"system1": {"backend": "laya"}}}
-    engine = LayaEngine.get_instance(cfg)
-    assert type(engine).__name__ == "LayaEngine"
+    cfg = {"tri_layer": {"system1": {"backend": "rules"}}}
+    engine = System1Engine.get_instance(cfg)
+    assert type(engine).__name__ == "System1Engine"
     System1CascadeEngine._instance = None
 
 
@@ -103,12 +103,12 @@ def test_onnx_semantic_router_indirect_turkish_and_affect():
 def test_shared_singleton_embed_engine():
     from modules.agent_core.services.system1_embed import System1EmbedEngine
 
-    LayaEngine._instance = None
+    System1Engine._instance = None
     System1CascadeEngine._instance = None
     cfg = {
         "tri_layer": {"system1": {"backend": "cascade", "enabled": True, "embed": {"enabled": True}}}
     }
-    cascade = LayaEngine.get_instance(cfg)
+    cascade = System1Engine.get_instance(cfg)
     assert cascade.embed is System1EmbedEngine.get_instance()
     System1CascadeEngine._instance = None
 
@@ -202,5 +202,71 @@ def test_remember_fact_and_multi_store_search_memory(tmp_path, monkeypatch):
 
     found = reg.search_memory("Yedek anahtar nerede?")
     assert "mavi çekmecenin" in found
+
+
+def test_cascade_exposes_autonomy_sensor_and_router_attributes():
+    from modules.agent_core.services.sensor_loop import SensorFeedbackLoop
+    from modules.agent_core.services.tri_layer import TriLayerRouter, build_subagent_profiles
+    from modules.autonomy.services.brain_parts.decision import DecisionMixin
+
+    System1Engine._instance = None
+    System1CascadeEngine._instance = None
+    cfg = {
+        "tri_layer": {
+            "system1": {
+                "backend": "cascade",
+                "enabled": True,
+                "confidence_threshold": 0.60,
+                "embed": {"enabled": False},
+                "urgency": {"high_threshold": 1.2, "sensor_boost_hz": 10.0, "sensor_boost_hold_s": 12.0},
+            },
+        }
+    }
+    cascade = System1Engine.get_instance(cfg)
+    assert cascade.is_available is True
+    assert cascade._is_available is True
+    assert cascade.high_urgency_threshold == 1.2
+    assert cascade.sensor_boost_hz == 10.0
+    assert cascade.sensor_boost_hold_s == 12.0
+
+    dec = cascade.decide("hemen robot dur")
+    assert dec is not None
+    assert cascade._last_decision is dec
+
+    loop = SensorFeedbackLoop(world_state=None, poll_hz=2.0, system1_engine=cascade)
+    assert loop._current_loop_interval() == 0.1
+
+    router = TriLayerRouter(profiles=build_subagent_profiles(), max_subagents=2, system1_engine=cascade)
+    assert router.route("bana yağmurlu bir robot resmi çiz") and "display" in router.route("bana yağmurlu bir robot resmi çiz")
+
+    # DecisionMixin._think_system1_reflexes must not skip System1CascadeEngine
+    dm = DecisionMixin()
+    dm.system1_engine = cascade
+    dm.state = {"last_speech_text": "robot dur"}
+    dm.scene_register = None
+    dm.config = cfg
+    events = []
+    dm.client = type("C", (), {"push_interaction_event": lambda _s, ev, p=None: events.append(ev)})()
+    dm.mood = type("M", (), {"modify": lambda *_a: None, "satisfy_need": lambda *_a: None})()
+    dm.memory = type("Mem", (), {"add_event": lambda *_a: None})()
+    dm._think_system1_reflexes()
+    assert dm.state.get("system1_last_target") == "emergency_stop"
+    assert "motor.stop" in events
+    System1CascadeEngine._instance = None
+
+
+def test_embed_singleton_applies_late_config_before_load():
+    from modules.agent_core.services.system1_embed import System1EmbedEngine
+
+    orig = System1EmbedEngine._instance
+    System1EmbedEngine._instance = None
+    try:
+        eng_default = System1EmbedEngine.get_instance()
+        assert eng_default.threshold_module == 0.55
+        eng_cfg = System1EmbedEngine.get_instance({"threshold_module": 0.48, "model_path": "models/e5-small-onnx"})
+        assert eng_cfg is eng_default
+        assert eng_cfg.threshold_module == 0.48
+    finally:
+        System1EmbedEngine._instance = orig
 
 

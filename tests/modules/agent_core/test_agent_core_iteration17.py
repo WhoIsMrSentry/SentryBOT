@@ -101,8 +101,8 @@ def test_streaming_works_with_tools_and_reads_persona_stream_key(monkeypatch):
     # agent_context reads persona.stream fallback key
     agent2 = AgentOrchestrator.__new__(AgentOrchestrator)
     agent2._vision_input_available = lambda: False  # type: ignore
-    agent2.sensor_loop = SimpleNamespace(laya_engine=None)
-    monkeypatch.setattr("modules.agent_core.services.laya_engine.LayaEngine.get_instance", lambda _c: None)
+    agent2.sensor_loop = SimpleNamespace(system1_engine=None)
+    monkeypatch.setattr("modules.agent_core.services.system1_engine.System1Engine.get_instance", lambda _c: None)
     agent2._init_tri_layer({"tri_layer": {"persona": {"stream": True}}}, {})
     assert agent2.persona_stream_enabled is True
 
@@ -299,7 +299,7 @@ def test_memory_consolidator_semantic_dry_and_shared_step_core(monkeypatch):
     agent.progress_manager = ProgressManager()
     agent.speech_arbiter = SpeechArbiter()
     agent._active_progress_token = ""
-    agent._active_laya_request_id = ""
+    agent._active_system1_request_id = ""
     agent.check_survival_drives = lambda: None  # type: ignore
     agent._get_active_persona_model = lambda: "qwen3.5:9b"  # type: ignore
     agent._check_provider_availability = lambda: None  # type: ignore
@@ -355,13 +355,13 @@ def test_memory_consolidator_semantic_dry_and_shared_step_core(monkeypatch):
 
 def test_system1_cascade_lru_cache_and_healthz_summary(monkeypatch):
     from fastapi import FastAPI
-    from modules.agent_core.services.laya_engine import LayaEngine
+    from modules.agent_core.services.system1_engine import System1Engine
 
-    LayaEngine._instance = None
+    System1Engine._instance = None
     System1CascadeEngine._instance = None
-    raw_laya = LayaEngine.get_instance({"tri_layer": {"system1": {"backend": "laya"}}}, raw=True)
+    raw_engine = System1Engine.get_instance({"tri_layer": {"system1": {"backend": "rules"}}}, raw=True)
     cascade = System1CascadeEngine(
-        raw_laya,
+        raw_engine,
         {"enabled": True, "rules": {"enabled": True}, "embed": {"enabled": False}, "cache": {"max_entries": 4}},
     )
     d1 = cascade.decide("ışıkları kırmızı yak")
@@ -377,7 +377,7 @@ def test_system1_cascade_lru_cache_and_healthz_summary(monkeypatch):
     app = FastAPI()
     stub_agent = SimpleNamespace(
         is_busy=False,
-        laya_engine=cascade,
+        system1_engine=cascade,
         progress_manager=ProgressManager(),
         tool_registry=SimpleNamespace(metrics=lambda: {"speak": {"calls": 1, "errors": 0, "timeouts": 0}}),
     )

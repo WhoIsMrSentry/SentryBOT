@@ -1,4 +1,4 @@
-from modules.agent_core.services.laya_engine import LayaEngine
+from modules.agent_core.services.system1_engine import System1Engine
 from modules.agent_core.services.system1_rules import classify
 
 CASES = [
@@ -41,11 +41,11 @@ def test_rules_passthrough_unknown_text():
 
 
 def test_emergency_is_fast_path_compatible():
-    LayaEngine._instance = None
-    _ = LayaEngine(
+    System1Engine._instance = None
+    _ = System1Engine(
         enabled=True,
         confidence_threshold=0.60,
-        laya_cfg={"fast_path": {"enabled": True}},
+        system1_cfg={"fast_path": {"enabled": True}},
     )
     decision = classify("hemen dur")
     assert decision.is_emergency

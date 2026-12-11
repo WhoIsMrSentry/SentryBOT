@@ -116,11 +116,15 @@ def test_idle_behavior_system_contract_start_stop_without_semantic_idle_decision
     assert isinstance(client.neopixel_calls, list)
 
 
-def test_idle_heartbeat_does_not_run_laya_or_semantic_actions(monkeypatch):
+def test_idle_heartbeat_does_not_run_system1_or_semantic_actions(monkeypatch):
     import modules.agent_core.services.idle_behavior as idle_module
 
     agent = _Agent()
-    agent.laya_engine = type("Laya", (), {"get_telemetry": lambda _self: (_ for _ in ()).throw(AssertionError("must not query Laya"))})()
+    agent.system1_engine = type(
+        "System1",
+        (),
+        {"get_telemetry": lambda _self: (_ for _ in ()).throw(AssertionError("must not query System 1"))},
+    )()
     client = _Client()
     idle = IdleBehaviorSystem(agent, client=client)
     idle.running = True
