@@ -26,13 +26,15 @@ class VocalMixin(VocalProsodyMixin):
 
         robot_speaking = self._robot_is_speaking()
         urgent = False
-        laya = getattr(self, "laya_engine", None)
-        if robot_speaking and laya is not None and getattr(laya, "_is_available", False):
+        s1_engine = getattr(self, "system1_engine", None)
+        if robot_speaking and s1_engine is not None and (
+            getattr(s1_engine, "is_available", False) or getattr(s1_engine, "_is_available", False)
+        ):
             try:
-                decision = laya.decide(text)
-                urgent = bool(decision and laya.is_emergency_decision(decision))
+                decision = s1_engine.decide(text)
+                urgent = bool(decision and s1_engine.is_emergency_decision(decision))
             except Exception as exc:
-                logger.debug("Laya urgency check for barge-in failed: %s", exc)
+                logger.debug("System 1 urgency check for barge-in failed: %s", exc)
 
         if self.barge_in.should_interrupt(
             robot_speaking=robot_speaking,

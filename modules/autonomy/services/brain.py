@@ -49,10 +49,7 @@ class AutonomyBrain(
     VocalMixin,
     WorldMemoryMixin,
 ):
-    """Proactive life-loop planner. Agent_core orchestrates one LLM turn; this class owns whether to act.
-
-    See `.sentrybot/context/behavior-authority.md`.
-    """
+    """Proactive life-loop planner. Agent_core orchestrates one LLM turn; this class owns whether to act."""
 
     def __init__(self, config: dict[str, Any]):
         self._init_components(config)
@@ -135,16 +132,16 @@ class AutonomyBrain(
             except Exception:
                 snap[key] = str(value)
 
-        laya_ms = snap.get("laya_last_inference_ms")
-        laya = getattr(self, "laya_engine", None)
-        if laya_ms is None and laya is not None and hasattr(laya, "get_telemetry"):
+        s1_ms = snap.get("system1_last_inference_ms")
+        s1_engine = getattr(self, "system1_engine", None)
+        if s1_ms is None and s1_engine is not None and hasattr(s1_engine, "get_telemetry"):
             try:
-                telem = laya.get_telemetry() or {}
+                telem = s1_engine.get_telemetry() or {}
                 last_list = telem.get("last_decisions") or []
                 if last_list:
-                    laya_ms = last_list[-1].get("ms")
+                    s1_ms = last_list[-1].get("ms")
                 elif "avg_inference_ms" in telem:
-                    laya_ms = telem.get("avg_inference_ms")
+                    s1_ms = telem.get("avg_inference_ms")
             except Exception:
                 pass
 
@@ -157,7 +154,7 @@ class AutonomyBrain(
         elapsed_worker_s = round(max(0.0, time.time() - started_at), 2) if (in_progress and started_at > 0.0) else 0.0
         executor = getattr(self, "_worker_executor", None)
         snap["telemetry"] = {
-            "laya_latency_ms": float(laya_ms) if laya_ms is not None else None,
+            "system1_latency_ms": float(s1_ms) if s1_ms is not None else None,
             "agent_latency_ms": float(agent_ms) if agent_ms is not None else None,
             "worker": {
                 "agentic_in_progress": in_progress,

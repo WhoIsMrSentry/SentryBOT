@@ -54,20 +54,20 @@ class BrainInitMixin:
         self._cache_lock = threading.RLock()
         self._visual_ctx_cache: Any = None
         self._person_mem_cache: dict[str, tuple[float, Any]] = {}
-        self._laya_vision_event_lock = threading.Lock()
+        self._system1_vision_event_lock = threading.Lock()
         self._worker_executor: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="autonomy_worker"
         )
 
         self.mood = MoodManager(config)
         self.social_db = getattr(self.mood, "_social_db", None)
-        self.laya_engine = None
+        self.system1_engine = None
         try:
-            from modules.agent_core.services.laya_engine import LayaEngine
-            self.laya_engine = LayaEngine.get_instance(config)
-            logger.info("AutonomyBrain: LayaEngine singleton attached (enabled=%s)", self.laya_engine.enabled)
+            from modules.agent_core.services.system1_engine import System1Engine
+            self.system1_engine = System1Engine.get_instance(config)
+            logger.info("AutonomyBrain: System1Engine singleton attached (enabled=%s)", self.system1_engine.enabled)
         except Exception as exc:
-            logger.info("AutonomyBrain: LayaEngine not available: %s", exc)
+            logger.info("AutonomyBrain: System1Engine not available: %s", exc)
         self.appraisal = AffectiveAppraisal(config)
         self.client = ServiceClient(config.get("endpoints", {}), config=config)
         self.expression = ExpressionDirector(self.client)

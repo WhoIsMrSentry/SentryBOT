@@ -56,8 +56,8 @@ class DecisionMixin:
         self._sync_emotion()
         self._liveliness_tick(now)
 
-        # ── Laya System 1 reflexes ──────────────────────────────────────
-        self._think_laya_reflexes()
+        # ── System 1 reflexes ─────────────────────────────────────────
+        self._think_system1_reflexes()
 
         self._update_companion_needs(now)
         self._maybe_tick_companion_life_loop(now)
@@ -111,10 +111,12 @@ class DecisionMixin:
         self._run_companion_rituals(now)
         self._run_companion_proactive(now)
 
-    def _think_laya_reflexes(self) -> None:
-        """Process the latest speech/input through Laya System 1 for reflexive actions."""
-        laya = getattr(self, "laya_engine", None)
-        if laya is None or not getattr(laya, "enabled", False) or not getattr(laya, "_is_available", False):
+    def _think_system1_reflexes(self) -> None:
+        """Process the latest speech/input through System 1 for reflexive actions."""
+        s1_engine = getattr(self, "system1_engine", None)
+        if s1_engine is None or not getattr(s1_engine, "enabled", False) or not (
+            getattr(s1_engine, "is_available", False) or getattr(s1_engine, "_is_available", False)
+        ):
             return
 
         last_speech = self.state.get("last_speech_text", "")
@@ -122,10 +124,10 @@ class DecisionMixin:
             return
 
         # Prevent re-processing the same utterance
-        processed_marker = self.state.get("_laya_last_processed", "")
+        processed_marker = self.state.get("_system1_last_processed", "")
         if processed_marker == last_speech:
             return
-        self.state["_laya_last_processed"] = last_speech
+        self.state["_system1_last_processed"] = last_speech
 
         try:
             # Get visual context if available
@@ -137,34 +139,34 @@ class DecisionMixin:
                     pass
 
             t0 = time.monotonic()
-            decision = laya.decide_with_context(last_speech, visual_context=visual_ctx)
+            decision = s1_engine.decide_with_context(last_speech, visual_context=visual_ctx)
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             if decision is None:
                 return
-            self.state["laya_last_decision"] = decision
-            self.state["laya_last_inference_ms"] = round(
+            self.state["system1_last_decision"] = decision
+            self.state["system1_last_inference_ms"] = round(
                 float(getattr(decision, "inference_ms", None) or elapsed_ms), 2
             )
             if getattr(self, "agent", None) is not None:
                 try:
-                    self.agent._precomputed_laya_decision = (last_speech, decision)
+                    self.agent._precomputed_system1_decision = (last_speech, decision)
                 except Exception:
                     pass
 
             # 1. Emergency → SpinalCord reflex
-            if laya.is_emergency_decision(decision):
+            if s1_engine.is_emergency_decision(decision):
                 spinal = getattr(self, "spinal_cord", None)
                 if spinal and hasattr(spinal, "observe_voice_emergency"):
                     spinal.observe_voice_emergency(decision)
                 else:
                     # Fallback: direct emergency stop via client
                     try:
-                        self.client.push_interaction_event("motor.stop", {"priority": "emergency", "source": "laya"})
+                        self.client.push_interaction_event("motor.stop", {"priority": "emergency", "source": "system1"})
                     except Exception:
                         pass
 
             # 2. Affective event → mood deltas (config-scaled)
-            deltas = laya.get_mood_deltas(decision)
+            deltas = s1_engine.get_mood_deltas(decision)
             for axis, delta in deltas.items():
                 if axis.endswith("_satisfy"):
                     real_axis = axis.replace("_satisfy", "")
@@ -176,34 +178,36 @@ class DecisionMixin:
             # 3. Camera target → curiosity boost
             if decision.target_module == "camera":
                 self.mood.modify("curiosity", 15)
-                self.memory.add_event("Laya detected a camera-related request, boosting curiosity.")
+                self.memory.add_event("System 1 detected a camera-related request, boosting curiosity.")
 
             # 4. Mark urgency in state for other components
-            self.state["laya_last_urgency"] = decision.urgency_score
-            is_urgent = getattr(laya, "is_urgent", None)
+            self.state["system1_last_urgency"] = decision.urgency_score
+            is_urgent = getattr(s1_engine, "is_urgent", None)
             if callable(is_urgent):
                 high_urgency = bool(is_urgent(decision))
             else:
-                laya_cfg = self.config.get("tri_layer", {}).get("laya", {})
-                urgency_cfg = laya_cfg.get("urgency", {}) if isinstance(laya_cfg, dict) else {}
+                s1_cfg = self.config.get("tri_layer", {}).get("system1", {})
+                urgency_cfg = s1_cfg.get("urgency", {}) if isinstance(s1_cfg, dict) else {}
                 threshold = float(urgency_cfg.get("high_threshold", 1.5))
                 high_urgency = float(decision.urgency_score) >= threshold
-            self.state["laya_last_high_urgency"] = high_urgency
-            self.state["laya_last_decision_ts"] = time.time()
-            self.state["laya_last_target"] = decision.target_module
-            self.state["laya_last_affect"] = decision.affective_event
+            self.state["system1_last_high_urgency"] = high_urgency
+            self.state["system1_last_decision_ts"] = time.time()
+            self.state["system1_last_target"] = decision.target_module
+            self.state["system1_last_affect"] = decision.affective_event
 
         except Exception as exc:
-            logger.debug("Laya reflex processing failed: %s", exc)
+            logger.debug("System 1 reflex processing failed: %s", exc)
 
-    def handle_laya_vision_event(self, event_type: str, payload: Dict[str, Any]) -> bool:
-        """Use confident face-emotion events as bounded Laya affect inputs."""
-        laya = getattr(self, "laya_engine", None)
-        if laya is None or not getattr(laya, "enabled", False) or not getattr(laya, "_is_available", False):
+    def handle_system1_vision_event(self, event_type: str, payload: Dict[str, Any]) -> bool:
+        """Use confident face-emotion events as bounded System 1 affect inputs."""
+        s1_engine = getattr(self, "system1_engine", None)
+        if s1_engine is None or not getattr(s1_engine, "enabled", False) or not (
+            getattr(s1_engine, "is_available", False) or getattr(s1_engine, "_is_available", False)
+        ):
             return False
         tri_cfg = self.config.get("tri_layer", {}) if isinstance(self.config.get("tri_layer"), dict) else {}
-        laya_cfg = tri_cfg.get("laya", {}) if isinstance(tri_cfg.get("laya"), dict) else {}
-        affect_cfg = laya_cfg.get("affective", {}) if isinstance(laya_cfg.get("affective"), dict) else {}
+        s1_cfg = tri_cfg.get("system1", {}) if isinstance(tri_cfg.get("system1"), dict) else {}
+        affect_cfg = s1_cfg.get("affective", {}) if isinstance(s1_cfg.get("affective"), dict) else {}
         if not affect_cfg.get("vision_events", True) or not affect_cfg.get("face_emotion_events", True):
             return False
         event_name = str(event_type or "").strip().lower()
@@ -225,30 +229,30 @@ class DecisionMixin:
         cooldown_s = max(0.0, float(affect_cfg.get("vision_event_cooldown_s", 8.0)))
         now = time.time()
         marker = f"{event_name}:{person}:{emotion}"
-        event_lock = getattr(self, "_laya_vision_event_lock", None)
+        event_lock = getattr(self, "_system1_vision_event_lock", None)
         if event_lock is None:
             event_lock = threading.Lock()
-            self._laya_vision_event_lock = event_lock
+            self._system1_vision_event_lock = event_lock
         with event_lock:
-            recent = self.state.get("_laya_vision_event_times", {})
+            recent = self.state.get("_system1_vision_event_times", {})
             last_seen = float(recent.get(marker, 0.0)) if isinstance(recent, dict) else 0.0
             if now - last_seen < cooldown_s:
                 return False
             recent = dict(recent) if isinstance(recent, dict) else {}
             recent[marker] = now
-            self.state["_laya_vision_event_times"] = recent
+            self.state["_system1_vision_event_times"] = recent
 
-        text = self._laya_vision_event_text(event_name, payload, emotion)
+        text = self._system1_vision_event_text(event_name, payload, emotion)
         try:
             visual_context = payload.get("context")
             if isinstance(visual_context, dict):
                 visual_context = visual_context.get("summary", "")
             if not visual_context:
                 visual_context = f"yüz ifadesi: {emotion}" if is_face_event else text
-            decision = laya.decide_with_context(text, visual_context=str(visual_context))
+            decision = s1_engine.decide_with_context(text, visual_context=str(visual_context))
             if decision is None:
                 return False
-            self.state["laya_last_vision_decision"] = {
+            self.state["system1_last_vision_decision"] = {
                 "event_type": event_name,
                 "target": decision.target_module,
                 "target_confidence": decision.module_confidence,
@@ -264,7 +268,7 @@ class DecisionMixin:
                 if float(decision.affect_confidence) < affect_threshold:
                     return False
                 self.mood.apply_affective_event(decision.affective_event)
-                self.state["laya_last_vision_affect"] = {
+                self.state["system1_last_vision_affect"] = {
                     "emotion": emotion,
                     "event": decision.affective_event,
                     "confidence": decision.affect_confidence,
@@ -272,11 +276,11 @@ class DecisionMixin:
                 }
             return True
         except Exception as exc:
-            logger.debug("Laya vision affect processing failed: %s", exc)
+            logger.debug("System 1 vision affect processing failed: %s", exc)
             return False
 
     @staticmethod
-    def _laya_vision_event_text(event_type: str, payload: Dict[str, Any], emotion: str = "") -> str:
+    def _system1_vision_event_text(event_type: str, payload: Dict[str, Any], emotion: str = "") -> str:
         if event_type == "face_emotion":
             return f"Kullanıcının yüz ifadesinde {emotion} duygusu algılandı."
         if event_type == "owner_seen":
