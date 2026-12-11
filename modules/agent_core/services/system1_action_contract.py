@@ -1,4 +1,4 @@
-"""Fail-closed conversion of typed Laya choices into inert action proposals."""
+"""Fail-closed conversion of typed System 1 choices into inert action proposals."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ LIGHT_EFFECTS = (
 _UNSPECIFIED = "unspecified"
 
 
-def get_laya_action_questions() -> Dict[str, Dict[str, Any]]:
+def get_system1_action_questions() -> Dict[str, Dict[str, Any]]:
     """Return finite choice questions; no free-form actuator values are requested."""
     return {
         "action_color": {
@@ -39,7 +39,7 @@ def get_laya_action_questions() -> Dict[str, Dict[str, Any]]:
     }
 
 
-def build_laya_action_proposal(
+def build_system1_action_proposal(
     *,
     target_module: str,
     module_confidence: Any,
@@ -102,7 +102,7 @@ def _choice_answer(answer: Any) -> tuple[Optional[str], Optional[float]]:
     return choice, confidence
 
 
-def bind_laya_action_proposal(
+def bind_system1_action_proposal(
     proposal: Any, request_id: Any
 ) -> Optional[Dict[str, Any]]:
     """Bind an inert proposal to the request that produced it."""
@@ -118,7 +118,7 @@ def bind_laya_action_proposal(
     return bound
 
 
-def validate_laya_action_proposal(
+def validate_system1_action_proposal(
     proposal: Any, *, expected_request_id: Any, policy: Any
 ) -> bool:
     """Validate an exact, request-bound proposal without dispatching it."""
@@ -161,8 +161,8 @@ def _confidence(value: Any) -> Optional[float]:
 __all__ = [
     "LIGHT_COLORS",
     "LIGHT_EFFECTS",
-    "bind_laya_action_proposal",
-    "build_laya_action_proposal",
-    "get_laya_action_questions",
-    "validate_laya_action_proposal",
+    "bind_system1_action_proposal",
+    "build_system1_action_proposal",
+    "get_system1_action_questions",
+    "validate_system1_action_proposal",
 ]
