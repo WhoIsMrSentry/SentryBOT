@@ -1,81 +1,58 @@
-venv
-__pycache__
-/copilot-instructions.md
-/copilot-instructions_en.md
-/copilot-instructions_tr.md
-/arduino_knowledge.md
-/modules_knowledge.md
-sentry.log
-.agents/
-.pytest_cache
-arduino.avr.mega
-modules/notifier/.env
-modules/notifier/config/config.local.yml
-# Local tool ini only. Tracked project ini files such as pytest.ini stay in git.
-*.local.ini
-*.log
-*.db
-urls.txt
-vosk-tr/
-.env
-faces.json
-*.bak
-vendor/esp-bridge-mcp-robot/
-tmp/
-/frontend_knowledge.md
-/backend_knowledge.md
-*.sqlite3
-*.sqlite3-wal
-*.sqlite3-shm
-data/piper_models/**/*.onnx
-data/piper_models/**/*.onnx.json
-modules/speech/models/vosk-en/
-social.sqlite3-shm
-social.sqlite3-wal
-yolov8n.pt
-_codeql_detected_source_root
-.codebase-memory/*
-!.codebase-memory/graph.db.zst
-!.codebase-memory/artifact.json
-vendor/
-*.ps1
-safe_places.json
-.codebase-memory/
-reports/
-.venv
-
-# SentryBOT local/runtime artifacts
-config/*.secrets.env
+# Virtual environments & caches
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 *.pyo
-desktop.ini
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local secrets & overrides
+.env
+.env.local
+*.local.env
+config/*.secrets.env
+modules/system_control/notifier/.env
+modules/system_control/notifier/config/config.local.yml
+modules/notifier/.env
+modules/notifier/config/config.local.yml
+*.local.ini
+arduino/firmware/xMain/local_config.h
+
+# Runtime data, logs & local state
+.sentrybot_state/
+.codebase-memory/
 logs/
-scratch/*.sqlite3
-scratch/*.db
+reports/
+tmp/
+patches/
 data/*.sqlite3
 data/*.sqlite3-*
 data/*.db
 data/*memory*.json
 data/faces.json
+data/voiceprints.*
+data/speaker_id.json
+data/piper_models/**/*.onnx
+data/piper_models/**/*.onnx.json
+scratch/*.sqlite3
+scratch/*.db
+safe_places.json
+sentry.log
+*.log
+*.db
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.bak
+desktop.ini
 
-# SentryBOT local secrets
-.env.local
-*.local.env
-arduino/firmware/esp_bridge/local_config.h
-
-# SentryBOT runtime data/artifacts
-data/*.sqlite3-wal
-data/*.sqlite3-shm
-logs/*.log
-logs/runs/
-.runtime_artifacts_backup/
-
-# Python/cache
-*.pyc
-.pytest_cache/
-.mypy_cache/
-patches/
+# AI workspace / external vendored & hardware design directories
+.agents/
+vendor/
+circuit/
+knowledge/
 
 # Large model weights (downloaded per-machine, never in git)
 models/
@@ -83,18 +60,14 @@ models/
 *.pt
 *.pth
 *.tflite
-# voiceprint / speaker enrollment data
-data/voiceprints.*
-data/speaker_id.json
 
+# Local helper scripts & generated text outputs
+*.ps1
 *.txt
 !modules/ai_provider/config/personalities/**/persona.txt
 !modules/ai_provider/config/personalities/**/urls.txt
+!requirements.txt
 !services/remote_image_server/requirements.txt
-
-#Rag Index
-knowledge/
-circuit/
-
-# Local firmware credentials
-arduino/firmware/xMain/local_config.h
+!services/remote_multimodal_server/requirements.txt
+!services/remote_tts_server/requirements.txt
+!modules/**/requirements.txt
