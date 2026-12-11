@@ -63,7 +63,7 @@ def test_due_budget_blocks_until_interval():
 
 
 def test_sensor_loop_temporarily_boosts_after_recent_high_urgency():
-    class Laya:
+    class System1:
         enabled = True
         high_urgency_threshold = 1.5
         sensor_boost_hz = 5.0
@@ -73,12 +73,12 @@ def test_sensor_loop_temporarily_boosts_after_recent_high_urgency():
         def get_telemetry():
             return {"last_decisions": [{"urgency": 2.0, "timestamp": time.time()}]}
 
-    loop = SensorFeedbackLoop(World(), poll_hz=2.0, laya_engine=Laya())
+    loop = SensorFeedbackLoop(World(), poll_hz=2.0, system1_engine=System1())
     assert loop._current_loop_interval() == 0.2
 
 
 def test_sensor_loop_ignores_stale_high_urgency():
-    class Laya:
+    class System1:
         enabled = True
         high_urgency_threshold = 1.5
         sensor_boost_hz = 5.0
@@ -88,5 +88,5 @@ def test_sensor_loop_ignores_stale_high_urgency():
         def get_telemetry():
             return {"last_decisions": [{"urgency": 2.0, "timestamp": time.time() - 5.0}]}
 
-    loop = SensorFeedbackLoop(World(), poll_hz=2.0, laya_engine=Laya())
+    loop = SensorFeedbackLoop(World(), poll_hz=2.0, system1_engine=System1())
     assert loop._current_loop_interval() == loop.loop_interval

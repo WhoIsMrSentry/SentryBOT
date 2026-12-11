@@ -104,19 +104,19 @@ def test_safety_speech_carries_urgent_tone_by_default():
     assert urgent >= 200, f"safety tone not urgent: {item.tone}"
 
 
-def test_laya_filler_priority_is_between_progress_and_final():
+def test_system1_filler_priority_is_between_progress_and_final():
     arbiter = SpeechArbiter(max_queue_size=3)
-    item_id = arbiter.enqueue_laya_filler("Hemen bakıyorum", language="tr")
+    item_id = arbiter.enqueue_system1_filler("Hemen bakıyorum", language="tr")
 
     assert item_id
     queued = arbiter._queue[0]
-    assert queued.category == "laya_filler"
+    assert queued.category == "system1_filler"
     assert queued.priority > SpeechPriority.PROGRESS
     assert queued.priority > SpeechPriority.FINAL_RESPONSE
     assert queued.max_age_s == 4.0
 
 
-def test_progress_routes_laya_ack_through_priority_queue():
+def test_progress_routes_system1_ack_through_priority_queue():
     arbiter = SpeechArbiter(max_queue_size=3)
     progress = ProgressManager(speech_arbiter=arbiter)
     token = progress.new_request(language="tr")
@@ -127,19 +127,19 @@ def test_progress_routes_laya_ack_through_priority_queue():
     queued = arbiter._queue[0]
     assert queued.text == "Hemen bakıyorum."
     assert queued.language == "tr"
-    assert queued.category == "laya_filler"
+    assert queued.category == "system1_filler"
 
 
-def test_laya_filler_is_selected_before_final_response():
+def test_system1_filler_is_selected_before_final_response():
     arbiter = SpeechArbiter(max_queue_size=4)
     arbiter.enqueue_progress("İşlem sürüyor", cancel_token="turn")
     arbiter.enqueue_final("İşte yanıt", language="tr")
-    arbiter.enqueue_laya_filler("Hemen bakıyorum", language="tr")
+    arbiter.enqueue_system1_filler("Hemen bakıyorum", language="tr")
 
     selected = arbiter._pop_next()
 
     assert selected is not None
-    assert selected.category == "laya_filler"
+    assert selected.category == "system1_filler"
 
 
 

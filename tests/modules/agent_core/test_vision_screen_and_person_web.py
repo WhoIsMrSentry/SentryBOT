@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from modules.agent_core.services.agent import AgentOrchestrator
-from modules.agent_core.services.laya_engine import LayaEngine
+from modules.agent_core.services.system1_engine import System1Engine
 from modules.agent_core.services.memory import EpisodicMemory
 from modules.agent_core.services.progress import ProgressManager
 from modules.agent_core.services.safety_filter import ActionSafetyFilter
@@ -33,9 +33,9 @@ def test_camera_screen_and_person_queries_route_without_2step_cap():
         assert dec.is_direct_command is False
         assert dec.suggested_tool == "ask_vlm_about_scene"
 
-    LayaEngine._instance = None
+    System1Engine._instance = None
     System1CascadeEngine._instance = None
-    cascade = LayaEngine.get_instance(
+    cascade = System1Engine.get_instance(
         {"tri_layer": {"system1": {"backend": "cascade", "enabled": True, "embed": {"enabled": False}}}}
     )
     try:
@@ -95,15 +95,15 @@ def test_native_loop_chains_camera_vlm_then_web_search_for_short_person_query(mo
     agent.progress_manager = ProgressManager()
     agent.speech_arbiter = SpeechArbiter()
     agent._active_progress_token = ""
-    agent._active_laya_request_id = ""
+    agent._active_system1_request_id = ""
     agent.check_survival_drives = lambda: None
     agent._get_active_persona_model = lambda: "sentry:latest"
     agent._check_provider_availability = lambda: None
     agent._get_world_memory_context = lambda _q="": ""
 
-    LayaEngine._instance = None
+    System1Engine._instance = None
     System1CascadeEngine._instance = None
-    agent.laya_engine = LayaEngine.get_instance(
+    agent.system1_engine = System1Engine.get_instance(
         {"tri_layer": {"system1": {"backend": "cascade", "enabled": True, "embed": {"enabled": False}}}}
     )
 

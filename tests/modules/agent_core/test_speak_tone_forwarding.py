@@ -72,7 +72,7 @@ def test_agent_tone_snapshot_falls_back_safely():
     assert agent._current_speech_tone() is None
 
 
-def test_laya_inference_is_recorded_separately_from_model_ttft():
+def test_system1_inference_is_recorded_separately_from_model_ttft():
     agent = AgentOrchestrator.__new__(AgentOrchestrator)
 
     class Decision:
@@ -80,15 +80,15 @@ def test_laya_inference_is_recorded_separately_from_model_ttft():
         target_module = "system2_chat"
         urgency_score = 0.2
 
-    agent._last_laya_fast_path_decision = Decision()
-    trace_id = "test-laya-inference-metric"
+    agent._last_system1_fast_path_decision = Decision()
+    trace_id = "test-system1-inference-metric"
     latency_trace.ensure(trace_id, {"component": "test"})
 
-    agent._record_laya_latency(trace_id)
+    agent._record_system1_latency(trace_id)
 
     events = latency_trace.get(trace_id)["events"]
-    laya_event = next(item for item in events if item["event"] == "laya.inference")
-    assert laya_event["data"] == {
+    s1_event = next(item for item in events if item["event"] == "system1.inference")
+    assert s1_event["data"] == {
         "inference_ms": 17.5,
         "target_module": "system2_chat",
         "urgency": 0.2,
