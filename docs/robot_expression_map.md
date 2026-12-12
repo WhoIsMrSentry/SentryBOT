@@ -4,7 +4,7 @@ Tek referans: bir olay tetiklendiğinde **OLED yüz**, **NeoPixel LED**, **servo
 
 Kaynak CSV: [`robot_expression_map.csv`](robot_expression_map.csv)  
 NeoPixel detay: [`neopixel_event_mapping.csv`](neopixel_event_mapping.csv)  
-Pip upstream: [`vendor/esp-bridge-mcp-robot`](../vendor/esp-bridge-mcp-robot) → `src/modules/espbridge/eyes/`
+Pip göz motoru: `modules/oled_faces/services/eyes/` (upstream `esp-bridge-mcp-robot` uyumlu)
 
 ## Mimari akış
 
@@ -101,23 +101,18 @@ python3 tools/sync_pip_eyes_catalog.py
 
 Config: `modules/oled_faces/config/config.yml` (`emotion:*` keys) + `modules/autonomy/config/config.yml` (`scenes.emotion_*`)
 
-## ESP32 köprü vs Pip
+## ESP32-S3 Tek Kart vs Pip Göz Motoru
 
-| Bileşen | `esp_link` + `arduino/firmware/esp_bridge` | Pip `esp-bridge-mcp-robot` |
-|---------|---------------------------------------------|----------------------------|
-| Rol | Mega UART köprüsü, `/esp/send` HTTP | BLE desk robot, MCP `face` tool |
-| OLED | — | ESP32 veya emülatör |
-| SentryBOT kullanımı | Pi → ESP → Mega NDJSON | Pi I2C OLED (`oled_faces`) |
-
-Bu iki sistem **farklı donanım** içindir; göz motoru kodu paylaşılır, iletişim katmanı paylaşılmaz.
+| Bileşen | `arduino/firmware/xMain` (ESP32-S3 N16R8) | Pip `oled_faces` |
+|---------|--------------------------------------------|------------------|
+| Rol | Hareket, sensör, LEDC servo/buzzer ve yerleşik `GPIO 48` durum NeoPixel'i | RPi I2C SSD1306 göz ifadeleri (`services/eyes/`) |
+| İletişim | Pi ↔ ESP32-S3 Wi-Fi HTTP (`:8080`) / USB Type-C NDJSON | Doğrudan I2C SSD1306 / Gateway `/oled_faces/*` |
 
 ## Güncelleme prosedürü
 
-1. `cd vendor/esp-bridge-mcp-robot && git pull`
-2. `python3 tools/sync_pip_eyes_catalog.py`
-3. Gerekirse upstream-only mood/activity port et → `modules/oled_faces/services/eyes/`
-4. `docs/robot_expression_map.csv` satır ekle/güncelle
-5. `python3 .sentrybot/tools/generate_module_ai_assets.py`
+1. `python3 tools/sync_pip_eyes_catalog.py` (opsiyonel katalog senkronu)
+2. Gerekirse `modules/oled_faces/services/eyes/` içine yeni mood/activity ekle
+3. `docs/robot_expression_map.csv` dosyasını güncelle
 
 ## Manuel tetikleme (otonomi gerekmez)
 

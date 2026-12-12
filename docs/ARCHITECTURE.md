@@ -13,18 +13,21 @@ Aşağıdaki bağlantılara tıklayarak, her modülün kendi iç mantık yapıs�
 | Modül Kategori | Bileşen Adı | Detaylı Mimari Dokümanı | Görevi |
 |---------------|--------------|-------------------------|--------|
 | **Çekirdek** | Gateway | [architecture_gateway.md](../modules/gateway/architecture_gateway.md) | Mikroservisleri ayaklandıran API Bootstrapper |
-| | Autonomy (Brain) | [architecture_autonomy.md](../modules/autonomy/architecture_autonomy.md) | Sense-Think-Act döngüsü, duygu bozunması, LLM kararları |
-| | Arduino Serial | [architecture_arduino_serial.md](../modules/arduino_serial/architecture_arduino_serial.md) | NDJSON seri haberleşme, port polling ve arka plan thread kuyruğu |
-| **Görsel Algı** | VLM Bridge | [architecture_vlm_bridge.md](../modules/vlm_bridge/architecture_vlm_bridge.md) | OpenCV yüz algılama, ORB/FLANN eşleme ve CSRT takip |
-| | Camera | [architecture_camera.md](../modules/camera/architecture_camera.md) | MJPEG publisher stream, düşme anı auto-recovery restart mekanizması |
-| **Ses & Dil** | Speech | [architecture_speech.md](../modules/speech/architecture_speech.md) | Çok kanallı ASR, ses gelişi (DOA) yön hesaplama filtresi |
-| | Wakeword | [architecture_wakeword.md](../modules/wakeword/architecture_wakeword.md) | Sürekli dinleme, trigger sleep/wake timer geçişleri |
-| | Speak (TTS) | [architecture_speak.md](../modules/speak/architecture_speak.md) | Ton/duygu if (happy/sad) hız ayarlaması, Markdown Regex temizliği |
-| | Ollama (LLM) | [architecture_ollama.md](../modules/ollama/architecture_ollama.md) | Pydantic JSON validate try/catch ve XML regex ayrıştırıcı fallback adımları |
-| **Etkileşim** | Interactions | [architecture_interactions.md](../modules/interactions/architecture_interactions.md) | CPU temp, Ağ yükü kural motoru (Rule Engine önceliklendirmesi) |
-| | NeoPixel | [architecture_neopixel.md](../modules/neopixel/architecture_neopixel.md) | 23 Duygu paleti random renk çözümleme, SPI vs Simulator donanım seçimi |
-| | Animate | [architecture_animate.md](../modules/animate/architecture_animate.md) | YAML step parsing, duyguya göre speed hesaplama, thread tabanlı oynatma |
-| | State Manager | [architecture_state_manager.md](../modules/state_manager/architecture_state_manager.md) | Thread-safe Mutex lock'lar veri ezmeyi (`copy.deepcopy`) engelleme |
+| | Agent Core | [architecture_agent_core.md](../modules/agent_core/architecture_agent_core.md) | Tri-Layer orkestratör, System 1 Cascade (Rules + E5 ONNX), ToolRegistry |
+| | Autonomy (Brain) | [architecture_autonomy.md](../modules/autonomy/architecture_autonomy.md) | Sense-Think-Act döngüsü, çift dilli TR/EN companion, duygu bozunması |
+| | Arduino Serial | [architecture_arduino_serial.md](../modules/arduino_serial/architecture_arduino_serial.md) | ESP32-S3 N16R8 Wi-Fi HTTP & USB Type-C NDJSON HAL ve doğrulama sözleşmesi |
+| **Görsel Algı & Ekran** | VLM Bridge | [architecture_vlm_bridge.md](../modules/vlm_bridge/architecture_vlm_bridge.md) | OpenCV yüz algılama/tanıma, kafa takibi ve uzak GPU multimodal köprüsü |
+| | Camera | [architecture_camera.md](../modules/camera/architecture_camera.md) | MJPEG/PiCamera2 yakalama ve otomatik toparlama |
+| | Display | [architecture_display.md](../modules/visual_output/display/architecture_display.md) | Donanımdan bağımsız `DisplaySink` arayüzü ve uzak ComfyUI görsel istemcisi |
+| **Ses & Dil** | Voice (Genel) | [architecture_voice.md](../modules/voice/architecture_voice.md) | AudioRouter, Wakeword, çok dilli STT/TTS ve Speaker ID |
+| | Speech | [architecture_speech.md](../modules/voice/speech/architecture_speech.md) | Çok kanallı ASR, GCC-PHAT ses yön tayini (DoA) |
+| | Wakeword | [architecture_wakeword.md](../modules/voice/wakeword/architecture_wakeword.md) | Sürekli openWakeWord ONNX dinleme |
+| | Speak (TTS) | [architecture_speak.md](../modules/voice/speak/architecture_speak.md) | Piper/uzak TTS, duygulu prosodi, TR/EN dil algılama |
+| | AI Provider | [architecture_ai_provider.md](../modules/ai_provider/architecture_ai_provider.md) | Ollama / Google AI Studio LLM sohbet, PersonaRAG ve akış |
+| **Etkileşim & Çıktı** | Interactions | [architecture_interactions.md](../modules/expression/interactions/architecture_interactions.md) | Olay/sistem yükü kural motoru |
+| | NeoPixel | [architecture_neopixel.md](../modules/visual_output/neopixel/architecture_neopixel.md) | Duygu paleti çözümü ve WS2812B LED animasyonları |
+| | Animate | [architecture_animate.md](../modules/expression/animate/architecture_animate.md) | YAML zaman-kodlu servo sekansları |
+| | State Manager | [architecture_state_manager.md](../modules/system_control/state_manager/architecture_state_manager.md) | Thread-safe kalıcı durum deposu (`state.sqlite3`) |
 
 *(Log, Notifier, Telemetry, Scheduler, OTA gibi basit yardımcı (utility) modüller mimari doküman gerektirmeyecek kadar sadedir, Gateway üzerinden API yansıtırlar).*
 
