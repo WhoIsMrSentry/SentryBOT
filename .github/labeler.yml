@@ -1,142 +1,362 @@
-# Auto-label PRs by changed paths (modules/*)
-# Labels are defined in .github/labels.yml and applied here.
+# Auto-label PRs by changed paths, head branch, and base branch (actions/labeler@v5).
+# Labels must stay synchronized with .github/labels.yml.
 
-"module: animate":
+# Top-level module groups & standalone modules
+"module: agent_core":
   - changed-files:
-      - any-glob-to-any-file: modules/animate/**
-  - head-branch: [".*animate.*"]
+      - any-glob-to-any-file:
+          - modules/agent_core/**
+          - tests/modules/agent_core/**
+  - head-branch: [".*agent[_-]?core.*", ".*system1.*"]
+
+"module: ai_provider":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/ai_provider/**
+          - tests/modules/ai_provider/**
+  - head-branch: [".*ai[_-]?provider.*"]
+
 "module: arduino_serial":
   - changed-files:
-      - any-glob-to-any-file: modules/arduino_serial/**
-  - head-branch: [".*arduino[_-]?serial.*"]
+      - any-glob-to-any-file:
+          - modules/arduino_serial/**
+          - tests/modules/arduino_serial/**
+  - head-branch: [".*arduino[_-]?serial.*", ".*esp[_-]?http.*"]
+
+"module: autonomy":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/autonomy/**
+          - tests/modules/autonomy/**
+  - head-branch: [".*autonomy.*"]
+
+"module: camera":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/camera/**
+          - tests/modules/camera/**
+  - head-branch: [".*camera.*"]
+
+"module: cognitive_memory":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/cognitive_memory/**
+          - tests/modules/cognitive_memory/**
+  - head-branch: [".*cognitive[_-]?memory.*", ".*social[_-]?db.*"]
+
+"module: common":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/common/**
+          - tests/modules/common/**
+  - head-branch: [".*common.*"]
+
+"module: expression":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/expression/**
+          - tests/modules/expression/**
+  - head-branch: [".*expression.*"]
+
+"module: gateway":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/gateway/**
+          - tests/modules/gateway/**
+  - head-branch: [".*gateway.*"]
+
+"module: mcp_client":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/mcp_client/**
+          - tests/modules/mcp_client/**
+  - head-branch: [".*mcp[_-]?client.*"]
+
+"module: mcp_server":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/mcp_server/**
+          - tests/modules/mcp_server/**
+  - head-branch: [".*mcp[_-]?server.*"]
+
+"module: runtime_console":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/runtime_console/**
+          - tests/modules/runtime_console/**
+  - head-branch: [".*runtime[_-]?console.*", ".*tui.*"]
+
+"module: system_control":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/**
+          - tests/modules/system_control/**
+  - head-branch: [".*system[_-]?control.*"]
+
+"module: visual_output":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/visual_output/**
+          - tests/modules/visual_output/**
+  - head-branch: [".*visual[_-]?output.*"]
+
+"module: vlm_bridge":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/vlm_bridge/**
+          - tests/modules/vlm_bridge/**
+  - head-branch: [".*(vision|vlm)[_-]?bridge.*"]
+
+"module: voice":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/voice/**
+          - tests/modules/voice/**
+  - head-branch: [".*voice.*"]
+
+# Expression sub-modules
+"module: animate":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/expression/animate/**
+          - tests/modules/expression/animate/**
+  - head-branch: [".*animate.*"]
+
+"module: interactions":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/expression/interactions/**
+          - tests/modules/expression/interactions/**
+  - head-branch: [".*interactions.*"]
+
+"module: piservo":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/expression/piservo/**
+          - tests/modules/expression/piservo/**
+  - head-branch: [".*piservo.*"]
+
+"module: semantic":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/expression/semantic/**
+          - tests/modules/expression/semantic/**
+  - head-branch: [".*semantic.*"]
+
+# Runtime console sub-modules
+"module: logwrapper":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/runtime_console/logwrapper/**
+          - tests/modules/runtime_console/logwrapper/**
+  - head-branch: [".*logwrapper.*"]
+
+# System control sub-modules
+"module: config_center":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/config_center/**
+          - tests/modules/system_control/config_center/**
+  - head-branch: [".*config[_-]?center.*"]
+
+"module: diagnostics":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/diagnostics/**
+          - tests/modules/system_control/diagnostics/**
+  - head-branch: [".*diagnostics.*"]
+
+"module: notifier":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/notifier/**
+          - tests/modules/system_control/notifier/**
+  - head-branch: [".*notifier.*"]
+
+"module: scheduler":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/scheduler/**
+          - tests/modules/system_control/scheduler/**
+  - head-branch: [".*scheduler.*"]
+
+"module: state_manager":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/state_manager/**
+          - tests/modules/system_control/state_manager/**
+  - head-branch: [".*state[_-]?manager.*"]
+
+"module: telemetry":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/system_control/telemetry/**
+          - tests/modules/system_control/telemetry/**
+  - head-branch: [".*telemetry.*"]
+
+# Visual output sub-modules
+"module: display":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/visual_output/display/**
+          - tests/modules/visual_output/display/**
+  - head-branch: [".*display.*", ".*comfy.*", ".*image[_-]?gen.*"]
+
+"module: neopixel":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/visual_output/neopixel/**
+          - tests/modules/visual_output/neopixel/**
+  - head-branch: [".*neopixel.*"]
+
+"module: oled_faces":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/visual_output/oled_faces/**
+          - tests/modules/visual_output/oled_faces/**
+  - head-branch: [".*oled[_-]?faces.*"]
+
+# Voice sub-modules
+"module: speak":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/voice/speak/**
+          - tests/modules/voice/speak/**
+  - head-branch: [".*speak(?!er).*"]
+
+"module: speaker_id":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/voice/speaker_id/**
+          - tests/modules/voice/speaker_id/**
+  - head-branch: [".*speaker[_-]?id.*"]
+
+"module: speech":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/voice/speech/**
+          - tests/modules/voice/speech/**
+  - head-branch: [".*speech.*"]
+
+"module: wakeword":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/voice/wakeword/**
+          - tests/modules/voice/wakeword/**
+  - head-branch: [".*wakeword.*"]
+
+# Remote GPU services
+"service: remote_image_server":
+  - changed-files:
+      - any-glob-to-any-file:
+          - services/remote_image_server/**
+  - head-branch: [".*remote[_-]?image.*", ".*comfy.*", ".*image[_-]?server.*"]
+
+"service: remote_multimodal_server":
+  - changed-files:
+      - any-glob-to-any-file:
+          - services/remote_multimodal_server/**
+  - head-branch: [".*remote[_-]?multimodal.*"]
+
+"service: remote_tts_server":
+  - changed-files:
+      - any-glob-to-any-file:
+          - services/remote_tts_server/**
+  - head-branch: [".*remote[_-]?tts.*"]
+
+# Arduino / ESP32-S3 firmware
 "module: arduino":
   - changed-files:
       - any-glob-to-any-file: arduino/**
-  - head-branch: [".*arduino.*"]
+  - head-branch: [".*arduino.*", ".*esp32.*"]
+
 "module: arduino/firmware":
   - changed-files:
       - any-glob-to-any-file: arduino/firmware/**
-  - head-branch: [".*arduino[_/-]?firmware.*"]
+  - head-branch: [".*arduino[_/-]?firmware.*", ".*esp32.*"]
+
 "module: arduino/firmware/xMain":
   - changed-files:
       - any-glob-to-any-file: arduino/firmware/xMain/**
-  - head-branch: [".*xMain.*"]
+  - head-branch: [".*xMain.*", ".*esp32.*", ".*s3.*"]
+
 "module: arduino/ir":
   - changed-files:
-      - any-glob-to-any-file: arduino/**/ir*/**
-      - any-glob-to-any-file: arduino/**/*ir*.*
+      - any-glob-to-any-file:
+          - arduino/**/*[Ii]r*
+          - arduino/**/ir*/**
   - head-branch: [".*\bir\b.*", ".*irmenu.*"]
+
 "module: arduino/imu":
   - changed-files:
-      - any-glob-to-any-file: arduino/**/imu/**
-      - any-glob-to-any-file: arduino/**/*imu*.*
+      - any-glob-to-any-file:
+          - arduino/**/*[Ii]mu*
+          - arduino/**/imu/**
   - head-branch: [".*imu.*"]
-"module: arduino/tools":
-  - changed-files:
-      - any-glob-to-any-file: arduino/tools/**
-  - head-branch: [".*arduino[_/-]?tools.*"]
 
-# Generic repo-area labels for PR classification
-"area: docs":
-  - changed-files:
-      - any-glob-to-any-file: docs/**
-      - any-glob-to-any-file: "**/*.md"
-  - head-branch: [".*docs.*"]
+# Repo areas, branch targets, and PR types
 "area: ci":
   - changed-files:
-      - any-glob-to-any-file: .github/**
-      - any-glob-to-any-file: ci/**
-  - head-branch: [".*ci.*"]
-"module: calibration":
-  - changed-files:
-      - any-glob-to-any-file: modules/calibration/**
-  - head-branch: [".*calibration.*"]
-"module: autonomy":
-  - changed-files:
-      - any-glob-to-any-file: modules/autonomy/**
-  - head-branch: [".*autonomy.*"]
-"module: camera":
-  - changed-files:
-      - any-glob-to-any-file: modules/camera/**
-  - head-branch: [".*camera.*"]
-"module: config_center":
-  - changed-files:
-      - any-glob-to-any-file: modules/config_center/**
-  - head-branch: [".*config[_-]?center.*"]
-"module: diagnostics":
-  - changed-files:
-      - any-glob-to-any-file: modules/diagnostics/**
-  - head-branch: [".*diagnostics.*"]
-"module: gateway":
-  - changed-files:
-      - any-glob-to-any-file: modules/gateway/**
-  - head-branch: [".*gateway.*"]
-"module: hardware":
-  - changed-files:
-      - any-glob-to-any-file: modules/hardware/**
-  - head-branch: [".*hardware.*"]
-"module: interactions":
-  - changed-files:
-      - any-glob-to-any-file: modules/interactions/**
-  - head-branch: [".*interactions.*"]
-"module: logwrapper":
-  - changed-files:
-      - any-glob-to-any-file: modules/logwrapper/**
-  - head-branch: [".*logwrapper.*"]
-"module: mutagen":
-  - changed-files:
-      - any-glob-to-any-file: modules/mutagen/**
-  - head-branch: [".*mutagen.*"]
-"module: neopixel":
-  - changed-files:
-      - any-glob-to-any-file: modules/neopixel/**
-  - head-branch: [".*neopixel.*"]
-"module: notifier":
-  - changed-files:
-      - any-glob-to-any-file: modules/notifier/**
-  - head-branch: [".*notifier.*"]
-"module: ollama":
-  - changed-files:
-      - any-glob-to-any-file: modules/ollama/**
-  - head-branch: [".*ollama.*"]
-"module: ota":
-  - changed-files:
-      - any-glob-to-any-file: modules/ota/**
-  - head-branch: [".*ota.*"]
-"module: piservo":
-  - changed-files:
-      - any-glob-to-any-file: modules/piservo/**
-  - head-branch: [".*piservo.*"]
-"module: scheduler":
-  - changed-files:
-      - any-glob-to-any-file: modules/scheduler/**
-  - head-branch: [".*scheduler.*"]
-"module: speak":
-  - changed-files:
-      - any-glob-to-any-file: modules/speak/**
-  - head-branch: [".*speak.*"]
-"module: speech":
-  - changed-files:
-      - any-glob-to-any-file: modules/speech/**
-  - head-branch: [".*speech.*"]
-"module: state_manager":
-  - changed-files:
-      - any-glob-to-any-file: modules/state_manager/**
-  - head-branch: [".*state[_-]?manager.*"]
-"module: telemetry":
-  - changed-files:
-      - any-glob-to-any-file: modules/telemetry/**
-  - head-branch: [".*telemetry.*"]
-"module: vlm_bridge":
-  - changed-files:
-      - any-glob-to-any-file: modules/vlm_bridge/**
-  - head-branch: [".*(vision|vlm)[_-]?bridge.*"]
+      - any-glob-to-any-file:
+          - .github/**
+          - .agents/**
+          - tools/ci/**
+          - pyproject.toml
+          - requirements.txt
+  - head-branch: ["^ci[-/].*"]
 
-# Label PRs targeting dev branch
+"area: config":
+  - changed-files:
+      - any-glob-to-any-file:
+          - config/**
+          - deploy/**
+          - .env.example
+  - head-branch: ["^config[-/].*"]
+
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/**
+          - AGENTS.md
+          - "**/*.md"
+  - head-branch: ["^docs[-/].*", ".*docs.*"]
+
+"area: hardware":
+  - changed-files:
+      - any-glob-to-any-file:
+          - 3d_Print/**
+          - arduino/**
+  - head-branch: [".*hardware.*", ".*3d[_-]?print.*", ".*pcb.*"]
+
+"area: scripts":
+  - changed-files:
+      - any-glob-to-any-file:
+          - apps/**
+          - scripts/**
+          - tools/**
+  - head-branch: [".*scripts.*", ".*tools.*"]
+
+"area: tests":
+  - changed-files:
+      - any-glob-to-any-file:
+          - tests/**
+          - services/*/tests/**
+  - head-branch: ["^test[s]?[-/].*"]
+
 "target: dev":
   - base-branch: ["^dev$"]
 
-# Label feature PRs by branch name prefix (e.g., feat-...)
+"target: main":
+  - base-branch: ["^main$"]
+
+"type: bug":
+  - head-branch: ["^fix[-/].*", "^bugfix[-/].*", "^hotfix[-/].*"]
+
+"type: chore":
+  - head-branch: ["^chore[-/].*"]
+
 "type: feature":
   - head-branch: ["^feat[-/].*", "^feature[-/].*"]
 
+"type: refactor":
+  - head-branch: ["^refactor[-/].*", "^cleanup[-/].*"]
