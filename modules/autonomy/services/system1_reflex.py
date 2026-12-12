@@ -19,21 +19,33 @@ from typing import Any, Dict
 
 logger = logging.getLogger("autonomy.system1_reflex")
 
-# Original constants preserved for backward compatibility
-THINKING_FILLERS_TR = [
+try:
+    from modules.agent_core.services.system1_engine import (
+        THINKING_FILLERS_EN as _ENGINE_FILLERS_EN,
+        THINKING_FILLERS_TR as _ENGINE_FILLERS_TR,
+    )
+except Exception:  # pragma: no cover - defensive fallback if agent_core absent
+    _ENGINE_FILLERS_EN = []
+    _ENGINE_FILLERS_TR = []
+
+# Preserve legacy static phrases alongside canonical System1Engine phrases so
+# callers and tests remain consistent whether delegated or falling back.
+THINKING_FILLERS_TR = list(dict.fromkeys([
+    *_ENGINE_FILLERS_TR,
     "Hmm...",
     "Hemen bakıyorum...",
     "Bir düşüneyim...",
     "Hımm, anladım...",
     "Bakalım...",
-]
+]))
 
-THINKING_FILLERS_EN = [
+THINKING_FILLERS_EN = list(dict.fromkeys([
+    *_ENGINE_FILLERS_EN,
     "Hmm...",
     "Let me check...",
     "Thinking...",
     "One second...",
-]
+]))
 
 
 class System1ReflexEngine:
