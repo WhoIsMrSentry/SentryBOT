@@ -40,7 +40,7 @@
   description: "Changes in modules/runtime_console (TUI v2, logwrapper)"
 - name: "module: system_control"
   color: "9467bd"
-  description: "Changes in modules/system_control (config_center, diagnostics, notifier, scheduler, state_manager, telemetry)"
+  description: "Changes in modules/system_control (config, diagnostics, notifier, scheduler, state, telemetry)"
 - name: "module: visual_output"
   color: "d73027"
   description: "Changes in modules/visual_output (display, neopixel, oled_faces)"
