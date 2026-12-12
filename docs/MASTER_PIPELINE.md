@@ -5,8 +5,8 @@
 > **Yazar:** Kıdemli Teknik Dokümantasyon Uzmanı & Yazılım Mimarı  
 > **Kapsam:** 14 Otonom Mikroservis, Donanım HAL, Bilişsel Katmanlar ve 7 Kapalı Geri Besleme Döngüsü  
 > **Görsel Mimari Şemaları:**  
-> - 🇹🇷 **Türkçe Vektörel Şema:** [docs/master_pipeline_tr.svg](file:///c:/Users/emohi/Desktop/Project SentryBOT V5/docs/master_pipeline_tr.svg) ([Kaynak .dot](file:///c:/Users/emohi/Desktop/Project SentryBOT V5/docs/master_pipeline_tr.dot))  
-> - 🌐 **İngilizce Vektörel Şema:** [docs/master_pipeline.svg](file:///c:/Users/emohi/Desktop/Project SentryBOT V5/docs/master_pipeline.svg) ([Kaynak .dot](file:///c:/Users/emohi/Desktop/Project SentryBOT V5/docs/master_pipeline.dot))
+> - 🇹🇷 **Türkçe Vektörel Şema:** [docs/assets/master_pipeline_tr.svg](assets/master_pipeline_tr.svg) ([Kaynak .dot](assets/master_pipeline_tr.dot))  
+> - 🌐 **İngilizce Vektörel Şema:** [docs/assets/master_pipeline.svg](assets/master_pipeline.svg) ([Kaynak .dot](assets/master_pipeline.dot))
 
 ---
 
@@ -188,9 +188,9 @@ Sistemin dış dünyaya ve kullanıcı arayüzlerine açılan tek merkezi giriş
 Sistemin nihai karar vericisi ve bilişsel orkestratörüdür.
 - **`Tri-Layer Decision Engine` (`agent_fast_path.py`)**:
   - **Katman 1: Refleks (<50ms):** Donanım sensörlerinden gelen acil engeller, düşme tehlikesi veya çarpma durumunda motorları doğrudan durduran refleks devresi.
-  - **Katman 2: Taktik (50-300ms):** Yüze odaklanma, ses yönüne (DoA) kafa çevirme, OLED göz ifadesi ve LAYA sosyal dolgu üretimi.
+  - **Katman 2: Taktik (50-300ms):** Yüze odaklanma, ses yönüne (DoA) kafa çevirme, OLED göz ifadesi ve System 1 sosyal dolgu üretimi.
   - **Katman 3: Stratejik (>300ms):** LLM muhakemesi, araç çağırma (Tool Calling), uzun süreli hafıza sorgulama ve planlama.
-- **`LAYA Engine` (`services/laya_engine.py`)**: LLM düşünürken kullanıcının sessizlikten sıkılmaması için duruma uygun anlık Türkçe empatik dolgular üretir ("Hmm, bir saniye bakıyorum...").
+- **`System1Engine` (`services/system1_engine.py`)**: LLM düşünürken kullanıcının sessizlikten sıkılmaması için duruma uygun anlık Türkçe empatik dolgular üretir ("Hmm, bir saniye bakıyorum...").
 - **`ActionArbiter & SpeechArbiter`**: Motor ve konuşma eylemleri arasında mutex kilidi sağlayarak iki farklı servisin aynı anda zıt yönlere komut vermesini engeller.
 - **`SafetyFilter`**: Çıkış komutlarının hız ve açı sınırlarını denetler.
 - **`HardwareTools`**: LLM'in `kamera_cek()`, `kafa_cevir()`, `isik_yak()` gibi araçları çağırmasını sağlayan arayüz.
@@ -307,7 +307,7 @@ sequenceDiagram
 1. **Fiziksel Eylem:** Kullanıcı masadaki RC522 RFID okuyucuya kişisel kartını yaklaştırır.
 2. **HAL Okuma:** `modules.arduino_serial` kart UID'sini okur ve Gateway üzerinden `modules.cognitive_memory`'ye iletir.
 3. **Bellek Eşleme:** `RelationshipMemory` bu UID'nin "Ahmet" kullanıcısına ait olduğunu ve arkadaşlık seviyesinin "Yüksek" olduğunu doğrular.
-4. **Biliş & İfade:** `agent_core (LAYA)` ve `expression` Ahmet'e özel bir selamlama başlatır: OLED gözler neşeyle kısılır, NeoPixel yeşil yanar ve TTS "Hoş geldin Ahmet, seni tekrar görmek harika!" der.
+4. **Biliş & İfade:** `agent_core (System 1)` ve `expression` Ahmet'e özel bir selamlama başlatır: OLED gözler neşeyle kısılır, NeoPixel yeşil yanar ve TTS "Hoş geldin Ahmet, seni tekrar görmek harika!" der.
 5. **Kapanış:** Ahmet robota teşekkür eder, ses tanıma kullanıcının varlığını onaylar ve oturum başlar (**döngü kapanır**).
 
 ---
