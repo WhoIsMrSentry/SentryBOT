@@ -16,41 +16,34 @@
 [![Open PRs](https://img.shields.io/github/issues-pr/WhoIsMrSentry/SentryBOT)](https://github.com/WhoIsMrSentry/SentryBOT/pulls)
 [![Closed PRs](https://img.shields.io/github/issues-pr-closed/WhoIsMrSentry/SentryBOT)](https://github.com/WhoIsMrSentry/SentryBOT/pulls?q=is%3Apr+is%3Aclosed)
 
-SentryBOT; Raspberry Pi 5 + Arduino tabanlı, modüler bir yoldaş robot ve servis mimarisidir. Tüm yetenekler bağımsız modüller hâlinde tasarlanır, tek bir Gateway üzerinden tek porttan API olarak sunulur. Donanım kontrolü Arduino ile yapılırken; konuşma tanıma/TTS, LED animasyonları, kamera ve LLM/RAG gibi fonksiyonlar Pi5 üzerinde mikro servisler olarak çalışır.
+SentryBOT; **Raspberry Pi 5** + tek kartlı **ESP32-S3-WROOM-1 N16R8** tabanlı, modüler bir yoldaş robot ve mikroservis mimarisidir. Tüm yetenekler bağımsız modüller hâlinde tasarlanır ve tek bir FastAPI Gateway (`:8080`) üzerinden sunulur. Gerçek zamanlı motor, sensör ve durum LED'i kontrolünü ESP32-S3 (`arduino/firmware/xMain`) Wi-Fi HTTP (`esp_http`) veya USB Type-C NDJSON üzerinden üstlenirken; ASR/DoA, TTS, yüz/VLM algısı, LLM orkestrasyonu ve ekran soyutlaması Pi5 üzerinde çalışır. GPU gerektiren görsel üretim (`ComfyUI`), ağır multimodal çıkarım ve uzak TTS işlemleri ise PC yan servislerine (`services/remote_*_server`) köprülenir.
 
 Ana hedefler:
 - Basit, temiz, DryCode odaklı modüller
 - Her modül hem kütüphane (import) hem servis (run) olarak çalışabilir
-- Tüm konfigürasyonlar YAML dosyalarındadır ve gerektiğinde override edilebilir
-- Donanım ağır işlerini Arduino üstlenir; görüntü işleme gibi pahalı işler gerekiyorsa dış istemcilere (PC) köprülenir
+- Tüm konfigürasyonlar YAML dosyalarındadır (`config/agent.yaml` + modül `config/config.yml`) ve ortam değişkenleriyle override edilebilir
+- Alt seviye gerçek zamanlı I/O işlerini tek kartlı ESP32-S3 üstlenir; ağır LLM, VLM ve görsel üretim işleri uzak GPU istemcilerine (PC) köprülenir
 
 
 ## Neler Yeni? (Öne Çıkan Son Geliştirmeler)
 
-- **Tri-Layer Agent Mimarı (agent_core):** Robotun otonom kararları 3 katmanlı (Router/Planner, Uzman Sub-Agent'lar, Ana Persona) bir otonom ajan pipeline'ı ile yönetilir.
-- **Social DB:** Eski JSON tabanlı izole hafızalar tek bir birleşik SQLite veritabanında toplandı. Kişiler, yüzler, ilişkiler, anılar ve ritüeller tek merkezden yönetiliyor.
-- **OLED Faces:** SSD1306 I2C OLED için Pip tarzı prosedürel animasyonlu göz ve yüz ifadeleri eklendi. Duygusal ifadeler robotun durumuyla senkronize edilir.
-- **Gelişmiş Otonomi ve Duygu Motoru (autonomy):** Robotun iç durumu (Mutluluk, Enerji, Merak, Korku) davranışlarını ve NeoPixel ışıklarını otomatik etkiler. Ses geldiğinde kafa çevirme, boşta kalınca iç çekme/etrafı izleme özellikleri aktiftir.
-- **Wakeword Modülü:** OpenWakeWord destekli düşük güçlü arka plan dinleyicisi eklendi.
-- **Semantik Router:** İstekler LLM tabanlı vektör/benzerlik ile en doğru sub-agent'a yönlendirilir.
-- **Common Emotion Vocab:** Tüm modüller ortak bir duygu (emotion) sözlüğünü kullanır; gözler, ışıklar ve ses tonu birbiriyle uyumlu çalışır.
-- Servo sürüşü I2C’ye taşındı (PCA9685, 50 Hz). Açı→mikrosaniye darbe haritalaması konfigüre edilebilir (min/max us).
-- Çift “X‑cross” lazer eklendi: tekli ya da ikisi birden aç/kapa (firmware komut + Pi API).
-- **Tam Yapılandırılmış Çıktı (Structured JSON)**: Ollama artık tüm yanıtlarını düşünce, vokal yanıt ve aksiyon içeren JSON formatında döner.
-- **Sistem-Genel Modül Kontrolü**: Robot kendi modüllerini LLM kararlarıyla çalışma esnasında kapatıp açabilir.
-- **Durum Kalıcılığı**: State Manager, global state'i sqlite/json backend ile restart sonrasında da saklar.
-- **Gateway Güvenliği**: Gateway'e isteğe bağlı API anahtarı ve rol kontrolü eklendi; yazma uçları korunabilir.
-- **VLM Mode Yönetimi**: Görüntü işleme yetenekleri ayrı ayrı açılıp kapatılabilir; pahalı işlemler ihtiyaca göre sınırlandırılır.
-- **Multimodal Animasyon Senkronizasyonu**: Tek YAML akışında servolar, OLED göz ifadeleri ve NeoPixel ışık efektleri zaman uyumlu (time-coded) çalışır.
+- **Tek Kartlı ESP32-S3 N16R8 Geçişi (`arduino/firmware/xMain`):** Eski çift kartlı (`Arduino Mega + esp_bridge`) yapı kaldırıldı; NVS kalıcı ayar, IRAM kesmeleri, yerleşik `GPIO 48` durum NeoPixel LED'i, LEDC servo/buzzer sürücüleri, gömülü S3 cockpit web arayüzü ve `800ms` heartbeat uyumu eklendi.
+- **System 1 Hibrit Cascade (`rules → e5-small ONNX`):** Eski ağır nöral runtime yerine `models/e5-small-onnx` (`multilingual-e5-small`) + `<1ms` deterministik kurallar (`system1_rules`) ile Türkçe/İngilizce niyet yönlendirme ve duygu/aciliyet refleksi sağlandı.
+- **Çift Dilli Companion & Çok Dilli Ses (`autonomy`, `agent_core`, `voice`):** TR/EN dinamik yanıt dili, sahne `text_en` çevirileri, prosodi uyarlaması, `extract_language_signals` fonetik/morfolojik STT puanlayıcısı ve çift mikrofon mesafesi (`0.1051m`) kalibrasyonu eklendi.
+- **Donanımdan Bağımsız Ekran & PC ComfyUI Görsel Üretim (`display` + `remote_image_server`):** Fiziksel ekran donanımından bağımsız `DisplaySink` (`virtual` galeri arka ucu, `/display/*`) ve PC tarafında Ollama ile aynı GPU VRAM'i paylaşan ComfyUI MiniMax H3 servisi (`services/remote_image_server`) eklendi; `agent_core` içine `generate_display_image`, `display_show_text`, `display_clear`, `get_display_status` araçları bağlandı.
+- **Tri-Layer Agent Mimarı (`agent_core`):** Robotun kararları 3 katmanlı (`Router/Planner → Uzman Sub-Agent'lar → Ana Persona`) pipeline, kalıcı `GoalStore` (`sqlite`) ve `DecisionTraceStore` ile yönetilir.
+- **Social DB & Bilişsel Hafıza:** Kişiler, yüzler, ilişkiler, anılar ve ritüeller SQLite + FTS5 + E5 vektör indeksinde yönetilir.
+- **OLED Faces, NeoPixel & Expression Director:** SSD1306 I2C OLED göz ifadeleri, WS2812 NeoPixel şerit efektleri ve kulak servoları tek ortak duygu sözlüğü (`common.emotion_vocab`) üzerinden zaman uyumlu çalışır.
+- **Uzak GPU Yan Servisleri (`services/`):** `remote_image_server` (ComfyUI), `remote_multimodal_server` (uzak VLM/OCR) ve `remote_tts_server` ile RPi5 yükü PC'ye aktarılabilir.
 
 
 ## Mimari Genel Bakış
 
-- Donanım: Raspberry Pi 5 (ana bilgisayar) + Arduino (ör. Mega) kontrol kartı
-- İletişim: Arduino ile NDJSON seri köprü; modüller arası HTTP (FastAPI)
-- Gateway: Tüm modül router’larını tek FastAPI sürecinde birleştirir (varsayılan: 0.0.0.0:8080)
-- Konfigürasyon: Her modül altında `config/config.yml`; merkezi düzenleme için Config Center
-- Loglama: Merkezi log wrapper; dosya + bellek içi halka buffer
+- Donanım: Raspberry Pi 5 (ana bilgisayar) + tek kartlı **ESP32-S3-WROOM-1 N16R8** (`arduino/firmware/xMain`) + isteğe bağlı PC GPU sunucusu
+- İletişim: ESP32-S3 ile Wi-Fi HTTP (`http://sentrybot-2.local:8080`, `esp_http`) veya USB Type-C NDJSON (`serial`); modüller arası HTTP (FastAPI)
+- Gateway: Tüm modül router’larını tek FastAPI sürecinde birleştirir (varsayılan: `0.0.0.0:8080`)
+- Konfigürasyon: Merkezi `config/agent.yaml` ve her modül altında `config/config.yml`; canlı düzenleme için Config Center
+- Loglama: Merkezi log wrapper; dosya + bellek içi halka buffer (`logs/`)
 
 Başlatıcı akış (varsayılan): `sentrybot.py` -> TUI (Control Center) arayüzünü başlatır ve arka planda run_robot.py'yi çalıştırır.
 
@@ -203,12 +196,13 @@ Gateway açıkken tüm modül uçları tek porttadır. Genel sağlık uçları: 
 - Interactions: `/interactions/*` – kural motoru, event tetikleme
 - Speak (TTS): `/speak/*` – say/play
 - Speech (ASR/DoA): `/speech/*` – tanıma başlat/durdur, yön, takip
-- Ollama: `/ollama/*` – chat, persona yönetimi
+- Speaker ID: `/speaker_id/*` – ses izi kaydı, kimlik doğrulama, füzyon
+- Display: `/display/*` – ekran durumu, galeri, görsel üretimi (`remote_image_gen`)
+- Ollama / AI Provider: `/ollama/*` – chat, persona yönetimi
 - PiServo: `/piservo/*` – kulak jestleri
 - Telemetry: `/telemetry/*` – Prometheus `/metrics`, event
 - Diagnostics: `/diagnostics/*` – self-check ve rapor
 - State Manager: `/state/*` – global durum/emotions
-- Scheduler: `/scheduler/*` – iş listesi
 - Scheduler: `/scheduler/*` – iş listesi, dinamik görev ekleme/silme ve sonuç takibi
 - Notifier: `/notify/*` – Telegram/Discord köprüleri
 - Config Center: `/config/*` – YAML okuma/düzenleme, UI
@@ -216,36 +210,19 @@ Gateway açıkken tüm modül uçları tek porttadır. Genel sağlık uçları: 
 Detaylar ve örnek istekler her modülün README’sinde mevcuttur.
 
 
-## Donanım Özeti ve Notlar
+## Donanım Özeti ve Firmware Detayları
 
-- RPi5 ana bilgisayar, Arduino (ör. Mega) USB ile bağlı
-- I2S mikrofon(lar) (stereo önerilir) → Offline ASR ve DoA için
+- RPi5 ana bilgisayar + tek kartlı **ESP32-S3-WROOM-1 N16R8** (`arduino/firmware/xMain`) Wi-Fi HTTP (`:8080`) veya USB Type-C üzerinden bağlı
+- I2S mikrofon(lar) (`0.1051m` çift mikrofon aralığı) → Çok dilli STT ve GCC-PHAT DoA için
 - MAX98357A I2S DAC → hoparlör çıkışı (Speak modülü)
-- WS2812/NeoPixel şerit + Jewel (7) + Stick (16) varsayılan haritalama
-- İki mini servo (kulaklar) → PiServo
-- Kamera: PiCamera2 veya USB Webcam (auto seçimi desteklenir)
-- Görüntü işleme ağır ise bir PC’ye stream + VLM Bridge ile komut köprüleme
+- Yerleşik `GPIO 48` ESP32-S3 durum NeoPixel'i + Pi tarafında WS2812/NeoPixel şerit/Jewel/Stick
+- İki mini kulak servosu → PiServo (GPIO 12/13)
+- Kamera: PiCamera2 / USB Webcam (`camera.enabled` ile kontrol edilir) ve VLM Bridge
+- Gömülü S3 cockpit arayüzü (`arduino/firmware/xMain/index.h`), NVS kalıcı ayarlar (`xNvsStorage.h`), IRAM kesmeli Hall/Ultrasonik, çift LEDC buzzer ve `status_led` / `estop_clear` / `set_servo` / `set_pose` / `stepper` / `laser` / `imu` / `rfid` NDJSON kontratı (`modules/arduino_serial/contract.py`)
 
-
-## Arduino Firmware Özeti ve Donanım Detayları
-
-Arduino tarafı gerçek zamanlı I/O ve hareket kontrolünden sorumludur. NDJSON tabanlı satır‑satır komutlarla çalışır.
-
-- I2C Servo Sürüş (PCA9685)
-	- Frekans: 50 Hz. Kanallar: 0–15 (konfigürasyonla atanır).
-	- Konfig makroları (örnek): `SERVO_USE_PCA9685=1`, `PCA9685_ADDR=0x40`, `SERVO_MIN_US=500`, `SERVO_MAX_US=2500`.
-	- detach/reattach ve tam‑kapat (full‑off) kenar durumları ele alınmıştır.
-- Lazerler (iki adet X‑cross)
-	- Firmware komutu: `{ "cmd":"laser", "id":1|2, "on":true }`, `{ "cmd":"laser", "both":true, "on":true }`, `{ "cmd":"laser", "on":false }`.
-	- Pi tarafı API: `/arduino/laser/one/{1|2}`, `/arduino/laser/both`, `/arduino/laser/off` (gateway altında).
-- LCD 16×1 ekranlar
-	- Donanımsal olarak 8×2 gibi adreslenir; 16 karakterlik satırlar 8+8 olarak yazdırılır (kutucuk sorunu çözülür).
-- Ultrasonik, IMU, PID, Stepper
-	- Komut yüzeyi: `set_servo`, `set_pose(duration)`, `leg_ik`, `stepper(pos/vel/cfg)`, `home/zero`, `pid on/off`, `stand/sit`, `imu_read/cal`, `eeprom save/load`, `tune`, `policy`, `track`, `telemetry_*`, `get_state`, `estop`.
-
-Donanım bağlamaya dair pratik notlar:
-- Pi↔Arduino seviye dönüştürücü yönü doğru olmalı (Pi→LV, Arduino→HV hatları). I2C için pull‑up’lar tek tarafta yeterlidir.
-- PCA9685 beslemesi ve servo güç hattı kalın iletken ve ortak GND ile bağlanmalıdır.
+Pratik güvenlik ve donanım notları:
+- Yerel Wi-Fi kimlik bilgileri `arduino/firmware/xMain/local_config.h` dosyasında tutulur (`.gitignore` kapsamında); şablon için `local_config.h.example` dosyasına bakın.
+- Donanım bağlantıları ve pin haritası detayları için `arduino/firmware/xMain/PCB_AGENT_HANDOFF.md` dosyasına bakın.
 
 
 ## Hızlı API Örnekleri
@@ -269,21 +246,22 @@ Gateway çalışıyorsa tüm uçlar tek porttadır. Aşağıdaki istekler örnek
 
 ## Modüller (Tek Tek)
 
-- **agent_core** (`modules/agent_core`): 3-katmanlı LLM tabanlı otonom zekâ (Router, Sub-agents, Persona) ve epizodik bellek yönetimi.
-- **ai_provider** (`modules/ai_provider`): LLM sohbet, akış ve persona yönetimi uçları.
-- **arduino_serial** (`modules/arduino_serial`): Arduino Mega ile NDJSON seri köprü; servo, stepper, IMU, telemetri, watchdog ve lazer kontrolü (`esp_http` dahil).
-- **autonomy** (`modules/autonomy`): Live Mode; duygu durum yönetimi (`MoodManager`), davranış döngüsü, yoldaş hedef planlama ve VLM algı birleştirme.
+- **agent_core** (`modules/agent_core`): 3-katmanlı LLM tabanlı otonom zekâ (Router, Sub-agents, Persona), System 1 Cascade (`rules + e5-small-onnx`), kalıcı hedef/izleme ve ekran/donanım araçları.
+- **ai_provider** (`modules/ai_provider`): LLM sohbet, akış ve PersonaRAG yönetimi uçları.
+- **arduino_serial** (`modules/arduino_serial`): Tek kartlı ESP32-S3 N16R8 ile Wi-Fi HTTP (`esp_http`) + USB Type-C NDJSON HAL; servo, stepper, IMU, telemetri, watchdog, `status_led`, `estop_clear` ve lazer kontrolü.
+- **autonomy** (`modules/autonomy`): Live Mode; çift dilli TR/EN companion motoru, duygu durumu (`MoodManager`), proaktif planlayıcı, sahip koruması ve VLM algı birleştirme.
 - **camera** (`modules/camera`): PiCamera2/OpenCV arka ucu, MJPEG/snapshot yayını ve IMX500 on-sensor yayın akışı.
-- **cognitive_memory** (`modules/cognitive_memory`): Kişiler, ilişkiler, görülme kayıtları, sohbet geçmişi ve dünya belleği (SQLite + FTS5 RAG).
+- **cognitive_memory** (`modules/cognitive_memory`): Kişiler, ilişkiler, görülme kayıtları, sohbet geçmişi ve dünya belleği (SQLite + FTS5 + E5 vektör RAG).
 - **common** (`modules/common`): Ortak yardımcılar, YAML/konfig yükleyici, HTTP/CB, termal/RAM ve duygu sözlüğü (`emotion_vocab.py`).
-- **expression** (`modules/expression/semantic`, `piservo`, `animate`, `interactions`): Semantik ifade motoru, kulak servoları, zaman-kodlu poz sekansları ve etkileşim kuralları.
+- **expression** (`modules/expression`, `semantic`, `piservo`, `animate`, `interactions`): Semantik ifade hakemi, kulak servoları, zaman-kodlu poz sekansları ve etkileşim kuralları.
 - **gateway** (`modules/gateway`): Ana FastAPI giriş noktası; tüm modül router'larını, `/healthz` ve `/readyz` kontrollerini toplar.
 - **mcp_client** & **mcp_server** (`modules/mcp_client`, `modules/mcp_server`): Dış MCP araç köprüleri ve JSON-RPC/HTTP sunucu arayüzü.
 - **runtime_console** (`modules/runtime_console`, `logwrapper`): Textual TUI kontrol merkezi ve merkezi dosya/halka tampon loglama katmanı.
-- **system_control** (`modules/system_control/state_manager`, `diagnostics`, `telemetry`, `scheduler`, `config_center`, `notifier`): Global durum, tanı, telemetri, zamanlayıcı, konfigürasyon ve bildirim servisleri.
-- **visual_output** (`modules/visual_output/neopixel`, `oled_faces`): WS2812 NeoPixel LED efektleri ve SSD1306 prosedürel OLED göz ifadeleri.
+- **system_control** (`modules/system_control`, `state_manager`, `diagnostics`, `telemetry`, `scheduler`, `config_center`, `notifier`): Global durum, tanı, telemetri, zamanlayıcı, konfigürasyon ve bildirim servisleri.
+- **visual_output** (`modules/visual_output`, `display`, `neopixel`, `oled_faces`): Donanımdan bağımsız `display` soyutlaması + uzak görsel istemcisi, WS2812 NeoPixel LED efektleri ve SSD1306 prosedürel OLED göz ifadeleri.
 - **vlm_bridge** (`modules/vlm_bridge`): Yüz algılama/tanıma (OpenCV), kafa takibi ve uzak GPU multimodal köprüsü.
-- **voice** (`modules/voice/speech`, `speak`, `wakeword`, `speaker_id`): SpeechRecognition ASR/DoA, Piper/pyttsx3 TTS, OpenWakeWord dinleyici ve konuşmacı kimliklendirme.
+- **voice** (`modules/voice`, `speech`, `speak`, `wakeword`, `speaker_id`): SpeechRecognition ASR/DoA, Piper/pyttsx3 TTS, OpenWakeWord dinleyici ve konuşmacı kimliklendirme.
+- **PC Yan Servisleri (`services/`)**: `remote_image_server` (ComfyUI + GPU koordinatörü), `remote_multimodal_server` ve `remote_tts_server`.
 
 
 ## Tipik Senaryolar
@@ -317,7 +295,7 @@ Repo, modül merkezli çalışma akışını destekleyen etiketleme ve yardımc�
 
 - Her modül tek sorumluluk ve küçük bileşenlerden oluşur
 - `x<ModuleName>Service.py` servis başlatıcıdır (app fabrikası + config yükleyici)
-- Dosya yapısı örneği ve kurallar: `.github/copilot-instructions.md`
+- Geliştirme kuralları: `AGENTS.md` ve `.agents/rules/`
 - Konfig değerleri yalnızca YAML’dan okunur; kodda hardcode edilmez
 - Test edilebilirlik ve loglama önceliklidir
 
@@ -333,14 +311,20 @@ Repo, modül merkezli çalışma akışını destekleyen etiketleme ve yardımc�
 - Common: [modules/common/README.md](modules/common/README.md)
 - Camera: [modules/camera/README.md](modules/camera/README.md)
 - VLM Bridge: [modules/vlm_bridge/README.md](modules/vlm_bridge/README.md)
+- Visual Output (Genel): [modules/visual_output/README.md](modules/visual_output/README.md)
+- Display: [modules/visual_output/display/README.md](modules/visual_output/display/README.md)
 - NeoPixel: [modules/visual_output/neopixel/README.md](modules/visual_output/neopixel/README.md)
 - OLED Faces: [modules/visual_output/oled_faces/README.md](modules/visual_output/oled_faces/README.md)
+- Expression (Genel): [modules/expression/README.md](modules/expression/README.md)
 - Interactions: [modules/expression/interactions/README.md](modules/expression/interactions/README.md)
 - PiServo: [modules/expression/piservo/README.md](modules/expression/piservo/README.md)
 - Animate: [modules/expression/animate/README.md](modules/expression/animate/README.md)
+- Voice (Genel): [modules/voice/README.md](modules/voice/README.md)
 - Speak (TTS): [modules/voice/speak/README.md](modules/voice/speak/README.md)
 - Speech (ASR/DoA): [modules/voice/speech/README.md](modules/voice/speech/README.md)
+- Speaker ID: [modules/voice/speaker_id/README.md](modules/voice/speaker_id/README.md)
 - Wakeword: [modules/voice/wakeword/README.md](modules/voice/wakeword/README.md)
+- System Control (Genel): [modules/system_control/README.md](modules/system_control/README.md)
 - State Manager: [modules/system_control/state_manager/README.md](modules/system_control/state_manager/README.md)
 - Telemetry: [modules/system_control/telemetry/README.md](modules/system_control/telemetry/README.md)
 - Scheduler: [modules/system_control/scheduler/README.md](modules/system_control/scheduler/README.md)
@@ -349,6 +333,7 @@ Repo, modül merkezli çalışma akışını destekleyen etiketleme ve yardımc�
 - Config Center: [modules/system_control/config_center/README.md](modules/system_control/config_center/README.md)
 - Runtime Console & Logwrapper: [modules/runtime_console/README.md](modules/runtime_console/README.md), [modules/runtime_console/logwrapper/README.md](modules/runtime_console/logwrapper/README.md)
 - MCP Client & Server: [modules/mcp_client/README.md](modules/mcp_client/README.md), [modules/mcp_server/README.md](modules/mcp_server/README.md)
+- PC Yan Servisleri: [remote_image_server](services/remote_image_server/README.md), [remote_multimodal_server](services/remote_multimodal_server/README.md), [remote_tts_server](services/remote_tts_server/README.md)
 - Operasyonlar (Apps / Scripts / Tools): [apps/README.md](apps/README.md), [scripts/README.md](scripts/README.md), [tools/README.md](tools/README.md)
 
 
