@@ -50,7 +50,7 @@ motion:
   idle_detach_ms: 800
 ```
 
-Robot kafa pan/tilt Arduino Mega PCA9685 kanal 6/9'a; kulaklar RPi 5 GPIO 12/13'e aittir.
+Robot kafa pan/tilt eksenleri tek kartlı ESP32-S3-N16R8 üzerindeki LEDC/PCA9685 çıkışlarına (`xConfig.h`); kulaklar RPi 5 GPIO 12/13'e aittir.
 
 ## İlişkiler
 

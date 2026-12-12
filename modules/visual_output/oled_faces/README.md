@@ -74,3 +74,9 @@ arbiter.claim_oled(source="autonomy", priority=70, ttl_s=3.0)
 ## Durum & Doğrulama
 
 - `PiSsd1306Driver`, `FaceMapper`, `FaceCoordinator`, `EyeEngine`, router Pydantic uçları ve `ExpressionArbiter` kiralama kuralları `tests/modules/visual_output/oled_faces/` altındaki başsız (headless) birim testleriyle doğrulanır (`test_pi_ssd1306_driver.py`, `test_oled_faces_full.py`).
+
+## Upstream Göz Kataloğu Karşılaştırması
+
+- Referans kaynak: [WhoIsMrSentry/esp-bridge-mcp-robot](https://github.com/WhoIsMrSentry/esp-bridge-mcp-robot) (`espbridge/eyes/`)
+- Yerel motor kataloğu `modules/visual_output/oled_faces/services/eyes/` altındadır; `visual_output/neopixel`, `expression/animate` ve `expression/piservo` ile senkron çalışır.
+- İsteğe bağlı karşılaştırma betiği: `git clone --depth 1 https://github.com/WhoIsMrSentry/esp-bridge-mcp-robot.git vendor/esp-bridge-mcp-robot` sonrası `python scripts/assets/sync_pip_eyes_catalog.py`.

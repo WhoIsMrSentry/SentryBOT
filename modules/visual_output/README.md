@@ -1,6 +1,6 @@
 # SentryBOT V5 — Görsel Çıktı Modülü (`modules/visual_output`)
 
-SentryBOT V5'in duygusal durumunu, canlılık hissini, sistem durumunu ve kullanıcı etkileşimlerini dış dünyaya yansıtan birleşik görsel ifade alt sistemidir. SSD1306 OLED ekran üzerindeki biyolojik göz animasyonlarını ve WS2812B NeoPixel RGB LED şeritlerini yönetir.
+SentryBOT V5'in duygusal durumunu, canlılık hissini, sistem durumunu ve görsel çıktılarını dış dünyaya yansıtan birleşik alt sistemdir. SSD1306 OLED yüz animasyonlarını, WS2812B NeoPixel RGB LED şeritlerini ve donanımdan bağımsız robot ekran (`display`) modülünü bir araya getirir.
 
 ---
 
@@ -43,7 +43,13 @@ modules/visual_output/
     │   ├── companion_renderer.py        # wake_spin, emotion_pulse Efektleri
     │   ├── segments.py                  # Baş Halkası & Göğüs LED İzolasyonu
     │   └── driver.py                    # Donanımsal SPI / SimStrip Sürücüsü
-    └── emotions/palette.py              # Duygu -> RGB Renk Dönüştürücüsü
+│   └── emotions/palette.py              # Duygu -> RGB Renk Dönüştürücüsü
+└── display/                             # Donanımdan Bağımsız Ekran & PC Görsel İstemcisi
+    ├── xDisplayService.py               # DisplaySink Yönetimi, Galeri ve Uzak Görsel İşi
+    ├── services/
+    │   ├── sink.py                      # Virtual / Pluggable DisplaySink Arka Uçları
+    │   └── remote_client.py             # RemoteImageClient (PC ComfyUI Sunucu İstemcisi)
+    └── api/router.py                    # /display/* FastAPI Yönlendiricisi (Durum, Galeri, Akış)
 ```
 
 ---
