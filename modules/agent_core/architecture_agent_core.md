@@ -1,7 +1,7 @@
 # Agent Core Modülü Mimari ve Teknik Dokümantasyonu (Cognitive Brain & Decision Orchestrator)
 
 > **Modül:** `modules/agent_core`  
-> **Kapsam:** `services/agent.py`, `services/tri_layer.py`, `services/laya_engine.py`, `services/action_arbiter.py`, `services/speech_arbiter.py`, `services/world_state.py`, `services/progress.py`, `services/slam.py`, `api/`  
+> **Kapsam:** `services/agent.py`, `services/tri_layer.py`, `services/system1_cascade.py`, `services/system1_rules.py`, `services/system1_embed.py`, `services/system1_engine.py`, `services/system1_action_contract.py`, `services/action_arbiter.py`, `services/speech_arbiter.py`, `services/world_state.py`, `services/progress.py`, `services/slam.py`, `api/`  
 > **Tasarım Deseni:** Tri-Layer Cognitive Architecture, Blackboard / World State Pattern, Priority Speech Arbiter, Social Companion FSM  
 > **Varsayılan Port:** Gateway (`:8080`) altında `/agent/*` ve `/chat` olarak sunulur  
 > **Temel Rol:** Algı, hafıza, akıl yürütme, güvenlik denetimi ve fiziksel eylemleri orkestre eden merkezi bilişsel beyin
@@ -18,14 +18,14 @@ Modülün temel sorumlulukları şunlardır:
    - **Katman 1: Hızlı Refleks (<50 ms):** Acil durdurma (E-Stop), ani kullanıcı uyanma selamlaması, ani sese doğru kafa çevirme (reflex gaze) gibi derin LLM gerektirmeyen deterministik refleksler.
    - **Katman 2: Taktik Planlama (50-300 ms):** Araç yürütme (tool execution), engelden kaçınma, kısa diyalog tamamlama ve hızlı durum güncellemeleri.
    - **Katman 3: Stratejik Muhakeme (>300 ms):** Çok adımlı akıl yürütme, derin LLM zincirleri (Chain-of-Thought), uzun vadeli hedef parçalama (`ProgressTracker`) ve kişilik uyumu.
-2. **LAYA Sosyal Yoldaş Motoru (Language Augmented Yielding Agent):**
+2. **System 1 Sosyal Yoldaş ve Refleks Motoru (`System1Engine` & `System1CascadeEngine`):**
    - İnsanlarla etkileşimde robotun mekanik bir komut satırı gibi değil, empatik bir yol arkadaşı gibi davranmasını sağlar.
    - **Dolgu Cümleleri (Latency Fillers):** LLM çıkarımı veya araç yürütmesi 1 saniyeden uzun sürdüğünde robotun garip bir sessizliğe bürünmesini önlemek için konuşma kuyruğuna doğal dolgular (`"Hmm, bir bakayım..."`, `"Hemen kontrol ediyorum..."`) enjekte eder.
 3. **Eylem Güvenlik Denetçisi (`ActionArbiter` & `SafetyFilter`):**
    - LLM tarafından önerilen motor açılarını donanımın fiziksel sınırlarına (`SERVO_BOUNDS`) göre kırpar (clamping). Hız sınırlarını aşan veya birbiriyle çakışan fiziksel eylemleri filtreler.
 4. **Öncelikli Konuşma Hakemi (`SpeechArbiter`):**
    - Konuşma kuyruğunu üç öncelik seviyesinde yönetir:
-     - **Öncelik 1:** LAYA Dolgu Cümlesi (Anında onay).
+     - **Öncelik 1:** System 1 Dolgu Cümlesi (`SYSTEM1_FILLER`, anında onay).
      - **Öncelik 2:** İlerleme Durumu Bilgilendirmesi.
      - **Öncelik 3:** Nihai LLM Yanıtı.
    - Kullanıcı araya girdiğinde (Barge-In) tüm ses kuyruğunu sıfır gecikmeyle temizler ve konuşmayı susturur.
@@ -57,8 +57,8 @@ flowchart TD
     ROUTER -->|Araç / Kısa Yanıt| L2["Katman 2: Tactical Planning (50-300ms)"]:::tri
     ROUTER -->|Derin Akıl Yürütme| L3["Katman 3: Strategic Deliberation (>300ms)"]:::tri
 
-    L3 --> LAYA["LAYA Engine (Dolgu Cümlesi Üret: 'Hmm, bakıyorum...')"]:::orch
-    LAYA -->|"Öncelik 1 (Anında)"| SPK_ARB["SpeechArbiter (Konuşma Kuyruğu)"]:::arbiter
+    L3 --> SYS1["System1Engine (Dolgu Cümlesi Üret: 'Hmm, bakıyorum...')"]:::orch
+    SYS1 -->|"Öncelik 1 (Anında)"| SPK_ARB["SpeechArbiter (Konuşma Kuyruğu)"]:::arbiter
 
     L3 --> LLM["AI Provider / LLM (:8099)"]:::input
     LLM --> PARSER["AgentProviderParser (Yapılandırılmış JSON)"]:::orch
@@ -84,9 +84,9 @@ sequenceDiagram
     actor User as Kullanıcı
     participant Voice as Voice Subsystem (STT/TTS)
     participant Core as AgentOrchestrator
-    participant LAYA as LAYA Engine
+    participant S1 as System1CascadeEngine (Rules + e5-small ONNX)
     participant SpeechArb as SpeechArbiter
-    participant LLM as AI Provider (qwen3.5:9b)
+    participant LLM as AI Provider (sentry:latest / nemotron-3.5-bolt:e4b)
     participant Safety as ActionArbiter & SafetyFilter
     participant HW as Arduino HAL
 
@@ -94,8 +94,8 @@ sequenceDiagram
     Voice->>Core: on_speech_final(text)
     
     Core->>Core: WorldState & Semantic Memory ile İstem Hazırla
-    Core->>LAYA: evaluate_social_filler()
-    LAYA->>SpeechArb: enqueue_filler("Hemen inceliyorum...", priority=1)
+    Core->>S1: decide_with_context() & get_instant_filler()
+    S1->>SpeechArb: enqueue_filler("Hemen inceliyorum...", priority=1)
     SpeechArb->>Voice: speak("Hemen inceliyorum...", tone="curious")
     Note over Voice: Kullanıcı gecikme hissetmez (0.15s içinde dolgu sesi)
 
@@ -142,14 +142,12 @@ Bilişsel yükü ve gecikmeyi dengeleyen yönlendirici:
 
 ---
 
-### 3.3 `LayaEngine` (`services/laya_engine.py`)
+### 3.3 `System1CascadeEngine` & `System1Engine` (`services/system1_cascade.py`, `services/system1_embed.py`, `services/system1_engine.py`)
 
-Sosyal yoldaşlık ve akıcı konuşma motoru:
-- `evaluate_filler(user_text: str, estimated_latency_s: float) -> Optional[str]`:
-  - Eğer tahmini işlem süresi 1.0 saniyeden uzunsa duruma uygun dolgu ifadesi seçer:
-    - Analiz durumu: `"Bir bakayım..."`, `"Hemen inceliyorum..."`
-    - Arama durumu: `"Hafızamı tarıyorum..."`, `"Kontrol ediyorum..."`
-- `yield_turn()`: Kullanıcı konuşmaya başladığında robotun sözünü kesmesini sağlayarak insansı nezaket kuralını uygular.
+System 1 iki kademeli hibrit yönlendirme + politika kabuğu olarak çalışır:
+- **Katman 1 (`system1_rules.py`):** `<1ms` deterministik kural ve regex niyet sınıflandırıcı (acil durdurma, ışık, kafa/hareket, ekran/görsel üretim, kamera).
+- **Katman 2 (`system1_embed.py`):** `models/e5-small-onnx` (`multilingual-e5-small` INT8 ONNX) ile dolaylı Türkçe/İngilizce niyet ve duygu eşleme (`anchors_cache.npz`).
+- **Affect / Filler Politikası (`system1_engine.py`):** Duygu paletleri (`_DEFAULT_AFFECT_PALETTES`), anlık dolgu ifadeleri (`get_instant_filler`, `get_filler_with_affect`), aciliyet/mood deltaları ve telemetri.
 
 ---
 
@@ -164,7 +162,7 @@ Sosyal yoldaşlık ve akıcı konuşma motoru:
 ### 3.5 `SpeechArbiter` (`services/speech_arbiter.py`)
 
 - `enqueue(text: str, priority: int = 3, tone: Optional[str] = None) -> None`:
-  - `priority = 1`: LAYA Dolgusu (Kuyruğun en önüne geçer).
+  - `priority = 1`: System 1 Dolgusu (Kuyruğun en önüne geçer).
   - `priority = 2`: Ara İlerleme Mesajı (`"Kapıya ulaştım..."`).
   - `priority = 3`: Nihai Yanıt.
 - `interrupt() -> None`: Devam eden TTS çıkışını `/speak/stop` ile keser ve bekleyen kuyruğu temizler (`test_speech_interrupt.py`).
@@ -189,7 +187,7 @@ Merkezi durum deposu:
 | `POST` | `/chat` | Kullanıcı ile çok turlu akıllı diyalog | `{"text": "Etrafı tara", "priority": 0}` |
 | `POST` | `/agent/step` | Ajan karar döngüsünü tek bir adım yürütür | `{"input": "Kutuyu bul", "context": {...}}` |
 | `POST` | `/agent/speech/interrupt` | Robotun konuşmasını acil keser (Barge-In) | Yanıt: `{"ok": true, "interrupted": true}` |
-| `GET` | `/agent/status` | Aktif FSM durumu, LAYA modu ve dünya durumunu döner | `{"fsm_state": "idle", "active_speaker": "Emre"}` |
+| `GET` | `/agent/status` | Aktif FSM durumu, System 1 modu ve dünya durumunu döner | `{"fsm_state": "idle", "active_speaker": "Emre"}` |
 | `POST` | `/agent/memory/recall` | TF-IDF anlamsal bellek sorgular | `{"query": "en sevdiğim renk"}` |
 
 ---
@@ -208,10 +206,12 @@ agent_core:
     max_subagents: 3           # Eşzamanlı maksimum alt ajan sınırı
     reflex_keywords: ["dur", "stop", "iptal", "merhaba"]
 
-  laya:
+  system1:
+    backend: cascade
     enabled: true
-    filler_latency_threshold_s: 0.9
-    empathy_level: "high"
+    filler:
+      enabled: true
+      cooldown_s: 12.0
 
   safety:
     enforce_clamping: true

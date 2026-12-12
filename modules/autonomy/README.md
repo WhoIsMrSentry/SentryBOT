@@ -47,7 +47,7 @@ modules/autonomy/
     ├── companion_auto_execute_gate.py # Güvenli Otomatik Yürütme Kapısı
     ├── behavior_composer.py         # Çok Modlu Davranış Bestecisi (ServiceClient kontrat uyumlu)
     ├── behavior_shadow_learner.py   # Deterministik Makro Klonlama (SHA-256)
-    ├── spinal_cord_reflex.py        # Donanım & Laya Acil Refleks Motoru
+    ├── spinal_cord_reflex.py        # Donanım & System 1 Acil Refleks Motoru
     ├── safe_navigation.py           # Güvenli Dinlenme Konumu Hafızası
     ├── owner_person_learning.py     # Sahip/Kişi Öğrenme & RFID Yetki
     ├── companion_lines.py           # Kendiliğinden Spontane Konuşma İfadeleri

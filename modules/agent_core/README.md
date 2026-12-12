@@ -1,6 +1,6 @@
 # SentryBOT V5 — Agent Core Modülü (`modules/agent_core`)
 
-SentryBOT V5'in merkezi bilişsel beyni, karar orkestratörü ve otonom davranış yöneticisidir. Çok katmanlı zekâ mimarisi (Tri-Layer Architecture), LAYA sosyal yoldaş motoru, eylem güvenlik denetçisi (`ActionArbiter`) ve dünya durumu modelini (`WorldState`) tek bir orkestrasyon çatısı altında birleştirir.
+SentryBOT V5'in merkezi bilişsel beyni, karar orkestratörü ve otonom davranış yöneticisidir. Çok katmanlı zekâ mimarisi (Tri-Layer Architecture), hibrit System 1 yönlendirme katmanı (`system1_cascade`: deterministik kurallar + ONNX `e5-small` anlamsal yönlendirici + affect/filler politikası), eylem güvenlik denetçisi (`ActionArbiter`) ve dünya durumu modelini (`WorldState`) tek bir orkestrasyon çatısı altında birleştirir.
 
 ---
 
@@ -38,7 +38,11 @@ modules/agent_core/
 └── services/                         # Bilişsel ve Eylemsel Servisler
     ├── agent.py                      # AgentOrchestrator (Merkezi Karar Döngüsü)
     ├── tri_layer.py                  # Tri-Layer Router (Refleks, Taktik, Stratejik)
-    ├── laya_engine.py                # LAYA Sosyal Yoldaş & Dolgu Cümlesi Motoru
+    ├── system1_cascade.py            # System 1 Cascade (Rules → e5-small ONNX → Fallback)
+    ├── system1_rules.py              # <1ms Deterministik Refleks ve Niyet Kuralları
+    ├── system1_embed.py              # ONNX INT8 multilingual-e5-small Anlamsal Yönlendirici
+    ├── system1_engine.py             # System 1 Affect Paletleri, Dolgu Cümleleri ve Eşik Kabuğu
+    ├── system1_action_contract.py    # System 1 Doğrulanmış İstek-Bağlı Aksiyon Önerisi Kontratı
     ├── action_arbiter.py             # Eylem Eşzamanlılık ve Kaynak Hakemi
     ├── safety_filter.py              # Donanım Açı ve Hız Güvenlik Kırpıcısı (Clamping)
     ├── speech_arbiter.py             # Öncelikli Konuşma Kuyruğu & Barge-In
@@ -46,7 +50,7 @@ modules/agent_core/
     ├── progress.py                   # Çok Adımlı Hedef İlerleme Takibi (TR/EN)
     ├── semantic_index.py             # TF-IDF Anlamsal Epizodik Bellek Arama
     ├── slam.py                       # 2D Grid Haritalama ve A* Yol Bulucu
-    └── tools/                        # Ajan Araçları (Hareket, Algı, Donanım)
+    └── tools/                        # Ajan Araçları (Hareket, Algı, Donanım, Ekran/Görsel)
 ```
 
 ---

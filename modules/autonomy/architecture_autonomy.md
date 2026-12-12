@@ -23,7 +23,7 @@ Modülün temel sorumlulukları şunlardır:
 4. **Algı Paylaşımı & İşçi Havuzu (`PerceptionContextMixin`, `VisionMixin`, `DecisionMixin`):**
    - `get_visual_context()` ve `get_person_memory()` çağrıları kısa TTL önbelleği (`_get_cached_visual_context`, `_get_cached_person_memory`) ile aynı tick içinde paylaşılır; `step_event` ve `ReflectionPlanner` yavaş G/Ç işlemleri `_worker_executor` üzerinden `_memory_write_lock` tutulmadan yürütülür.
 5. **Güvenli Otonom Hareket & Kalıcılık (`SpinalCordReflexEngine`, `TopomapMotionExecutor`, `SafeNavigationMemory`, `OwnerPersonLearning`, `CloudBackupSync`):**
-   - `SpinalCordReflexEngine` hem donanım olaylarında hem Laya sesli acil durum kararlarında motor durdurmayı tetikler.
+   - `SpinalCordReflexEngine` hem donanım olaylarında hem System 1 sesli acil durum kararlarında motor durdurmayı tetikler.
    - `TopomapMotionExecutor`, `SafeNavigationMemory` ve `OwnerPersonLearning` yolları repo köküne göre çözer ve `storage_utils.atomic_write_json` ile kilitli atomik yazım yapar (`stepper` modu varsayılan `'pos'`). `CloudBackupSync` SQLite dosyalarını `sqlite3.Connection.backup()` ile sıcak yedekler.
 
 ---
@@ -106,7 +106,7 @@ sequenceDiagram
 
 ### 3.2 `MoodManager` (`services/mood.py`)
 
-- `RLock` korumalı `snapshot()`, `modify(mood, delta)`, `satisfy_need(need, amount)`, `apply_affective_event(event)`, `apply_laya_decision(decision)`, `get_risk_and_safety()`.
+- `RLock` korumalı `snapshot()`, `modify(mood, delta)`, `satisfy_need(need, amount)`, `apply_affective_event(event)`, `apply_system1_decision(decision)`, `get_risk_and_safety()`.
 
 ---
 
@@ -127,7 +127,7 @@ sequenceDiagram
 
 | Metot | Uç Nokta | Açıklama | Örnek Yanıt / Parametreler |
 |---|---|---|---|
-| `GET` | `/autonomy/state` | Kilitli derin kopya `brain.state` ve `telemetry` (`laya_latency_ms`, `agent_latency_ms`, `worker.stalled`) | `{"is_bored": false, "telemetry": {"worker": {"stalled": false}}}` |
+| `GET` | `/autonomy/state` | Kilitli derin kopya `brain.state` ve `telemetry` (`system1_latency_ms`, `agent_latency_ms`, `worker.stalled`) | `{"is_bored": false, "telemetry": {"worker": {"stalled": false}}}` |
 | `GET` | `/autonomy/mood` | Thread-safe `mood.snapshot()` | `{"happiness": 50, "energy": 100, "fear": 0}` |
 | `GET` | `/autonomy/needs` | Yoldaş ihtiyaç anlık görüntüsü | `{"dominant_need": "balance", "risk": 0.0, "safety_level": 1.0}` |
 | `GET` | `/autonomy/living-needs` | Homeostatik canlı ihtiyaç durumu | `{"risk": 0.0, "safety_level": 1.0, "scores": {...}}` |
