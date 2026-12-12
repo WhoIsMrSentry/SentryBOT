@@ -12,9 +12,7 @@ Bu proje moduler servis mimarisi ve DryCode prensiplerini izler.
 1. Depoyu klonlayin ve bir sanal ortam olusturun.
 2. Bagimliliklari `install_all_requirements.py` veya `install_all_requirements.sh` ile kurun.
 3. Gateway'i lokal calistirin:
-   - `python run_robot.py`
-4. Istege bagli VS Code gorevi:
-   - `Run Gateway server (platform)`
+   - `python scripts/run_robot.py` (veya TUI ile `python sentrybot.py`)
 
 ## Branch ve Commit Kurallari
 - `dev` dalindan yeni feature branch acin.
@@ -25,8 +23,8 @@ Bu proje moduler servis mimarisi ve DryCode prensiplerini izler.
 - DryCode uygulayin: tekrar etmeyin, kodu sade tutun.
 - Dosyalar tek sorumluluk tasimali, fonksiyonlar kisa olmali.
 - Her modul hem import edilebilir kutuphane hem calistirilabilir servis olmali.
-- Varsayilanlar `config/config.yml` icinde olmali; runtime degerleri hardcode edilmemeli.
-- Davranis degisiklikleri icin test ekleyin veya testleri guncelleyin.
+- Varsayilanlar `config/config.yml` veya `config/agent.yaml` icinde olmali; runtime degerleri hardcode edilmemeli.
+- Degisiklik yapmadan once ilgili testleri ekleyin veya guncelleyin.
 
 ## Arduino Komut Kontrati (Zorunlu)
 Degisiklik Arduino'ya komut gonderiyorsa:

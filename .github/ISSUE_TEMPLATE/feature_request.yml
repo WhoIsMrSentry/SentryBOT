@@ -1,6 +1,6 @@
 name: Ozellik talebi
 description: Yeni bir yetenek veya iyilestirme oner
-labels: [enhancement]
+labels: ["type: enhancement"]
 body:
   - type: textarea
     id: problem

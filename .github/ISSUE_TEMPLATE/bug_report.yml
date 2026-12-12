@@ -1,6 +1,6 @@
 name: Hata bildirimi
 description: SentryBOT icin tekrar edilebilir bir hata bildir
-labels: [bug]
+labels: ["type: bug"]
 body:
   - type: textarea
     id: summary
@@ -15,7 +15,7 @@ body:
     id: module
     attributes:
       label: Etkilenen modul
-      description: Ornek: modules/speech, modules/arduino_serial
+      description: "Ornek: modules/voice/speech, modules/visual_output/display, arduino/firmware/xMain"
       placeholder: modules/<name>
     validations:
       required: true

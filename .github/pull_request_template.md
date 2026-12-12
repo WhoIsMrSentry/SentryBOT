@@ -9,10 +9,10 @@ Ne değişti ve neden değişti?
 - [ ] Test güncellemesi
 
 ## Etkilenen modüller
-Etkilenen yolları yazın (örnek: `modules/speech`, `modules/arduino_serial`).
+Etkilenen yolları yazın (örnek: `modules/voice/speech`, `modules/visual_output/display`, `services/remote_image_server`, `arduino/firmware/xMain`).
 
 ## Doğrulama
-- [ ] Lokal çalıştırma tamamlandı (`python run_robot.py` veya hedef modül çalıştırma)
+- [ ] Lokal çalıştırma tamamlandı (`python scripts/run_robot.py` veya hedef modül çalıştırma)
 - [ ] İlgili testler geçiyor
 - [ ] Gerekli doküman/konfig güncellemeleri yapıldı
 
