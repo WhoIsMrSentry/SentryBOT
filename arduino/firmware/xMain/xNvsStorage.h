@@ -194,6 +194,35 @@ public:
     return true;
 #endif
   }
+
+  // Power-board calibration floats (ACS712 zeros/offsets, sensor-side mV) by key (ESP32 NVS only).
+  static void savePowerFloat(const char *key, float v) {
+#if defined(ARDUINO_ARCH_ESP32)
+    if (!key || !isfinite(v)) return;
+    Preferences p;
+    if (p.begin("sentrybot", false)) {
+      p.putFloat(key, v);
+      p.end();
+    }
+#else
+    (void)key; (void)v;
+#endif
+  }
+
+  static bool loadPowerFloat(const char *key, float &out) {
+#if defined(ARDUINO_ARCH_ESP32)
+    Preferences p;
+    if (!key || !p.begin("sentrybot", true)) return false;
+    float v = p.getFloat(key, NAN);
+    p.end();
+    if (!isfinite(v)) return false;
+    out = v;
+    return true;
+#else
+    (void)key; (void)out;
+    return false;
+#endif
+  }
 };
 
 #endif // SENTRY_NVS_STORAGE_H
