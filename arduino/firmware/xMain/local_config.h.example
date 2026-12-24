@@ -1,7 +1,17 @@
 #pragma once
-// Copy this file to "local_config.h" (ignored by git) before flashing ESP32-S3
-// to configure your Wi-Fi credentials and optional HTTP API token.
+// Copy this file to "local_config.h" (ignored by git) before flashing the ESP32-S3.
+// Never commit local_config.h or paste these values into issues / logs.
 
 #define WIFI_SSID "YOUR_WIFI_SSID"
 #define WIFI_PASS "YOUR_WIFI_PASSWORD"
+
+// HTTP API token. Required for motion / power / laser / estop_clear over Wi-Fi: with it empty the
+// ESP refuses those commands (HTTP 403) and only status/read commands work.
+// Generate one, e.g.:  python -c "import secrets; print(secrets.token_urlsafe(24))"
+// Give the same value to the Pi through the SENTRYBOT_ESP_API_KEY environment variable
+// (modules/arduino_serial config: esp_api_key_env) and to the Web Cockpit's token field.
 #define BRIDGE_AUTH_TOKEN ""
+
+// Fallback access point (only while the home Wi-Fi is down). At least 8 characters, otherwise no
+// AP is started at all: the robot never opens an unprotected network.
+#define WIFI_AP_PASS ""

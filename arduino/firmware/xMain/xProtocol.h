@@ -271,6 +271,14 @@ public:
   }
   static uint32_t getI2cErrorCount() { return i2cErrors; }
 
+  // Address-only probe shared by the LCD auto-scan and the power board drivers.
+  static bool i2cProbe(uint8_t addr) {
+    Wire.beginTransmission(addr);
+    uint8_t st = Wire.endTransmission();
+    pollWireTimeout();
+    return st == 0;
+  }
+
 private:
   static String buf;
   static long currentSeq;
