@@ -52,8 +52,10 @@ def test_firmware_lcd_handler_preserves_menu_and_supports_4_lines():
         'F("\\"restore\\":")',
         'F("\\"l1\\":")',
         'F("\\"l4\\":")',
-        "g_lcdStatus.isPinned()",
-        "g_lcdStatus.show4To(tgt, l1, l2, l3, l4, true)",
-        "g_irMenu.showHome()",
     ):
         assert token in src, f"Missing expected firmware LCD token: {token}"
+    lcd = src.split('if (cmd == F("lcd")) {')[1].split('if (cmd == F("rfid_last"))')[0]
+    # A note of the Pi ("overlay") never covers a menu that is in use, and "restore" only removes the
+    # Pi's own text: the page the user is on stays.
+    assert "&& g_menu.busy()" in lcd and "g_menu.clearText()" in lcd and "goHome" not in lcd
+    assert lcd.index("lcd_skipped_pinned") < lcd.index("g_menu.showText(rows)")
