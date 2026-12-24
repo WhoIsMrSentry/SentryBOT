@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SentryBOT kokpit taslağı</title>
+<style>
+:root{--bg:#1a1c14;--panel:#24271b;--panel2:#30342440;--ctl:#343826;--line:#454a35;--ink:#f2f1e6;--dim:#b7b8a2;--gold:#dcb850;--goldink:#1f1a08;--ok:#96c663;--warn:#eda24a;--stop:#d5402e;--stopink:#fff;--track:#3b402c;color-scheme:dark}
+:root[data-theme=light]{--bg:#e9e7da;--panel:#f7f6ee;--panel2:#dedccb80;--ctl:#e4e2d3;--line:#c6c4ae;--ink:#22251a;--dim:#585c47;--gold:#7a5c08;--goldink:#fffbe9;--ok:#416f14;--warn:#94520a;--stop:#c23321;--track:#d3d1be;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+button,input,select{font:inherit;color:inherit}
+h2{font-size:15px;font-weight:650;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+h2 small{font-weight:400;color:var(--dim);font-size:13px}
+.num{font-variant-numeric:tabular-nums}
+.app{display:grid;grid-template-columns:196px minmax(0,1fr);min-height:100vh}
+.rail{border-right:1px solid var(--line);padding:16px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
+.brand{font-weight:700;font-size:17px;padding:0 10px 14px}
+.brand span{display:block;font-weight:400;font-size:12px;color:var(--dim)}
+.nav{display:flex;align-items:center;gap:10px;background:none;border:0;padding:9px 10px;border-radius:6px;text-align:left;cursor:pointer;color:var(--dim)}
+.nav svg{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.nav .sh{display:none}
+.nav:hover{background:var(--ctl);color:var(--ink)}
+.nav[aria-current=page]{background:var(--ctl);color:var(--ink);font-weight:600;box-shadow:inset 3px 0 0 var(--gold)}
+.stopbox{margin-top:auto;display:grid;gap:8px}
+.stop{background:var(--stop);color:var(--stopink);border:0;border-radius:8px;padding:16px 10px;font-weight:700;font-size:16px;cursor:pointer}
+.stop.clear{background:var(--gold);color:var(--goldink)}
+.main{min-width:0;padding:0 20px 40px}
+.strip{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;padding:14px 0 12px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.strip b{font-size:19px}.strip b.bad{color:var(--stop)}.strip b.good{color:var(--ok)}
+.strip span{color:var(--dim)}.strip span i{font-style:normal;color:var(--ink)}
+.draft{font-size:13px;color:var(--dim);margin-left:auto}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}
+.p{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;grid-column:span 4;min-width:0}
+.w3{grid-column:span 3}.w5{grid-column:span 5}.w6{grid-column:span 6}.w7{grid-column:span 7}.w8{grid-column:span 8}.w12{grid-column:span 12}
+.b{background:var(--ctl);border:1px solid var(--line);border-radius:6px;padding:8px 12px;cursor:pointer;min-height:38px}
+.b:hover{border-color:var(--gold)}.b[aria-pressed=true]{background:var(--gold);color:var(--goldink);border-color:var(--gold)}
+.b.main2{background:var(--gold);color:var(--goldink);border-color:var(--gold)}
+button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row.sp{justify-content:space-between}
+.lcd{display:block;width:100%;border-radius:4px;image-rendering:auto}
+.remote{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-top:12px}
+.remote .b{padding:6px 0;text-align:center;touch-action:none;user-select:none}
+.pad{position:relative;touch-action:none;background:var(--panel2);border:1px solid var(--line);cursor:grab;margin:0 auto}
+.joy{width:190px;height:190px;border-radius:50%}
+.head{width:100%;height:170px;border-radius:6px}
+.pad i{position:absolute;background:var(--line)}
+.knob{position:absolute;width:44px;height:44px;border-radius:50%;background:var(--gold);transform:translate(-50%,-50%);pointer-events:none}
+.head .knob{width:22px;height:22px}
+.bar{height:9px;background:var(--track);border-radius:2px;overflow:hidden}
+.bar div{height:100%;background:var(--ok)}
+.kv{display:grid;grid-template-columns:auto 1fr auto;gap:8px 12px;align-items:center}
+.kv>span:nth-child(3n){text-align:right}
+.big{font-size:38px;font-weight:650;line-height:1.05}
+.big small{font-size:16px;font-weight:400;color:var(--dim)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{text-align:left;padding:7px 8px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500}
+input[type=range]{width:100%;accent-color:var(--gold)}
+input[type=text],input[type=number],input[type=password],select{background:var(--ctl);border:1px solid var(--line);border-radius:6px;padding:7px 9px;min-height:38px;width:100%}
+.f{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+.f:last-child{border:0}
+.dim{color:var(--dim)}.okc{color:var(--ok)}.badc{color:var(--stop)}.warnc{color:var(--warn)}
+canvas.ch{width:100%;height:130px;display:block}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(218px,1fr));gap:16px 14px}
+.gal button{background:none;border:0;padding:0;text-align:left;cursor:pointer}
+.gal span{display:block;font-size:13px;margin-top:5px;color:var(--dim)}
+.gh{grid-column:1/-1;font-weight:650;margin:10px 0 0}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;max-width:380px}
+dialog::backdrop{background:#0009}
+.msg{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
+.msg.on{opacity:1}
+.tools{display:none;gap:4px}.edit .tools{display:flex}.edit .p.off{display:block;opacity:.45}.p.off{display:none}
+.tools .b{min-height:28px;padding:2px 8px;font-size:13px}
+@media(max-width:1080px){.p{grid-column:span 6}.w8,.w7,.w12{grid-column:span 12}}
+@media(max-width:760px){.app{display:block}.rail{position:fixed;inset:auto 0 0 0;height:auto;display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:0;background:var(--bg);border:0;border-top:1px solid var(--line);z-index:10;padding:6px}
+.brand,.draft{display:none}.nav{flex-direction:column;gap:2px;font-size:11px;padding:6px 0;min-width:0}.nav .lg{display:none}.nav .sh{display:inline}.nav[aria-current=page]{box-shadow:inset 0 3px 0 var(--gold)}
+.stopbox{order:-1;grid-column:1/-1;margin:0 0 4px}.stop{padding:12px}.main{padding:0 12px 150px}.p,.w3,.w5,.w6,.w7,.w8,.w12{grid-column:span 12}.msg{bottom:150px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+<nav class="rail" aria-label="Bölümler"><div class="brand">SentryBOT<span>Kokpit</span></div><div id="nav" style="display:contents"></div>
+<div class="stopbox"><button class="stop" id="stop">ACİL DURDUR</button></div></nav>
+<main class="main"><div class="strip" id="strip"></div><div id="view"></div></main>
+</div>
+<dialog id="dlg"><p id="dlgT" style="margin:0 0 6px;font-weight:650"></p><p id="dlgB" class="dim" style="margin:0 0 16px"></p><div class="row" style="justify-content:flex-end"><button class="b" id="dlgN">Vazgeç</button><button class="b main2" id="dlgY">Evet</button></div></dialog>
+<div class="msg" id="msg" role="status"></div>
+<script>
+// 20x4 LCD menü benzetimi. Veriler örnektir. Sayfa kuralları: 4 satır, 20 sütun, sayfa başına en çok 8 özel karakter.
+const FONT="000000000000005f00000007000700147f147f14242a7f2a12231308646236495620500008070300001c2241000041221c002a1c7f1c2a08083e080800807030000808080808000060600020100804023e5149453e00427f400072494949462141494d331814127f1027454545393c4a49493141211109073649494936464949291e0000140000004034000000081422411414141414004122140802015909063e415d594e7c1211127c7f494949363e414141227f4141413e7f494949417f090909013e414151737f0808087f00417f41002040413f017f081422417f404040407f021c027f7f0408107f3e4141413e7f090909063e4151215e7f09192946264949493203017f01033f4040403f1f2040201f3f4038403f631408146303047804036159494d43007f4141410204081020004141417f04020102044040404040000307080020545478407f284444383844444428384444287f385454541800087e090218a4a49c787f0804047800447d40002040403d007f1028440000417f40007c047804787c080404783844444438fc1824241818242418fc7c08040408485454542404043f44243c4040207c1c2040201c3c4030403c44281028444c9090907c4464544c440008364100000077000000413608000201020402";
+const RAW={bat:[14,27,17,17,31,31,31,31],tmp:[4,10,10,14,14,31,31,14],wifi:[1,1,5,5,21,21,21,21],eye:[0,14,17,21,17,14,0,0],
+move:[4,14,31,4,4,31,14,4],head:[14,31,21,31,17,31,14,0],note:[2,3,2,2,14,30,12,0],net:[0,14,17,4,10,0,4,0],bolt:[2,4,8,31,2,4,8,0],gear:[0,21,14,27,14,21,0,0],diag:[0,10,31,31,14,4,0,0],
+warn:[4,4,14,10,14,27,31,0],up:[4,14,21,4,4,4,4,0],dn:[4,4,4,4,21,14,4,0],
+p1:[16,16,16,16,16,16,16,16],p2:[24,24,24,24,24,24,24,24],p3:[28,28,28,28,28,28,28,28],p4:[30,30,30,30,30,30,30,30],
+v1:[0,0,0,0,0,0,0,31],v2:[0,0,0,0,0,0,31,31],v3:[0,0,0,0,0,31,31,31],v4:[0,0,0,0,31,31,31,31],v5:[0,0,0,31,31,31,31,31],v6:[0,0,31,31,31,31,31,31],v7:[0,31,31,31,31,31,31,31],
+bU:[31,31,0,0,0,0,0,0],bL:[0,0,0,0,0,0,31,31],bUM:[31,31,0,0,0,0,0,31],bLM:[31,0,0,0,0,0,31,31],
+eTL:[1,7,15,15,31,31,31,31],eTR:[16,28,30,30,31,31,31,31],eBL:[31,31,31,31,15,15,7,1],eBR:[31,31,31,31,30,30,28,16]};
+const C={},GL={};Object.entries(RAW).forEach(([k,v],i)=>{const c=String.fromCharCode(0xE000+i);C[k]=c;GL[c]=v});
+GL["█"]=[31,31,31,31,31,31,31,31];GL["→"]=[0,4,2,31,2,4,0,0];GL["←"]=[0,4,8,31,8,4,0,0];GL["°"]=[6,9,9,6,0,0,0,0];
+const ROM="█→←°";
+
+function drawLcd(cv,rows,P=4){const W=(20*6+3)*P,H=(4*9+3)*P;if(cv.width!==W){cv.width=W;cv.height=H}
+ const x=cv.getContext("2d"),off=!S.set.backlight.v;x.fillStyle=off?"#16243c":"#123a7a";x.fillRect(0,0,W,H);
+ for(let r=0;r<4;r++){const s=rows[r]||"";for(let q=0;q<20;q++){const ch=s[q]||" ",g=GL[ch],ox=(q*6+2)*P,oy=(r*9+2)*P;
+  for(let a=0;a<8;a++)for(let b=0;b<5;b++){let on;if(g)on=g[a]>>(4-b)&1;else{const k=(ch.charCodeAt(0)-32)*5+b;on=parseInt(FONT.substr(k*2,2)||"0",16)>>a&1}
+   x.fillStyle=on?(off?"#5d7294":"#eef4ff"):(off?"#1a2a45":"#1d4c97");x.fillRect(ox+b*P,oy+a*P,P-.5,P-.5)}}}}
+
+const fit=(s,n)=>(s+" ".repeat(n)).slice(0,n);
+const lr=(l,r,n=20)=>{r=String(r);return fit(l,n-r.length)+r};
+const pad=(v,n)=>String(v).padStart(n);
+const sgn=v=>(v>=0?"+":"-")+Math.abs(v).toFixed(1);
+const ar=c=>c?"→":" ";
+const mid=s=>{const l=Math.max(0,Math.floor((20-s.length)/2));return fit(" ".repeat(l)+s,20)};
+const ttl=(t,x="")=>mid(x===""?t:t+"  "+x);            // başlık + ek bilgi
+const selRow=(on,s)=>on?"→"+mid(s).slice(1,19)+"←":mid(s); // seçili satır iki yandan okla gösterilir
+const gauge=(f,n)=>"["+bar(f,n)+"]";
+function bar(f,n){let c=Math.round(Math.max(0,Math.min(1,f))*n*5),s="";for(let i=0;i<n;i++){const r=Math.max(0,Math.min(5,c-i*5));s+=r===5?"█":r?C["p"+r]:" "}return s}
+function slider(f,n){const k=Math.round(f*(n-1));return "-".repeat(k)+"█"+"-".repeat(n-1-k)}
+function graph(vals,lo,hi){let a="",b="";for(const v of vals){const h=Math.max(1,Math.min(16,Math.round((v-lo)/(hi-lo)*16)));const f=k=>k<=0?" ":k>=8?"█":C["v"+k];a+=f(h-8);b+=f(h)}return[a,b]}
+const BIG={0:["FUF","FLF"],1:["UF ","LFL"],2:["MMF","FNN"],3:["MMF","NNF"],4:["FLF","  F"],5:["FMM","NNF"],6:["FMM","FNF"],7:["UUF","  F"],8:["FMF","FNF"],9:["FMF","NNF"]," ":["   ","   "]};
+const bigG=s=>s.replace(/F/g,"█").replace(/U/g,C.bU).replace(/L/g,C.bL).replace(/M/g,C.bUM).replace(/N/g,C.bLM);
+const big=(t,row)=>[...String(t)].map(d=>bigG(BIG[d][row])).join(" ");
+const clock=()=>new Date().toTimeString().slice(0,5);
+
+// ---------- ortak durum ve ayar tablosu (LCD ve web aynı tablodan üretilir) ----------
+const num=(l,w,g,v,min,max,step,u)=>({l,w,g,v,min,max,step,u});
+const opt=(l,w,g,v,o,wo)=>({l,w,g,v,o,wo:wo||o});
+const onoff=(l,w,g,v)=>({l,w,g,v,o:["Kapali","Acik"],wo:["Kapalı","Açık"]});
+const S={estop:false,why:"",drive:0,turn:0,pos:[0,0],pan:92,tilt:104,cm:84,pitch:2.1,roll:-1.4,laser:0,sit:false,rail:true,pi:true,piOff:0,fuse:{Kafa:true,Pi:true,Motor:true},
+ soc:78,v:15.6,iM:.3,iP:1.4,i5:1.9,temps:[34.2,41.5,38.1,37.6,29.9,31.0,46.3,44.8],vHist:[],cmHist:[],iHist:[],rpm:[0,0],rfid:[["04:A3:1F:9C","13:52"],["7B:22:E0:41","11:08"]],
+ alarms:[["14:02","PIL ZAYIF","w"],["13:47","ENGEL 18CM","w"],["12:10","PI BAGLANDI","i"]],toast:null,ask:null,prog:null,t0:Date.now(),press:{},
+ set:{home:opt("Ana ekran","Ana ekran düzeni","ekran",0,["Ozet","Yuz","Saat"],["Özet","Yüz","Saat"]),backlight:onoff("LCD isigi","LCD arka ışığı","ekran",1),toast:num("Bildirim","Bildirim süresi","ekran",4,2,10,1,"s"),
+ speed:num("Surus hizi","Sürüş hızı","hareket",600,100,2000,100,""),accel:num("Ivme","İvme","hareket",1200,200,4000,200,""),avoid:onoff("Kacinma","Engelden kaçınma","hareket",1),avoidCm:num("Engel siniri","Engel sınırı","hareket",25,10,80,5,"cm"),
+ servo:num("Servo hizi","Servo hızı","kafa",60,10,240,10,"°/s"),live:opt("Canlilik","Canlılık","kafa",1,["Kapali","Nefes","Mikro"],["Kapalı","Nefes","Mikro"]),panMin:num("Pan alt","Pan alt sınırı","kafa",30,0,90,5,"°"),panMax:num("Pan ust","Pan üst sınırı","kafa",150,90,180,5,"°"),tiltMin:num("Tilt alt","Tilt alt sınırı","kafa",60,0,90,5,"°"),tiltMax:num("Tilt ust","Tilt üst sınırı","kafa",120,90,180,5,"°"),
+ chem:opt("Pil tipi","Pil tipi","guc",0,["Li-ion","LiFePO4","Kursun"],["Li-ion","LiFePO4","Kurşun asit"]),cells:num("Hucre sayisi","Hücre sayısı","guc",4,0,8,1,"S"),mah:num("Kapasite","Kapasite","guc",5000,0,20000,100,"mAh"),fanMode:opt("Fan","Fan","guc",0,["Oto","Elle"],["Otomatik","Elle"]),fan:num("Fan gucu","Fan gücü (elle)","guc",40,0,100,10,"%"),
+ out:opt("Cikis","Ses çıkışı","ses",0,["Pasif","Aktif","Ikisi","Sessiz"],["Pasif buzzer","Aktif buzzer","İkisi","Sessiz"]),freq:num("Frekans","Pasif buzzer frekansı","ses",1500,200,4000,100,"Hz"),beep:onoff("Tus sesi","Tuş sesi","ses",1),laserOff:num("Lazer suresi","Lazer kendiliğinden kapanma","ses",30,0,120,10,"s"),led:num("LED isigi","Durum LED parlaklığı","ses",48,0,255,16,""),
+ ntp:onoff("Saat agdan","Saati internetten al","ag",1),fav:opt("9 tusu","9 tuşu kısayolu","kumanda",0,["Surus","Mesafe","Akimlar","Alarmlar"],["Sürüş","Mesafe","Akımlar","Alarmlar"]),
+ kp:num("Kp","Kp","pid",1,0,5,.05,""),ki:num("Ki","Ki","pid",0,0,2,.01,""),kd:num("Kd","Kd","pid",.05,0,2,.01,"")}};
+for(let i=0;i<20;i++){S.vHist.push(15.9-i*.015+Math.random()*.05)}for(let i=0;i<60;i++){S.cmHist.push(84+Math.sin(i/6)*20);S.iHist.push([.3+Math.random()*.1,1.4+Math.random()*.2,1.9+Math.random()*.1])}
+const setTxt=s=>s.o?s.o[s.v]:(s.step<1?s.v.toFixed(2):s.v)+s.u;
+function setBump(s,d){if(s.o)s.v=(s.v+d+s.o.length)%s.o.length;else s.v=Math.max(s.min,Math.min(s.max,+(s.v+d*s.step).toFixed(3)))}
+
+// ---------- eylemler ----------
+const alarm=(t,k="w")=>{S.alarms.unshift([clock(),t,k]);S.alarms.length=Math.min(S.alarms.length,32)};
+const toast=(a,b="")=>{S.toast={a,b,until:Date.now()+S.set.toast.v*1000}};
+function estop(why){if(S.estop)return;S.estop=true;S.why=why;S.drive=S.turn=S.laser=0;S.ask=null;S.prog=null;alarm("ACIL STOP "+why,"e")}
+function rearm(){S.estop=false;toast("ROBOT HAZIR","Motor ve servo acik")}
+function ask(a,b,yes){S.ask={a,b,yes}}
+function progress(t,done){S.prog={t,p:0,done}}
+const canMove=()=>!S.estop&&S.rail&&S.fuse.Motor;
+const SONGS=["Wall-E","BB-8","BB-8 Neseli","BB-8 Merak","BB-8 Saskin"],CUTE=["Baglandi","Koptu","Dugme","Mod 1","Mod 2","Mod 3","Mutlu","Kisa mutlu","Cok mutlu","Uzgun","Saskin","Oh-ooh","Oh-ooh 2","Sevgi","Kafasi karisik","Uyku","Komik 1","Komik 2","Komik 3","Zipla"];
+const ZONES=["Govde","Surucu","Sag 1","Sag 2","Sol 1","Sol 2","Cevir 1","Cevir 2"];
+const I2C=[["0x20","PCF8574 guc"],["0x3C","OLED guc"],["0x3F","LCD 20x4"],["0x48","ADS1115 guc"],["0x68","MPU6050 ivme"],["0x76","BME280 hava"]];
+
+// ---------- sayfalar ----------
+const PG={},nav={cur:"home",stack:[],edit:null,old:0,test:0};
+const L=(l,to)=>({l,to}),K=k=>({k}),A=(l,f,v)=>({l,f,v}),I=(l,v)=>({l,v});
+const list=(id,t,g,items)=>PG[id]={id,t,g,items,sel:0,top:0};
+const page=(id,t,g,rows,key)=>PG[id]={id,t,g,rows,key};
+const MAIN=[["Hareket","move","hareket"],["Ses/Isik","note","ses"],["Kafa","head","kafa"],["Ag","net","ag"],["Sensor","eye","sensor"],["Ayarlar","gear","ayar"],["Guc","bolt","guc"],["Tanilama","diag","tani"]];
+
+page("home","Ana ekran","Genel",()=>[H0,H1,H2][S.set.home.v](),k=>{if(k==="LEFT"||k==="RIGHT")setBump(S.set.home,k==="RIGHT"?1:-1);if(k==="OK")go("main");if(k>="1"&&k<="8"){go("main");PG.main.key(k)}});
+const stTxt=()=>S.estop?"ACIL STOP":S.drive||S.turn?"SURUYOR":S.sit?"OTURUYOR":"HAZIR";
+function H0(){return[mid(stTxt()+"  "+clock()),mid(C.bat+gauge(S.soc/100,9)+pad(S.soc,3)+"%"),mid(C.tmp+Math.round(S.temps[1])+"°C  "+C.eye+Math.round(S.cm)+"cm  "+S.v.toFixed(1)+"V"),mid("OK:MENU  "+(S.alarms.length?S.alarms.length+" ALARM":"SORUN YOK"))]}
+function H1(){const bl=Date.now()%4200<180,e=C.eTL+"██"+C.eTR,m="████",f=C.eBL+"██"+C.eBR,g=Math.round((S.pan-90)/30),p=n=>" ".repeat(Math.max(0,4+g))+n+"    "+n;if(bl||S.estop)return["",fit(p("    "),20),fit(p(S.estop?"-XX-":"████"),20),S.estop?mid("ACIL STOP"):""];return[fit(p(e),20),fit(p(m),20),fit(p(f),20),mid(clock())]}
+function H2(){const c=clock(),k=r=>mid(big(c.slice(0,2),r)+" .. "+big(c.slice(3),r));return[mid(stTxt()),k(0),k(1),mid(C.bat+S.soc+"%  "+C.tmp+Math.round(S.temps[1])+"°C")]}
+PG.main={id:"main",t:"Ana menü",g:"Genel",sel:0,rows(){const r=[];for(let i=0;i<4;i++)r.push([0,1].map(c=>{const n=i*2+c,m=MAIN[n],on=n===this.sel;return c?pad(m[0],8)+C[m[1]]+(on?"←":" "):ar(on)+C[m[1]]+fit(m[0],8)}).join(""));return r},
+ key(k){const s=this.sel;if(k==="UP")this.sel=(s+6)%8;if(k==="DOWN")this.sel=(s+2)%8;if(k==="LEFT"||k==="RIGHT")this.sel=s^1;if(k==="OK")go(MAIN[s][2]);if(k>="1"&&k<="8"){this.sel=+k-1;go(MAIN[k-1][2])}}};
+
+list("hareket","HAREKET","Hareket",[L("Kumandayla sur","surus"),A("Kalk / otur",()=>{S.sit=!S.sit},()=>S.sit?"OTUR":"AYAKTA"),K("speed"),K("accel"),K("avoid"),K("avoidCm"),L("Motor testi","motor"),L("Enkoder ve PID","pid"),A("Konumu sifirla",()=>{S.pos=[0,0];toast("KONUM SIFIRLANDI")})]);
+page("surus","Kumandayla sürüş","Hareket",()=>[ttl("SURUS",canMove()?"HIZ "+S.set.speed.v:"KILITLI"),mid(!canMove()?(S.estop?"ACIL STOP ACIK":"MOTOR GUCU YOK"):S.drive>0?C.up+"  ILERI  "+C.up:S.drive<0?C.dn+"  GERI  "+C.dn:S.turn?S.turn>0?"SAGA DON →":"← SOLA DON":"DURUYOR"),mid(gauge(S.cm/200,10)+pad(Math.round(S.cm)+"cm",6)),mid("Birakinca durur")],
+ (k,dn)=>{if(k>="1"&&k<="9"&&dn){S.set.speed.v=k*200;return}if(!canMove())return;if(k==="UP")S.drive=dn?1:0;if(k==="DOWN")S.drive=dn?-1:0;if(k==="LEFT")S.turn=dn?-1:0;if(k==="RIGHT")S.turn=dn?1:0});
+PG.surus.hold=true;
+page("motor","Motor testi","Hareket",()=>[ttl("MOTOR TESTI","50 adim"),mid("SOL"+pad(S.pos[0],8)+" adim"),mid("SAG"+pad(S.pos[1],8)+" adim"),mid(C.up+C.dn+" SOL    SAG ←→")],k=>{if(!canMove())return toast("MOTOR KILITLI");if(k==="UP")S.pos[0]+=50;if(k==="DOWN")S.pos[0]-=50;if(k==="RIGHT")S.pos[1]+=50;if(k==="LEFT")S.pos[1]-=50});
+list("pid","ENKODER VE PID","Hareket",[L("Canli hiz","enk"),K("kp"),K("ki"),K("kd"),A("Kaydet",()=>toast("PID KAYDEDILDI")),A("Sikisma sil",()=>toast("SIKISMA SILINDI")),A("Enkoder kalibre",()=>progress("ENKODER KALIBRE",()=>toast("KALIBRE TAMAM","SOL 8  SAG 8 darbe")))]);
+page("enk","Canlı hız","Hareket",()=>["HIZ  HEDEF / OLCULEN",...["SOL","SAG"].map((n,i)=>{const h=Math.abs(S.drive*S.set.speed.v);return mid(n+pad(h,6)+" /"+pad(Math.round(S.rpm[i]),5))}),gauge(Math.abs(S.rpm[0])/2000,18)]);
+
+const headLim=()=>{const s=S.set;S.pan=Math.max(s.panMin.v,Math.min(s.panMax.v,S.pan));S.tilt=Math.max(s.tiltMin.v,Math.min(s.tiltMax.v,S.tilt))};
+list("kafa","KAFA","Kafa",[L("Elle cevir","kafaEl"),L("Hazir konumlar","konum"),K("live"),K("servo"),L("Sinirlar","sinir"),A("Ortala",()=>{S.pan=S.tilt=90;toast("KAFA ORTALANDI")})]);
+PG.kafaEl={id:"kafaEl",t:"Elle çevir",g:"Kafa",ax:0,rows(){const s=S.set,f=(v,a,b)=>(v-a)/(b-a);return[ttl("KAFA",S.estop?"KILITLI":"OK=ORTA"),selRow(!this.ax,"PAN "+slider(f(S.pan,s.panMin.v,s.panMax.v),9)+pad(Math.round(S.pan),4)+"°"),selRow(this.ax,"TILT"+slider(f(S.tilt,s.tiltMin.v,s.tiltMax.v),9)+pad(Math.round(S.tilt),4)+"°"),mid("←→ ACI    EKSEN "+C.up+C.dn)]},
+ key(k){if(S.estop)return;const d=k==="RIGHT"?2:k==="LEFT"?-2:0;if(k==="UP"||k==="DOWN")this.ax^=1;if(d)this.ax?S.tilt+=d:S.pan+=d;if(k==="OK")S.pan=S.tilt=90;headLim()}};
+const pose=(n,p,t)=>A(n,()=>{if(S.estop)return toast("ONCE ROBOTU KUR");S.pan=p;S.tilt=t;headLim();toast("KAFA: "+n.toUpperCase())});
+list("konum","HAZIR KONUM","Kafa",[pose("Orta",90,90),pose("Sola bak",150,90),pose("Saga bak",30,90),pose("Yukari",90,120),pose("Asagi",90,60),pose("Kayit 1",60,100),pose("Kayit 2",120,80),A("Simdikini kaydet",()=>toast("KAYIT 1 GUNCELLENDI"))]);
+list("sinir","KAFA SINIRLARI","Kafa",[K("panMin"),K("panMax"),K("tiltMin"),K("tiltMax")]);
+
+list("sensor","SENSOR","Sensör",[L("Mesafe","mesafe"),L("Denge","denge"),L("Sicaklik","isi"),L("Kart okuyucu","rfid"),L("Enkoder","enk"),L("Ek sensorler","ek")]);
+page("mesafe","Mesafe","Sensör",()=>{const c=Math.min(999,Math.round(S.cm)),near=c<S.set.avoidCm.v;return[mid(near?C.warn+" ENGEL "+C.warn:"MESAFE cm"),mid(big(c,0)),mid(big(c,1)),near?mid("SINIR "+S.set.avoidCm.v+"cm"):gauge(S.cm/200,18)]},k=>{if(k==="OK"){S.set.avoid.v^=1;toast("KACINMA "+(S.set.avoid.v?"ACIK":"KAPALI"))}});
+page("denge","Denge","Sensör",()=>{const b=v=>{const k=Math.max(0,Math.min(8,Math.round(4+v/5)));return[..."----:----"].map((c,i)=>i===k?"█":c).join("")};return[ttl("DENGE",Math.abs(S.pitch)+Math.abs(S.roll)<6?"DUZ":"EGIK"),mid("ON "+b(S.pitch)+pad(sgn(S.pitch),6)),mid("YAN"+b(S.roll)+pad(sgn(S.roll),6)),mid("OK=DUZ KABUL ET")]},k=>{if(k==="OK")ask("SU AN DUZ MU?","Yeni sifir noktasi",()=>progress("DENGE KALIBRE",()=>{S.pitch=S.roll=0;toast("DENGE AYARLANDI")}))});
+PG.isi={id:"isi",t:"Sıcaklık",g:"Sensör",o:0,rows(){return[ttl("SICAKLIK","MAX "+Math.max(...S.temps).toFixed(0)+"°C"),...[0,1,2].map(i=>{const n=i+this.o,t=S.temps[n];return mid(fit(ZONES[n],7)+gauge(t/70,5)+pad(t.toFixed(0),3)+"°")})]},key(k){this.o=Math.max(0,Math.min(5,this.o+(k==="DOWN"?1:k==="UP"?-1:0)))}};
+page("rfid","Kart okuyucu","Sensör",()=>[mid("KART OKUYUCU"),...[0,1,2].map(i=>S.rfid[i]?mid(S.rfid[i].join("  ")):"")]);
+page("ek","Ek sensörler","Sensör",()=>[mid("EK SENSORLER"),mid("Hava: 23.4°C  41%"),mid("Basinc: 1013 hPa"),mid("Ek mesafe: YOK")]);
+
+list("guc","GUC","Güç",[L("Pil","pil"),L("Akimlar","akim"),L("Voltaj grafigi","grafik"),L("Motor ve Pi gucu","hat"),L("Sigortalar","sigorta"),K("fanMode"),K("fan"),L("Pil profili","profil"),A("Akim sifirla",()=>ask("AKIM SIFIRLANSIN","Motorlar durmali",()=>toast("AKIM SIFIRLANDI")))]);
+page("pil","Pil","Güç",()=>[mid("PIL % "+S.v.toFixed(1)+"V 2s10dk"),mid(big(S.soc,0)),mid(big(S.soc,1)),gauge(S.soc/100,18)]);
+page("akim","Akımlar","Güç",()=>[ttl("AKIM","TOPLAM "+(S.iM+S.iP+S.i5).toFixed(1)+"A"),...[["MOTOR",S.iM,8],["PI",S.iP,5],["5V",S.i5,5]].map(([n,v,m])=>mid(fit(n,5)+gauge(v/m,6)+pad(v.toFixed(1)+"A",5)))]);
+page("grafik","Voltaj grafiği","Güç",()=>{const g=graph(S.vHist,15,16.2);return[ttl("VOLTAJ",S.v.toFixed(1)+"V"),g[0],g[1],mid("SON 10 DAKIKA")]});
+list("hat","GUC HATLARI","Güç",[A("Motor gucu",()=>S.rail?ask("MOTOR GUCU KESILSIN","Robot hareket edemez",()=>{S.rail=false;S.drive=0;alarm("MOTOR GUCU KESILDI","i")}):(S.rail=true),()=>S.rail?"ACIK":"KAPALI"),A("Raspberry Pi",()=>S.pi?ask("PI KAPATILSIN","20 sn sonra kapanir",()=>{S.piOff=20;toast("PI KAPANIYOR")}):(S.pi=true),()=>S.piOff?S.piOff+"s":S.pi?"ACIK":"KAPALI")]);
+page("sigorta","Sigortalar","Güç",()=>[mid("SIGORTALAR"),...Object.entries(S.fuse).map(([n,ok])=>mid(ok?n+": SAGLAM":C.warn+n+": ATMIS"+C.warn))]);
+list("profil","PIL PROFILI","Güç",[K("chem"),K("cells"),K("mah")]);
+
+list("ses","SES VE ISIK","Ses ve ışık",[L("Melodiler","melodi"),L("Ifadeler","ifade"),K("out"),K("freq"),K("beep"),A("Lazer 1",()=>las(1),()=>S.laser&1?"ACIK":"KAPALI"),A("Lazer 2",()=>las(2),()=>S.laser&2?"ACIK":"KAPALI"),K("laserOff"),K("led"),A("LED testi",()=>toast("LED TESTI","3 saniye"))]);
+function las(b){if(S.estop)return toast("ONCE ROBOTU KUR");if(S.laser&b)S.laser&=~b;else ask("LAZER ACILSIN MI?","Goze tutma!",()=>{S.laser|=b;S.laserT=Date.now()})}
+list("melodi","MELODILER","Ses ve ışık",SONGS.map(n=>A(n,()=>toast(C.note+" "+n))));
+list("ifade","IFADELER","Ses ve ışık",CUTE.map(n=>A(n,()=>toast(C.note+" "+n))));
+
+list("ag","AG","Ağ",[L("Baglanti","wifi"),L("Raspberry Pi","pi"),L("Web adresi","adres"),K("ntp"),A("Kurulum agi ac",()=>ask("KURULUM AGI ACILSIN","SentryBOT-S3",()=>toast("AG ACILDI","SentryBOT-S3")))]);
+page("wifi","Bağlantı","Ağ",()=>[ttl("WI-FI","BAGLI"),mid("EvAgi"),mid("192.168.1.50"),mid(gauge(.68,8)+" -58dB")]);
+page("pi","Raspberry Pi","Ağ",()=>[ttl("RASPBERRY PI",S.pi?"BAGLI":"YOK"),mid("Son haber: 0.4 sn"),mid("Komut: 1284"),mid("Hatali: 2")]);
+page("adres","Web adresi","Ağ",()=>["TARAYICIYA YAZ","sentrybot-2.local","192.168.1.50:8080","QR: guc karti OLED"].map(mid));
+
+list("ayar","AYARLAR","Ayarlar",[K("home"),K("backlight"),K("toast"),K("fav"),L("Kumanda ogret","ogret"),L("Sensor adlari","adlar"),L("Pil profili","profil"),A("Fabrika ayari",()=>ask("AYARLAR SILINSIN","Kalibrasyon da gider",()=>toast("FABRIKA AYARI")))]);
+PG.ogret={id:"ogret",t:"Kumanda öğret",g:"Ayarlar",n:0,rows(){const k=["OK","YUKARI","ASAGI","SOL","SAG","1","2","3","4","5","6","7","8","9","0","*","#"];return[ttl("KUMANDA OGRET",(this.n+1)+"/17"),mid("Bu tusa bas:"),mid("> "+k[this.n]+" <"),gauge(this.n/17,18)]},key(){this.n=(this.n+1)%17}};
+page("adlar","Sensör adları","Ayarlar",()=>[ttl("SENSOR ADLARI","1/8"),mid("28FF64..A1"),selRow(true,"Yer <Surucu>"),mid("Su an 41.5°C")]);
+
+list("tani","TANILAMA","Tanılama",[L("Alarmlar","alarm"),L("Sistem","sistem"),L("I2C cihazlari","i2c"),L("Donanim testi","test"),L("Kalibrasyon","kal"),L("Istatistik","stat"),A("Yeniden baslat",()=>ask("YENIDEN BASLASIN","Motorlar durur",()=>progress("BASLIYOR",()=>{nav.cur="home";nav.stack=[]})))]);
+PG.alarm={id:"alarm",t:"Alarmlar",g:"Tanılama",o:0,rows(){const n=S.alarms.length;return[ttl("ALARMLAR",n?(this.o+1)+"/"+n:"TEMIZ"),...[0,1,2].map(i=>{const a=S.alarms[this.o+i];return a?mid(a[0]+" "+a[1]):""})]},key(k){const n=S.alarms.length;this.o=Math.max(0,Math.min(n-1,this.o+(k==="DOWN"?1:k==="UP"?-1:0)));if(k==="OK"&&n)ask("ALARMLAR SILINSIN","",()=>{S.alarms=[];this.o=0})}};
+PG.sistem={id:"sistem",t:"Sistem",g:"Tanılama",o:0,rows(){const u=Math.floor((Date.now()-S.t0)/1000)+7440,r=[["Surum","V5"],["Calisma",Math.floor(u/3600)+"s"+pad(Math.floor(u/60)%60,2)+"dk"],["Islemci","48°C"],["Bos bellek","186K"],["Bos PSRAM","7.9M"],["Acilis","guc geldi"],["I2C hatasi","0"]];return[ttl("SISTEM",(this.o+1)+"-"+(this.o+3)+"/"+r.length),...r.slice(this.o,this.o+3).map(x=>mid(x.join(": ")))]},key(k){this.o=Math.max(0,Math.min(4,this.o+(k==="DOWN"?1:k==="UP"?-1:0)))}};
+PG.i2c={id:"i2c",t:"I2C cihazları",g:"Tanılama",o:0,rows(){return[ttl("I2C CIHAZLARI",I2C.length),...I2C.slice(this.o,this.o+3).map(d=>mid(d[0]+" "+d[1]))]},key(k){this.o=Math.max(0,Math.min(I2C.length-3,this.o+(k==="DOWN"?1:k==="UP"?-1:0)))}};
+PG.test={id:"test",t:"Donanım testi",g:"Tanılama",n:0,rows(){const T=["LCD","LED","Buzzer","Kafa servo","Fan","Mesafe","Denge"];const n=this.n;return[ttl("DONANIM TESTI",(n+1)+"/"+T.length),n?mid(T[n-1]+": TAMAM"):"",selRow(true,T[n]),mid("OK=DENE   #=CIK")]},key(k){if(k==="OK"||k==="DOWN"){this.n=(this.n+1)%7}}};
+list("kal","KALIBRASYON","Tanılama",[A("Denge",()=>progress("DENGE KALIBRE",()=>toast("DENGE AYARLANDI"))),A("Enkoder",()=>progress("ENKODER KALIBRE",()=>toast("KALIBRE TAMAM"))),A("Akim sensorleri",()=>progress("AKIM KALIBRE",()=>toast("AKIM SIFIRLANDI"))),A("Kafa merkezi",()=>toast("MERKEZ KAYDEDILDI"))]);
+page("stat","İstatistik","Tanılama",()=>["ISTATISTIK","Calisma: 41s 20dk","Yol: 1.8 km","Acil stop: 7 kez"].map(mid));
+const FAV=["surus","mesafe","akim","alarm"];
+
+// Ekran üstü katmanlar
+const OV={boot:()=>[mid("SENTRYBOT V5"),gauge(.62,18),mid("Guc karti: TAMAM"),mid("Kart okuyucu: ...")],
+  estop:()=>{const e=Date.now()%1000<500?"████":"    ";return[e+" ACIL  STOP "+e,mid(S.why||"KUMANDA"),mid("Her sey durdu"),mid("OK=ROBOTU KUR")]},
+ ask:()=>[mid(S.ask.a),mid(S.ask.b),mid("Emin misin?"),mid("OK=EVET   #=VAZGEC")],
+ toast:()=>["",mid(S.toast.a),mid(S.toast.b),""],
+ prog:()=>[mid(S.prog.t),mid("Robotu oynatma"),gauge(S.prog.p,18),mid("%"+Math.round(S.prog.p*100)+"   #=IPTAL")]};
+
+function rowsOf(p){if(p.rows)return p.rows();const n=p.items.length;if(p.sel<p.top)p.top=p.sel;if(p.sel>p.top+2)p.top=p.sel-2;
+ return[ttl(p.t,(p.sel+1)+"/"+n),...[0,1,2].map(i=>{const x=p.items[p.top+i];if(!x)return"";const on=p.top+i===p.sel,s=x.k&&S.set[x.k];const v=s?setTxt(s):x.v?x.v():"",l=s?s.l:x.l;return selRow(on,v===""?l:on&&nav.edit&&nav.cur===p.id?l+" <"+v+">":l+": "+v)})]}
+function lcdRows(){if(S.estop&&nav.cur!=="alarm")return OV.estop();if(S.prog)return OV.prog();if(S.ask)return OV.ask();if(S.toast)return OV.toast();return rowsOf(PG[nav.cur])}
+function go(id){nav.edit=null;nav.stack.push(nav.cur);nav.cur=id}
+function goto(id){nav.edit=null;nav.stack=id==="home"?[]:["home"];nav.cur=id;S.toast=null}
+function key(k,dn=true){const p=PG[nav.cur];if(!dn){if(p.hold)p.key(k,false);return}
+ if(S.estop){if(k==="OK")rearm();return}
+ if(k==="0"){estop("KUMANDA");return}
+ if(S.prog){if(k==="#")S.prog=null;return}
+ if(S.ask){const a=S.ask;if(k==="OK"){S.ask=null;a.yes()}else if(k==="#")S.ask=null;return}
+ if(S.toast){S.toast=null;if(k==="#"||k==="*")return}
+ if(nav.edit){if(k==="LEFT"||k==="RIGHT")setBump(nav.edit,k==="RIGHT"?1:-1);else if(k==="OK"){nav.edit=null;toast("KAYDEDILDI")}else if(k==="#"){nav.edit.v=nav.old;nav.edit=null}return}
+ if(k==="*"){goto("home");return}
+ if(k==="#"){S.drive=S.turn=0;nav.cur=nav.stack.pop()||"home";return}
+ if(k==="9"&&!p.hold){go(FAV[S.set.fav.v]);return}
+ if(p.items){const n=p.items.length,x=p.items[p.sel];if(k==="UP")p.sel=(p.sel+n-1)%n;if(k==="DOWN")p.sel=(p.sel+1)%n;
+  if(x.k&&(k==="LEFT"||k==="RIGHT"||k==="OK")){nav.old=S.set[x.k].v;nav.edit=S.set[x.k];if(k!=="OK")setBump(nav.edit,k==="RIGHT"?1:-1);return}
+  if(k==="OK"||k==="RIGHT"&&x.to){if(x.to)go(x.to);else if(x.f)x.f()}return}
+ if(p.key)p.key(k,true)}
+setInterval(()=>{const now=Date.now();if(S.toast&&now>S.toast.until)S.toast=null;if(S.prog){S.prog.p+=.04;if(S.prog.p>=1){const d=S.prog.done;S.prog=null;d()}}
+ if(S.laser&&S.set.laserOff.v&&now-S.laserT>S.set.laserOff.v*1000){S.laser=0;toast("LAZER KAPANDI")}
+ const sp=S.set.speed.v;S.rpm=S.rpm.map((r,i)=>r+((S.drive*sp+(i?-1:1)*S.turn*sp*.6)-r)*.25);S.pos=S.pos.map((p,i)=>p+Math.round(S.rpm[i]/10));
+ S.cm=Math.max(12,Math.min(190,S.cm-S.drive*sp/900+(Math.random()-.5)));if(S.drive>0&&S.set.avoid.v&&S.cm<S.set.avoidCm.v){S.drive=0;alarm("ENGEL "+Math.round(S.cm)+"CM");toast("ENGEL VAR",Math.round(S.cm)+" cm")}
+ const n=.05;S.pitch+=(Math.random()-.5)*n;S.roll+=(Math.random()-.5)*n;S.iM=.3+Math.abs(S.drive)*sp/900+(Math.random()*.06);S.iP=S.pi?1.4+Math.random()*.1:0;S.i5=1.9+Math.random()*.08},100);
+setInterval(()=>{S.cmHist.push(S.cm);S.cmHist.shift();S.iHist.push([S.iM,S.iP,S.i5]);S.iHist.shift();if(S.piOff&&--S.piOff===0){S.pi=false;alarm("PI KAPANDI","i")}},1000);
+</script>
+<script>
+// Yeni kokpitin taslağı: robot yerine onizleme_lcd.js içindeki örnek durumu kullanır.
+const $=(q,e=document)=>e.querySelector(q),$$=(q,e=document)=>[...e.querySelectorAll(q)];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const IC={kokpit:'<circle cx="12" cy="12" r="8"/><path d="M12 12l4-4M12 4v2M4 12h2M18 12h2"/>',ekran:'<rect x="3" y="6" width="18" height="12" rx="1"/><path d="M6 10h8M6 14h5"/>',sensor:'<path d="M12 18a2 2 0 100-4 2 2 0 000 4zM7.5 12.5a6.5 6.5 0 019 0M4.5 9a11 11 0 0115 0"/>',guc:'<path d="M13 3L6 13h5l-1 8 8-11h-6z"/>',ses:'<path d="M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 010 6"/>',ayar:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',tani:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',tum:'<path d="M4 5h7v5H4zM13 5h7v5h-7zM4 14h7v5H4zM13 14h7v5h-7z"/>'};
+const TABS=[["kokpit","Kokpit"],["ekran","Ekran"],["sensor","Sensörler"],["guc","Güç"],["ses","Ses ve ışık"],["ayar","Ayarlar"],["tani","Tanılama"],["tum","Tüm LCD ekranları"]];
+let tab="kokpit";
+const store={get(k,d){try{return JSON.parse(localStorage.getItem("sb_"+k))??d}catch{return d}},set(k,v){try{localStorage.setItem("sb_"+k,JSON.stringify(v))}catch{}}};
+document.documentElement.dataset.theme=store.get("theme","dark");
+function msg(t){const m=$("#msg");m.textContent=t;m.classList.add("on");clearTimeout(msg.t);msg.t=setTimeout(()=>m.classList.remove("on"),2200)}
+function confirmDo(t,b,f){$("#dlgT").textContent=t;$("#dlgB").textContent=b;$("#dlgY").onclick=()=>{$("#dlg").close();f()};$("#dlgN").onclick=()=>$("#dlg").close();$("#dlg").showModal()}
+const guard=f=>()=>{if(S.estop)return msg("Acil stop açık. Önce robotu yeniden kur.");f()};
+
+// ---------- ortak parçalar ----------
+const LCD=()=>`<canvas class="lcd" data-lcd role="img" aria-label="Robotun LCD ekranı"></canvas>`;
+const REM=()=>`<div class="remote">${["*","UP","#","1","2","3","LEFT","OK","RIGHT","4","5","6","0","DOWN","","7","8","9"].map(k=>k?`<button class="b" data-key="${k}" aria-label="${{UP:"Yukarı",DOWN:"Aşağı",LEFT:"Sol",RIGHT:"Sağ","*":"Ana ekran","#":"Geri","0":"Acil stop","9":"Kısayol"}[k]||k}"${k==="OK"?' style="font-weight:700"':k==="0"?' style="color:var(--stop);font-weight:700"':""}>${{UP:"▲",DOWN:"▼",LEFT:"◀",RIGHT:"▶","*":"* Ana","#":"# Geri","0":"0 Dur"}[k]||k}</button>`:"<span></span>").join("")}</div>`;
+const JOY=()=>`<div class="pad joy" data-joy tabindex="0" role="application" aria-label="Sürüş kolu, ok tuşlarıyla da kullanılır"><i style="left:50%;top:14px;bottom:14px;width:1px"></i><i style="top:50%;left:14px;right:14px;height:1px"></i><div class="knob" style="left:50%;top:50%"></div></div>`;
+const field=k=>{const s=S.set[k];return`<div class="f"><label for="s_${k}">${esc(s.w)}${s.o?"":` <span class="dim">${s.min}–${s.max}${s.u?" "+s.u:""}</span>`}</label>${s.o?`<select id="s_${k}" data-set="${k}">${s.wo.map((o,i)=>`<option value="${i}"${i===s.v?" selected":""}>${esc(o)}</option>`).join("")}</select>`:`<input type="number" id="s_${k}" data-set="${k}" min="${s.min}" max="${s.max}" step="${s.step}" value="${s.v}">`}</div>`};
+const fields=g=>Object.keys(S.set).filter(k=>S.set[k].g===g).map(field).join("");
+const panel=(id,cls,title,body,small="")=>`<section class="p ${cls}" data-p="${id}"><h2><span>${title}</span>${small?`<small class="num" data-t="${id}S">${small}</small>`:""}<span class="tools"><button class="b" data-mv="-1" aria-label="Öne al">◀</button><button class="b" data-mv="1" aria-label="Arkaya al">▶</button><button class="b" data-hide>Gizle/göster</button></span></h2>${body}</section>`;
+const T=id=>`<span class="num" data-t="${id}"></span>`,B=id=>`<div class="bar"><div data-b="${id}"></div></div>`;
+
+const V={
+kokpit(){const P={lcd:panel("lcd","w5","Robotun ekranı",LCD()+REM(),"canlı"),
+ surus:panel("surus","","Sürüş",`${JOY()}<div style="margin-top:12px"><label for="spd" class="row sp"><span>Hız</span>${T("spd")}</label><input type="range" id="spd" min="100" max="2000" step="100" value="${S.set.speed.v}"></div><div class="row" style="margin-top:10px"><button class="b" data-a="sit"></button><button class="b" data-a="avoid"></button></div>`,"bırakınca durur"),
+ kafa:panel("kafa","w3","Kafa",`<div class="pad head" data-head tabindex="0" role="application" aria-label="Kafa yönü, ok tuşlarıyla da kullanılır"><i style="left:50%;top:0;bottom:0;width:1px"></i><i style="top:50%;left:0;right:0;height:1px"></i><div class="knob"></div></div><div class="row" style="margin-top:12px"><button class="b" data-a="center">Ortala</button><button class="b" data-a="las"></button></div>`," "),
+ mesafe:panel("mesafe","",'Önündeki engel',`<div class="big num">${T("cm")} <small>cm</small></div><div style="margin:10px 0 4px">${B("cm")}</div><canvas class="ch" data-ch="cm" style="height:70px"></canvas>`," "),
+ guc:panel("guc","","Güç",`<div class="big num">${T("soc")}<small>%</small></div><div style="margin:10px 0 12px">${B("soc")}</div><div class="kv"><span>Motor</span>${B("iM")}${T("iM")}<span>Raspberry Pi</span>${B("iP")}${T("iP")}<span>5 V hattı</span>${B("i5")}${T("i5")}</div>`," "),
+ alarm:panel("alarm","","Son alarmlar",`<table data-al="4"></table>`),
+ kisa:panel("kisa","w12","Kısayollar",`<div class="row">${[["Mutlu","Mutlu"],["Wall-E","Wall-E"],["BB-8","BB-8"],["Uzgun","Üzgün"]].map(([k,l])=>`<button class="b" data-song="${k}">${l}</button>`).join("")}<button class="b" data-pose="150,90">Sola bak</button><button class="b" data-pose="30,90">Sağa bak</button><button class="b" data-goto="mesafe">LCD’de mesafe</button><button class="b" data-goto="pil">LCD’de pil</button></div>`)};
+ const o=store.get("order",Object.keys(P)).filter(k=>P[k]);Object.keys(P).forEach(k=>o.includes(k)||o.push(k));
+ return`<div class="row" style="justify-content:flex-end;margin-bottom:10px"><button class="b" id="edit" aria-pressed="false">Kokpiti düzenle</button></div><div class="grid" id="kg">${o.map(k=>P[k]).join("")}</div>`},
+ekran(){return`<div class="grid">${panel("lcd","w6","Robotun ekranı",LCD()+REM(),"canlı")}<section class="p w6"><h2>Ekrana mesaj gönder</h2>${[1,2,3,4].map(i=>`<input type="text" maxlength="20" id="l${i}" aria-label="${i}. satır" placeholder="${i}. satır, en çok 20 harf" style="margin-bottom:8px;font-family:ui-monospace,Consolas,monospace">`).join("")}<div class="row"><button class="b main2" id="sendL">4 saniye göster</button></div></section>
+ <section class="p w12"><h2>Menüde bir sayfaya git</h2><div class="grid">${groups().map(([g,ps])=>`<div style="grid-column:span 4;min-width:0"><div class="dim" style="margin-bottom:6px">${g}</div><div class="row">${ps.map(p=>`<button class="b" data-goto="${p.id}">${esc(title(p))}</button>`).join("")}</div></div>`).join("")}</div></section></div>`},
+sensor(){return`<div class="grid">${panel("denge","","Denge",`<svg viewBox="0 0 160 160" style="width:170px;display:block;margin:0 auto 10px" role="img" aria-label="Yapay ufuk"><defs><clipPath id="hc"><circle cx="80" cy="80" r="70"/></clipPath></defs><g clip-path="url(#hc)"><g id="hz"><rect x="-80" y="-120" width="320" height="200" fill="#4f7fae"/><rect x="-80" y="80" width="320" height="200" fill="#7a5a2c"/><path d="M-80 80h320" stroke="#fff" stroke-width="2"/></g></g><circle cx="80" cy="80" r="70" fill="none" stroke="var(--line)" stroke-width="3"/><path d="M45 80h22M93 80h22" stroke="var(--gold)" stroke-width="4"/></svg><div class="kv"><span>Ön / arka</span><span></span>${T("pitch")}<span>Yan</span><span></span>${T("roll")}</div><div style="margin-top:12px"><button class="b" data-a="calI">Şu anki duruşu düz kabul et</button></div>`)}
+ ${panel("mesafe","w8","Mesafe",`<div class="big num">${T("cm")} <small>cm</small></div><canvas class="ch" data-ch="cm" style="height:190px;margin-top:10px"></canvas>`,"son 60 sn")}
+ ${panel("isi","w6","Sıcaklıklar",`<div class="kv">${["Gövde","Motor sürücü","Sağ 1","Sağ 2","Sol 1","Sol 2","Çevirici 1","Çevirici 2"].map((z,i)=>`<span>${z}</span>${B("t"+i)}${T("t"+i)}`).join("")}</div>`,"sınır 60 °C")}
+ ${panel("enk","w6","Tekerlek hızı",`<table><tr><th>Motor</th><th>İstenen</th><th>Ölçülen</th></tr><tr><td>Sol</td><td>${T("tg0")}</td><td>${T("rp0")}</td></tr><tr><td>Sağ</td><td>${T("tg1")}</td><td>${T("rp1")}</td></tr></table>`,"adım/sn")}
+ ${panel("rfid","w6","Okunan kartlar",`<table>${S.rfid.map(r=>`<tr><td>${r[0]}</td><td class="num">${r[1]}</td></tr>`).join("")}</table>`)}
+ ${panel("ek","w6","Ek sensörler",`<table><tr><td>BME280 hava</td><td>23.4 °C, %41 nem, 1013 hPa</td></tr><tr><td>VL53L0X mesafe</td><td class="dim">Takılı değil</td></tr><tr><td>QMC5883L pusula</td><td class="dim">Takılı değil</td></tr></table>`)}</div>`},
+guc(){return`<div class="grid">${panel("pil","","Pil",`<div class="big num">${T("soc")}<small>%</small></div><div style="margin:10px 0 12px">${B("soc")}</div><div class="kv"><span>Voltaj</span><span></span>${T("volt")}<span>Kalan süre</span><span></span><span>2 sa 10 dk</span><span>Kaynak</span><span></span><span>Pil</span></div>`)}
+ ${panel("akim","w8","Akımlar",`<canvas class="ch" data-ch="i" style="height:190px"></canvas><div class="row" style="gap:18px;margin-top:8px"><span><b style="color:var(--gold)">■</b> Motor ${T("iM")}</span><span><b style="color:var(--ok)">■</b> Pi ${T("iP")}</span><span><b style="color:#6fa3dc">■</b> 5 V ${T("i5")}</span></div>`,"son 60 sn")}
+ ${panel("hat","","Güç hatları",`<div class="f"><span>Motor ve servo<br>${T("rail")}</span><button class="b" data-a="rail"></button></div><div class="f"><span>Raspberry Pi<br>${T("pi")}</span><button class="b" data-a="pi"></button></div>`)}
+ ${panel("sig","","Sigortalar",`<table>${Object.keys(S.fuse).map(k=>`<tr><td>${k}</td><td class="okc">Sağlam</td></tr>`).join("")}</table>`)}
+ ${panel("fan","","Fan ve pil profili",fields("guc"))}</div>`},
+ses(){return`<div class="grid">${panel("mel","","Melodiler",`<div class="row">${SONGS.map((s,i)=>`<button class="b" data-song="${s}">${["Wall-E","BB-8","BB-8 neşeli","BB-8 merak","BB-8 şaşkın"][i]}</button>`).join("")}</div>`)}
+ ${panel("ifa","w8","İfadeler",`<div class="row">${CUTE.map((s,i)=>`<button class="b" data-song="${s}">${["Bağlandı","Koptu","Düğme","Mod 1","Mod 2","Mod 3","Mutlu","Kısa mutlu","Çok mutlu","Üzgün","Şaşkın","Oh-ooh","Oh-ooh 2","Sevgi","Kafası karışık","Uyku","Komik 1","Komik 2","Komik 3","Zıpla"][i]}</button>`).join("")}</div>`)}
+ ${panel("laz","","Lazerler",`<div class="row"><button class="b" data-a="l1"></button><button class="b" data-a="l2"></button></div><p class="dim" style="margin:10px 0 0">Süre dolunca kendiliğinden kapanır.</p>`)}
+ ${panel("mors","","Mors",`<input type="text" maxlength="40" aria-label="Mors metni" placeholder="Metin"><div class="row" style="margin-top:8px"><button class="b" data-song="Mors">Çal</button></div>`)}
+ ${panel("sesa","","Ses ve ışık ayarları",fields("ses"))}</div>`},
+ayar(){const g=(id,t,extra="")=>panel(id,"w6",t,fields(id)+extra);return`<div class="grid">
+ ${panel("gor","w6","Bu tarayıcıdaki görünüm",`<div class="f"><label for="th">Tema</label><select id="th"><option value="dark">Koyu</option><option value="light">Açık</option></select></div><div class="f"><label for="lg">Dil</label><select id="lg"><option>Türkçe</option><option>English</option></select></div><div class="f"><label for="ky">Robot şifresi</label><input type="password" id="ky" placeholder="Şifre" autocomplete="off"></div>`)}
+ ${g("ekran","LCD ekranı")}${g("hareket","Hareket")}${g("kafa","Kafa")}${g("kumanda","Kumanda",'<div class="row" style="margin-top:10px"><button class="b" data-goto="ogret">Yeni kumanda öğret</button></div>')}${g("ag","Saat")}
+ ${panel("pid","w12","Motor hız kontrolü (PID)",`<div class="grid"><div style="grid-column:span 5;min-width:0">${fields("pid")}<div class="row" style="margin-top:10px"><button class="b" data-m="PID kaydedildi">Kaydet</button><button class="b" data-m="Eski değerler yüklendi">Geri al</button><button class="b" data-m="Sıkışma uyarısı silindi">Sıkışmayı sil</button></div></div><div style="grid-column:span 7;min-width:0"><canvas class="ch" data-ch="rpm" style="height:190px"></canvas></div></div>`,"istenen ve ölçülen hız")}
+ ${panel("yed","w6","Yedek ve fabrika ayarı",`<div class="row"><button class="b" data-m="Ayar dosyası indirildi">Ayarları indir</button><button class="b" data-m="Dosya seçimi açılır">Dosyadan yükle</button><button class="b" id="fab">Fabrika ayarı</button></div>`)}
+ ${panel("ota","w6","Yazılım güncelleme",`<p class="dim" style="margin:0 0 10px">Yüklü sürüm: V5. Güncelleme sırasında motorlar kapalı kalır, açılmazsa eski sürüme döner.</p><button class="b" data-m="Dosya seçimi açılır">Dosya seç (.bin)</button>`)}</div>`},
+tani(){return`<div class="grid">${panel("al","w7","Alarmlar ve olaylar",`<table data-al="12"></table><div class="row" style="margin-top:10px"><button class="b" id="clr">Listeyi temizle</button><button class="b" data-m="Kayıt dosyası indirildi">Kaydı indir</button></div>`)}
+ ${panel("sis","w5","Sistem",`<table>${[["Sürüm","V5"],["Çalışma süresi","2 sa 4 dk"],["Boş bellek","186 KB / 7.9 MB PSRAM"],["Son açılış nedeni","Güç verildi"],["I2C hatası","0"],["Düşen komut","0"]].map(r=>`<tr><td>${r[0]}</td><td class="num">${r[1]}</td></tr>`).join("")}</table>`)}
+ ${panel("i2","w6","I2C cihazları",`<table>${I2C.map(d=>`<tr><td class="num">${d[0]}</td><td>${d[1].replace("guc","(güç kartı)").replace("ivme","denge")}</td><td class="okc">Var</td></tr>`).join("")}</table>`)}
+ ${panel("tst","w6","Donanım testi",`<div class="row">${["LCD","LED","Buzzer","Kafa servo","Fan","Mesafe","Denge"].map(t=>`<button class="b" data-m="${t} testi: tamam">${t}</button>`).join("")}</div>`)}
+ ${panel("kon","w12","Komut konsolu",`<div class="row" style="flex-wrap:nowrap"><input type="text" value='{"cmd":"hello"}' aria-label="Komut" style="font-family:ui-monospace,Consolas,monospace"><button class="b" data-m="Yanıt: ok">Gönder</button></div>`)}</div>`},
+tum(){return`<p class="dim" style="max-width:70ch;margin:0 0 6px">Yalnız bu taslakta var. Bir ekrana basınca Ekran bölümünde açılır ve kumandayla denenir.</p><div class="gal">${groups().map(([g,ps])=>`<div class="gh">${g}</div>${ps.map(p=>`<button data-goto="${p.id}" data-open><canvas class="lcd" data-pg="${p.id}"></canvas><span>${esc(title(p))}</span></button>`).join("")}`).join("")}<div class="gh">Üstte açılanlar</div>${[["boot","Açılış"],["estop","Acil stop"],["ask","Onay"],["toast","Bildirim"],["prog","Kalibrasyon"]].map(([k,t])=>`<div><canvas class="lcd" data-ov="${k}"></canvas><span class="dim" style="font-size:13px">${t}</span></div>`).join("")}</div>`}};
+const TT={HAREKET:"Hareket",KAFA:"Kafa",SENSOR:"Sensör",GUC:"Güç","GUC HATLARI":"Güç hatları","PIL PROFILI":"Pil profili","SES VE ISIK":"Ses ve ışık",MELODILER:"Melodiler",IFADELER:"İfadeler",AG:"Ağ",AYARLAR:"Ayarlar",TANILAMA:"Tanılama",KALIBRASYON:"Kalibrasyon","ENKODER VE PID":"Enkoder ve PID","HAZIR KONUM":"Hazır konumlar","KAFA SINIRLARI":"Kafa sınırları"};
+const webTxt=t=>t.replace(/^ENGEL (\d+)CM$/,"Engel, $1 cm").replace(/^ACIL STOP (.*)$/,(m,w)=>"Acil stop, "+({KUMANDA:"kumandadan",WEB:"web’den"}[w]||w)).replace(/^PIL ZAYIF$/,"Pil zayıf").replace(/^PI BAGLANDI$/,"Raspberry Pi bağlandı").replace(/^PI KAPANDI$/,"Raspberry Pi kapandı").replace(/^MOTOR GUCU KESILDI$/,"Motor gücü kesildi");
+const title=p=>TT[p.t]||p.t;
+function groups(){const m=new Map();Object.values(PG).forEach(p=>{m.has(p.g)||m.set(p.g,[]);m.get(p.g).push(p)});return[...m]}
+
+// ---------- çizim ----------
+function show(t){tab=t;S.drive=S.turn=0;$("#view").innerHTML=V[t]();$$(".nav").forEach(b=>b.dataset.tab===t?b.setAttribute("aria-current","page"):b.removeAttribute("aria-current"));bind();tick(true);scrollTo(0,0)}
+function set(id,v){$$(`[data-t="${id}"]`).forEach(e=>{if(e.textContent!==v)e.textContent=v})}
+function setB(id,f,c){$$(`[data-b="${id}"]`).forEach(e=>{e.style.width=Math.max(0,Math.min(100,f*100))+"%";e.style.background=c||"var(--ok)"})}
+function act(id,t,on){$$(`[data-a="${id}"]`).forEach(e=>{if(e.textContent!==t)e.textContent=t;if(on!==undefined)e.setAttribute("aria-pressed",!!on)})}
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function chart(cv,series,hi,limit){const r=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(!w)return;cv.width=w*r;cv.height=h*r;const x=cv.getContext("2d");x.scale(r,r);x.font="12px system-ui";x.fillStyle=css("--dim");x.strokeStyle=css("--line");x.lineWidth=1;
+ for(const f of[0,.5,1]){const y=6+(h-12)*(1-f);x.beginPath();x.moveTo(34,y);x.lineTo(w,y);x.stroke();x.fillText(String(+(hi*f).toFixed(1)),0,y+4)}
+ if(limit){const y=6+(h-12)*(1-limit/hi);x.strokeStyle=css("--stop");x.setLineDash([4,4]);x.beginPath();x.moveTo(34,y);x.lineTo(w,y);x.stroke();x.setLineDash([])}
+ series.forEach(([v,c])=>{x.strokeStyle=c;x.lineWidth=2;x.beginPath();v.forEach((p,i)=>{const X=34+(w-36)*i/(v.length-1),Y=6+(h-12)*(1-Math.min(1,Math.max(0,p/hi)));i?x.lineTo(X,Y):x.moveTo(X,Y)});x.stroke()})}
+const rh=[];
+function tick(){const st=S.estop?"ACİL STOP":!S.rail?"MOTOR GÜCÜ KAPALI":S.drive||S.turn?"Sürüyor":"Hazır";
+ $("#strip").innerHTML=`<b class="${S.estop?"bad":"good"}">${st}</b><span>Pil <i class="num">%${S.soc}, ${S.v.toFixed(1)} V</i></span><span>Raspberry Pi <i>${S.piOff?S.piOff+" sn sonra kapanacak":S.pi?"bağlı":"kapalı"}</i></span><span>Wi-Fi <i class="num">-58 dBm</i></span><span><i class="num">${clock()}</i></span><span class="draft">Taslak, veriler örnek</span>`;
+ const sb=$("#stop");sb.textContent=S.estop?"ROBOTU YENİDEN KUR":"ACİL DURDUR";sb.classList.toggle("clear",S.estop);
+ const rows=lcdRows();$$("[data-lcd]").forEach(c=>drawLcd(c,rows));
+ const sp=S.set.speed.v,cl=S.cm<S.set.avoidCm.v?"var(--stop)":S.cm<S.set.avoidCm.v*2?"var(--warn)":"var(--ok)";
+ set("spd",String(sp));if($("#spd")&&document.activeElement!==$("#spd"))$("#spd").value=sp;set("cm",String(Math.round(S.cm)));setB("cm",S.cm/200,cl);set("mesafeS",tab==="kokpit"?(S.set.avoid.v?"kaçınma açık, "+S.set.avoidCm.v+" cm":"kaçınma kapalı"):"son 60 sn");
+ set("kafaS",Math.round(S.pan)+"° / "+Math.round(S.tilt)+"°");set("soc",String(S.soc));setB("soc",S.soc/100);set("gucS",S.v.toFixed(1)+" V, 2 sa 10 dk");set("volt",S.v.toFixed(1)+" V");
+ set("iM",S.iM.toFixed(1)+" A");set("iP",S.iP.toFixed(1)+" A");set("i5",S.i5.toFixed(1)+" A");setB("iM",S.iM/8);setB("iP",S.iP/5);setB("i5",S.i5/5);
+ set("pitch",sgn(S.pitch)+"°");set("roll",sgn(S.roll)+"°");$("#hz")?.setAttribute("transform",`rotate(${-S.roll} 80 80) translate(0 ${S.pitch*1.5})`);
+ S.temps.forEach((t,i)=>{set("t"+i,t.toFixed(1)+" °C");setB("t"+i,t/70,t>=60?"var(--stop)":t>=50?"var(--warn)":"var(--ok)")});
+ [0,1].forEach(i=>{set("tg"+i,String(Math.round(S.drive*sp+(i?-1:1)*S.turn*sp*.6)));set("rp"+i,String(Math.round(S.rpm[i])))});
+ set("rail",S.rail?"Açık":"Kapalı");set("pi",S.piOff?S.piOff+" sn sonra kesilecek":S.pi?"Açık":"Kapalı");
+ act("sit",S.sit?"Ayağa kalk":"Otur");act("avoid","Engelden kaç",S.set.avoid.v);act("las",S.laser?"Lazeri kapat":"Lazeri aç",S.laser);act("l1","Lazer 1",S.laser&1);act("l2","Lazer 2",S.laser&2);act("rail",S.rail?"Kes":"Aç");act("pi",S.pi?"Güvenli kapat":"Aç");
+ const k=$("[data-head] .knob");if(k){const s=S.set;k.style.left=(1-(S.pan-s.panMin.v)/(s.panMax.v-s.panMin.v))*100+"%";k.style.top=(1-(S.tilt-s.tiltMin.v)/(s.tiltMax.v-s.tiltMin.v))*100+"%"}
+ $$("[data-al]").forEach(e=>{const h=S.alarms.slice(0,+e.dataset.al).map(a=>`<tr><td class="num dim">${a[0]}</td><td class="${{e:"badc",w:"warnc"}[a[2]]||""}">${esc(webTxt(a[1]))}</td></tr>`).join("")||"<tr><td>Alarm yok</td></tr>";if(e.innerHTML!==h)e.innerHTML=h});
+ rh.push([Math.abs(S.drive)*sp,Math.abs(S.rpm[0])]);if(rh.length>80)rh.shift()}
+function slow(){$$("[data-ch]").forEach(c=>{const t=c.dataset.ch;if(t==="cm")chart(c,[[S.cmHist,css("--gold")]],200,S.set.avoid.v&&S.set.avoidCm.v);if(t==="i")chart(c,[0,1,2].map(i=>[S.iHist.map(v=>v[i]),[css("--gold"),css("--ok"),"#6fa3dc"][i]]),4);if(t==="rpm"&&rh.length>1)chart(c,[[rh.map(v=>v[0]),css("--dim")],[rh.map(v=>v[1]),css("--gold")]],2000)});
+ $$("[data-pg]").forEach(c=>drawLcd(c,rowsOf(PG[c.dataset.pg]),2));
+ const keep=[S.ask,S.toast,S.prog];S.ask=S.ask||{a:"MOTOR GUCU KESILSIN",b:"Robot hareket edemez"};S.toast=S.toast||{a:"KART OKUNDU",b:"04:A3:1F:9C"};S.prog=S.prog||{t:"ENKODER KALIBRE",p:.62};$$("[data-ov]").forEach(c=>drawLcd(c,OV[c.dataset.ov](),2));[S.ask,S.toast,S.prog]=keep}
+
+// ---------- etkileşim ----------
+const D={UP:"ArrowUp",DOWN:"ArrowDown",LEFT:"ArrowLeft",RIGHT:"ArrowRight"},AK=Object.fromEntries(Object.entries(D).map(([a,b])=>[b,a]));
+function bind(){
+ $$("[data-key]").forEach(b=>{let rep;const k=b.dataset.key,up=()=>{clearInterval(rep);rep=0;key(k,false)};
+  b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture?.(e.pointerId);key(k);tick();if(D[k]&&!PG[nav.cur].hold)rep=setTimeout(()=>rep=setInterval(()=>key(k),110),450)};b.onpointerup=b.onpointercancel=()=>{clearTimeout(rep);up()};
+  b.onkeydown=e=>{if((e.key==="Enter"||e.key===" ")&&!e.repeat){e.preventDefault();key(k)}};b.onkeyup=()=>key(k,false)});
+ const j=$("[data-joy]");if(j){const kn=$(".knob",j),end=()=>{S.drive=S.turn=0;kn.style.left=kn.style.top="50%"},mv=e=>{const r=j.getBoundingClientRect();let x=(e.clientX-r.left)/r.width*2-1,y=(e.clientY-r.top)/r.height*2-1;const l=Math.hypot(x,y);if(l>1){x/=l;y/=l}kn.style.left=50+x*38+"%";kn.style.top=50+y*38+"%";S.drive=Math.abs(y)>.2?-y:0;S.turn=Math.abs(x)>.25?x:0};
+  j.onpointerdown=e=>{if(!canMove())return msg(S.estop?"Acil stop açık. Önce robotu yeniden kur.":"Motor gücü kapalı.");j.setPointerCapture(e.pointerId);mv(e);j.onpointermove=mv};j.onpointerup=j.onpointercancel=()=>{j.onpointermove=null;end()};
+  j.onkeydown=e=>{const k=AK[e.key];if(!k)return;e.preventDefault();if(!canMove())return;S.drive=k==="UP"?1:k==="DOWN"?-1:0;S.turn=k==="RIGHT"?1:k==="LEFT"?-1:0};j.onkeyup=j.onblur=end}
+ const h=$("[data-head]");if(h){const mv=e=>{const r=h.getBoundingClientRect(),s=S.set;S.pan=s.panMax.v-(e.clientX-r.left)/r.width*(s.panMax.v-s.panMin.v);S.tilt=s.tiltMax.v-(e.clientY-r.top)/r.height*(s.tiltMax.v-s.tiltMin.v);headLim();tick()};
+  h.onpointerdown=e=>{if(S.estop)return msg("Acil stop açık. Önce robotu yeniden kur.");h.setPointerCapture(e.pointerId);mv(e);h.onpointermove=mv};h.onpointerup=h.onpointercancel=()=>h.onpointermove=null;
+  h.onkeydown=e=>{const k=AK[e.key];if(!k||S.estop)return;e.preventDefault();S.pan+=k==="LEFT"?3:k==="RIGHT"?-3:0;S.tilt+=k==="UP"?3:k==="DOWN"?-3:0;headLim()}}
+ const lz=b=>guard(()=>{if(S.laser&b)S.laser&=~b;else confirmDo("Lazer açılsın mı?","Kimsenin gözüne gelmediğinden emin ol.",()=>{S.laser|=b;S.laserT=Date.now()})});
+ const AC={sit:guard(()=>S.sit=!S.sit),avoid:()=>S.set.avoid.v^=1,center:guard(()=>S.pan=S.tilt=90),las:lz(3),l1:lz(1),l2:lz(2),rail:()=>S.rail?confirmDo("Motor gücü kesilsin mi?","Robot ve servolar hareket edemez.",()=>{S.rail=false;S.drive=0;alarm("MOTOR GUCU KESILDI","i")}):S.rail=true,pi:()=>S.pi?confirmDo("Raspberry Pi kapatılsın mı?","Önce düzgün kapanır, 20 saniye sonra gücü kesilir.",()=>S.piOff=20):S.pi=true,calI:()=>{S.pitch=S.roll=0;msg("Denge sıfırlandı")}};
+ $$("[data-a]").forEach(b=>b.onclick=()=>{AC[b.dataset.a]();tick()});
+ $$("[data-song]").forEach(b=>b.onclick=()=>{toast(C.note+" "+b.dataset.song);msg("Çalıyor: "+b.textContent)});
+ $$("[data-pose]").forEach(b=>b.onclick=guard(()=>{[S.pan,S.tilt]=b.dataset.pose.split(",").map(Number);headLim()}));
+ $$("[data-m]").forEach(b=>b.onclick=()=>msg(b.dataset.m));
+ $$("[data-goto]").forEach(b=>b.onclick=()=>{goto(b.dataset.goto);if("open"in b.dataset)show("ekran");else{tick();msg("LCD: "+title(PG[b.dataset.goto]))}});
+ $$("[data-set]").forEach(e=>e.onchange=()=>{const s=S.set[e.dataset.set];s.v=s.o?+e.value:Math.max(s.min,Math.min(s.max,+e.value||0));e.value=s.v;headLim();msg("Kaydedildi: "+s.w)});
+ const spd=$("#spd");if(spd)spd.oninput=()=>S.set.speed.v=+spd.value;
+ const th=$("#th");if(th){th.value=document.documentElement.dataset.theme;th.onchange=()=>{document.documentElement.dataset.theme=th.value;store.set("theme",th.value);slow()}}
+ const sl=$("#sendL");if(sl)sl.onclick=()=>{const r=[1,2,3,4].map(i=>$("#l"+i).value);S.toast={a:r[1],b:r[2],rows:r,until:Date.now()+4000}};
+ const fb=$("#fab");if(fb)fb.onclick=()=>confirmDo("Fabrika ayarına dönülsün mü?","Bütün ayarlar ve kalibrasyonlar silinir.",()=>msg("Ayarlar sıfırlandı"));
+ const cr=$("#clr");if(cr)cr.onclick=()=>{S.alarms=[]};
+ const ed=$("#edit");if(ed){const g=$("#kg"),hid=new Set(store.get("hidden",[])),ap=()=>$$(".p",g).forEach(p=>p.classList.toggle("off",hid.has(p.dataset.p))),sv=()=>{store.set("order",$$(".p",g).map(p=>p.dataset.p));store.set("hidden",[...hid])};ap();
+  ed.onclick=()=>{const on=g.classList.toggle("edit");ed.setAttribute("aria-pressed",on);ed.textContent=on?"Bitti":"Kokpiti düzenle"};
+  $$("[data-hide]",g).forEach(b=>b.onclick=()=>{const p=b.closest(".p").dataset.p;hid.has(p)?hid.delete(p):hid.add(p);ap();sv()});
+  $$("[data-mv]",g).forEach(b=>b.onclick=()=>{const p=b.closest(".p");+b.dataset.mv<0?p.previousElementSibling?.before(p):p.nextElementSibling?.after(p);sv()})}
+ slow()}
+{const o=OV.toast;OV.toast=()=>S.toast.rows?S.toast.rows.map(r=>mid(r.trim())):o()}
+$("#nav").innerHTML=TABS.map(([k,t])=>`<button class="nav" data-tab="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${IC[k]}</svg><span class="lg">${t}</span><span class="sh">${{sensor:"Sensör",ses:"Ses",ayar:"Ayar",tani:"Tanı",tum:"LCD’ler"}[k]||t}</span></button>`).join("");
+$$(".nav").forEach(b=>b.onclick=()=>{location.hash=b.dataset.tab;show(b.dataset.tab)});
+$("#stop").onclick=()=>{if(S.estop)confirmDo("Robot yeniden kurulsun mu?","Motorlar ve servolar tekrar çalışabilir.",()=>{rearm();tick()});else estop("WEB");tick()};
+show(V[location.hash.slice(1)]?location.hash.slice(1):"kokpit");setInterval(tick,120);setInterval(slow,1000);
+</script>
+</body>
+</html>
