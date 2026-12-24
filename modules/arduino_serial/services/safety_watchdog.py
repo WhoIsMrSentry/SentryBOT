@@ -4,6 +4,7 @@ Implements a Dead-Man's Switch and link liveness monitor:
 - Continuously checks heartbeat and ACK liveness between the Host and Arduino.
 - If serial communication halts or firmware freezes while robot is active/in-motion,
   automatically triggers Emergency Stop (ESTOP), centers servos, and notifies StateStore.
+- A board that has never answered cannot be lost: until its first sign of life nothing is stopped at rest.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ class HardwareSafetyWatchdog:
         self._is_tripped: bool = False
         self._trip_reason: str = ""
         self._is_moving: bool = False
+        self._board_seen: bool = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -64,6 +66,7 @@ class HardwareSafetyWatchdog:
         """Feed the watchdog to refresh link liveness timestamp."""
         with self._lock:
             self._last_feed_ts = time.monotonic()
+            self._board_seen = True
 
     def set_motion_state(self, is_moving: bool) -> None:
         with self._lock:
@@ -100,8 +103,9 @@ class HardwareSafetyWatchdog:
                 elapsed = now - self._last_feed_ts
                 tripped = self._is_tripped
                 moving = self._is_moving
+                board_seen = self._board_seen
 
-            if self.only_while_moving and not moving:
+            if (self.only_while_moving or not board_seen) and not moving:
                 continue
 
             if not tripped and elapsed > self.timeout_s:
@@ -116,6 +120,7 @@ class HardwareSafetyWatchdog:
             elapsed = time.monotonic() - self._last_feed_ts
             return {
                 "active": self._thread is not None and self._thread.is_alive(),
+                "board_seen": self._board_seen,
                 "tripped": self._is_tripped,
                 "trip_reason": self._trip_reason,
                 "timeout_s": self.timeout_s,
