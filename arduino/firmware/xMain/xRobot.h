@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include "xConfig.h"
+#include "app/xSettings.h"
 #include "xProtocol.h"
 #include "xImu.h"
 #include "actuators/xServoBus.h"
@@ -37,6 +38,7 @@ public:
 
   void update() {
     servos.update();
+    checkDriveDeadman();
     if (!_estopped && mode == MODE_SKATE && _driveActive) {
       unsigned long nowMs = millis();
       float dt = (_lastSkateMs > 0) ? ((float)(nowMs - _lastSkateMs) / 1000.0f) : 0.0f;
@@ -59,8 +61,7 @@ public:
       if (!steppers.isEnabled()) {
         steppers.setEnable(true);
       }
-      float spd = constrain(driveCmd + bal, -skateSpeedLimit, skateSpeedLimit);
-      steppers.setSpeed(spd, spd);
+      steppers.setSpeed(limitSkate(driveCmd + bal + _turnCmd), limitSkate(driveCmd + bal - _turnCmd));
     } else {
       resetSkatePidState();
     }
@@ -68,9 +69,13 @@ public:
   }
 
   void head(float tilt, float pan) {
-    servos.write(0, constrain(pan,  PAN_MIN,  PAN_MAX));
-    servos.write(1, constrain(tilt, TILT_MIN, TILT_MAX));
+    servos.write(0, limitPan(pan));
+    servos.write(1, limitTilt(tilt));
   }
+
+  // Head limits are user settings (defaults PAN_MIN.. / TILT_MIN.. in xConfig.h).
+  static float limitPan(float d) { return constrain(d, g_settings.get(SET_PAN_LO), g_settings.get(SET_PAN_HI)); }
+  static float limitTilt(float d) { return constrain(d, g_settings.get(SET_TILT_LO), g_settings.get(SET_TILT_HI)); }
 
   void calibrateNeutral() { servos.writePoseProgmem(POSE_STAND); }
 
@@ -80,21 +85,32 @@ public:
 
   void estop() {
     _estopped = true;
-    _driveActive = false;
-    driveCmd = 0.0f;
-    resetSkatePidState();
+    clearDrive();
     servos.detachAll();
-    steppers.stop();
-    steppers.stopAllRamps();
+    steppers.halt(); // immediate, no ramp
     steppers.disableAllPid();
     steppers.setEnable(false);
   }
 
+  // Ramped stop of every wheel motion (drive 0 / "stop"): not an e-stop, nothing latches.
+  void stopMotion() {
+    clearDrive();
+    steppers.stop();
+  }
+
+  // Relative wheel move (turn in place = opposite signs). Cancels skate drive so it cannot
+  // override the move; repeats keep adding steps.
+  bool moveRelative(long left, long right, float maxSps) {
+    if (_estopped) return false;
+    clearDrive();
+    steppers.moveByOne(0, left, maxSps);
+    steppers.moveByOne(1, right, maxSps);
+    return true;
+  }
+
   void clearEstop() {
     _estopped = false;
-    _driveActive = false;
-    driveCmd = 0.0f;
-    resetSkatePidState();
+    clearDrive();
     steppers.setEnable(true);
     servos.reattachAll();
   }
@@ -109,8 +125,8 @@ public:
   void writeServoLimited(int index, float deg) {
     float d = deg;
     switch (index) {
-      case 0: d = constrain(d, PAN_MIN,  PAN_MAX);  break;
-      case 1: d = constrain(d, TILT_MIN, TILT_MAX); break;
+      case 0: d = limitPan(d);  break;
+      case 1: d = limitTilt(d); break;
       default: break;
     }
     servos.write(index, d);
@@ -120,10 +136,9 @@ public:
   }
 
   void setModeStand() {
+    if (mode == MODE_SKATE && _driveActive) steppers.stop(); // standing up never leaves the wheels running
     mode = MODE_HEAD_TRACK;
-    _driveActive = false;
-    driveCmd = 0.0f;
-    resetSkatePidState();
+    clearDrive();
   }
   void setModeSit() { mode = MODE_SKATE; }
 
@@ -132,21 +147,43 @@ public:
   StepperPair steppers;
   float driveCmd = 0;
 
-  void setDriveCmd(float v) {
+  // Skate drive: v = both wheels, turn > 0 = right (left wheel faster). ttlMs > 0 arms the dead-man:
+  // the wheels stop unless the command is repeated within that time.
+  void setDriveCmd(float v, float turn = 0.0f, unsigned long ttlMs = 0) {
     if (_estopped) return;
-    driveCmd = constrain(v, -skateSpeedLimit, skateSpeedLimit);
-    if (fabs(driveCmd) > 0.1f) {
-      _driveActive = true;
-      if (!steppers.isEnabled()) steppers.setEnable(true);
-    } else {
-      _driveActive = false;
-      resetSkatePidState();
-      if (!_estopped && mode == MODE_SKATE) steppers.stop();
-    }
+    if (mode != MODE_SKATE) { clearDrive(); return; } // nothing may latch while standing
+    float cmd = limitSkate(v), t = limitSkate(turn);
+    if (fabsf(cmd) <= 0.1f && fabsf(t) <= 0.1f) { stopMotion(); return; }
+    driveCmd = cmd;
+    _turnCmd = t;
+    _driveActive = true;
+    _driveTtlMs = ttlMs;
+    _driveSetMs = millis();
+    if (!steppers.isEnabled()) steppers.setEnable(true);
   }
   float getDriveCmd() const { return driveCmd; }
+  float getTurnCmd() const { return _turnCmd; }
+  // True once after the dead-man stopped the wheels.
+  bool takeDriveTimeout() { bool t = _driveTimedOut; _driveTimedOut = false; return t; }
 
 private:
+  float limitSkate(float v) const { return constrain(v, -skateSpeedLimit, skateSpeedLimit); }
+
+  void clearDrive() {
+    _driveActive = false;
+    driveCmd = 0.0f;
+    _turnCmd = 0.0f;
+    _driveTtlMs = 0;
+    resetSkatePidState();
+  }
+
+  void checkDriveDeadman() {
+    if (!_driveActive || _driveTtlMs == 0) return;
+    if ((unsigned long)(millis() - _driveSetMs) < _driveTtlMs) return;
+    stopMotion();
+    _driveTimedOut = true;
+  }
+
   void resetSkatePidState() {
     _skateIntegral = 0.0f;
     _lastSkatePitch = imu.isReady() ? imu.getPitch() : 0.0f;
@@ -160,6 +197,10 @@ private:
   float skateSpeedLimit{SKATE_SPEED_LIMIT};
   float _skateIntegral{0.0f};
   float _lastSkatePitch{0.0f};
+  float _turnCmd{0.0f};
+  unsigned long _driveTtlMs{0};
+  unsigned long _driveSetMs{0};
+  bool _driveTimedOut{false};
   unsigned long _lastSkateMs{0};
 };
 
