@@ -15,22 +15,29 @@ public:
     off();
   }
 
-  void oneOn(uint8_t idx){
-    if (idx == 1) digitalWrite(_p1, LASER_ACTIVE_HIGH ? HIGH : LOW);
-    else if (idx == 2) digitalWrite(_p2, LASER_ACTIVE_HIGH ? HIGH : LOW);
+  void oneOn(uint8_t idx){ if (idx == 1 || idx == 2) set(_mask | idx); }
+  void bothOn(){ set(3); }
+  void off(){ set(0); }
+
+  uint8_t mask() const { return _mask; } // bit 0 = laser 1, bit 1 = laser 2
+
+  void set(uint8_t mask){
+    if (mask) _sinceMs = millis();
+    _mask = mask & 3;
+    drive(_p1, _mask & 1);
+    drive(_p2, _mask & 2);
   }
 
-  void bothOn(){
-    digitalWrite(_p1, LASER_ACTIVE_HIGH ? HIGH : LOW);
-    digitalWrite(_p2, LASER_ACTIVE_HIGH ? HIGH : LOW);
-  }
-
-  void off(){
-    digitalWrite(_p1, LASER_ACTIVE_HIGH ? LOW : HIGH);
-    digitalWrite(_p2, LASER_ACTIVE_HIGH ? LOW : HIGH);
+  // Eye safety: off again after maxMs without a new command (0 = never).
+  bool expired(unsigned long now, unsigned long maxMs) const {
+    return _mask && maxMs && (unsigned long)(now - _sinceMs) >= maxMs;
   }
 
 private:
+  static void drive(uint8_t pin, bool on){ digitalWrite(pin, (on == (bool)LASER_ACTIVE_HIGH) ? HIGH : LOW); }
+
+  uint8_t _mask{0};
+  unsigned long _sinceMs{0};
   uint8_t _p1{255};
   uint8_t _p2{255};
 };
