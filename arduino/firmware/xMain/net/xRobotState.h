@@ -8,6 +8,8 @@
 #include <freertos/semphr.h>
 #endif
 #include "../xConfig.h"
+#include "../app/xPowerTypes.h"
+#include "../app/menu/xMenuTypes.h"
 
 struct RobotData {
   float pitch = 0.0f;
@@ -32,6 +34,9 @@ struct RobotData {
   int32_t stepper_pos[2] = {0, 0};
   float stepper_speed = 0.0f;
   float temps[DS18_SENSOR_COUNT] = {NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+
+  // Power board telemetry (PDB ADS1115 / PCF8574): see app/xPowerTypes.h
+  PowerSnapshot power;
 
   // Onboard ESP32-S3 NeoPixel status
   String led_state = "booting";
@@ -116,6 +121,37 @@ public:
     unlock();
   }
 
+  // The few network values the LCD shows (get() would copy every String).
+  struct Net { bool wifi, ap; int rssi; uint32_t requests, errors; char ip[16]; };
+  Net net() {
+    Net n;
+    lock();
+    n.wifi = _data.wifi_connected;
+    n.ap = _data.wifi_ap_active;
+    n.rssi = _data.wifi_rssi;
+    n.requests = _data.http_requests;
+    n.errors = _data.cmd_errors;
+    strlcpy(n.ip, _data.wifi_ip.c_str(), sizeof(n.ip));
+    unlock();
+    return n;
+  }
+
+  // The LCD picture and the values behind the menu, for the web cockpit (GET /panel, GET /info).
+  struct Panel { LcdFrame lcd; bool light = true; uint32_t settingsRev = 0; MenuData d; };
+  void setPanel(const LcdFrame &f, bool light, uint32_t settingsRev, const MenuData &d) {
+    lock();
+    _panel.lcd = f;
+    _panel.light = light;
+    _panel.settingsRev = settingsRev;
+    _panel.d = d;
+    unlock();
+  }
+  void getPanel(Panel &out) {
+    lock();
+    out = _panel;
+    unlock();
+  }
+
   void setResetReason(const String &reason) {
     lock();
     _data.reset_reason = reason;
@@ -126,8 +162,29 @@ public:
     lock();
     _data.event_seq++;
     _data.last_event_json = jsonLine;
+    uint8_t slot = (uint8_t)(_data.event_seq % EVENT_RING);
+    _ring[slot] = jsonLine;
+    _ringSeq[slot] = _data.event_seq;
     unlock();
   }
+
+  // Events with seq > since, oldest first (at most EVENT_RING). Returns the newest seq.
+  uint32_t eventsSince(uint32_t since, String *out, uint32_t *seqs, uint8_t &count) {
+    lock();
+    uint32_t newest = _data.event_seq;
+    uint32_t first = (newest > EVENT_RING && since < newest - EVENT_RING) ? newest - EVENT_RING : since;
+    count = 0;
+    for (uint32_t s = first + 1; s <= newest && count < EVENT_RING; ++s) {
+      uint8_t slot = (uint8_t)(s % EVENT_RING);
+      if (_ringSeq[slot] != s) continue;
+      out[count] = _ring[slot];
+      seqs[count++] = s;
+    }
+    unlock();
+    return newest;
+  }
+
+  static constexpr uint8_t EVENT_RING = 16;
 
   void incHttpRequests() {
     lock();
@@ -157,6 +214,9 @@ public:
 
 private:
   RobotData _data;
+  Panel _panel;
+  String _ring[EVENT_RING];
+  uint32_t _ringSeq[EVENT_RING] = {0};
 #if defined(ARDUINO_ARCH_ESP32)
   SemaphoreHandle_t _mutex{nullptr};
 #endif
