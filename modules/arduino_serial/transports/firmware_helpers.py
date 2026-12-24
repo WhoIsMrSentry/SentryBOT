@@ -22,9 +22,11 @@ from ..contract import (
     build_stepper_cfg_cmd,
     build_stepper_cmd,
     build_telemetry_start_cmd,
+    build_time_set_cmd,
     build_track_cmd,
     build_tune_cmd,
     build_zero_set_cmd,
+    drive_ttl_ms,
 )
 
 logger = logging.getLogger("arduino_serial.firmware")
@@ -100,8 +102,26 @@ class FirmwareHelpersMixin:
         return resp
 
     def heartbeat(self) -> None:
-        self.send(build_simple_cmd("hb"))
+        payload = build_simple_cmd("hb")
+        if getattr(self, "_esp_mode", False) and hasattr(self, "_esp_heartbeat"):
+            self._esp_heartbeat(payload)  # short timeout + retry, exempt from the failure pause
+            if getattr(self, "watchdog", None) is not None:
+                self.watchdog.feed(source="esp_hb")
+        else:
+            self.send(payload)
         self._last_hb = time.monotonic()
+
+    def sync_clock(self) -> None:
+        """Give the robot the time of this machine (it has no battery clock)."""
+        payload = build_time_set_cmd(time.time())
+        if getattr(self, "_esp_mode", False) and hasattr(self, "_esp_heartbeat"):
+            self._esp_heartbeat(payload)  # runs in the heartbeat thread: the same short timeout
+        else:
+            self.send(payload)
+
+    def estop_clear(self) -> Dict[str, Any]:
+        """Deliberate host path to re-arm after an e-stop (needs the ESP API key over HTTP)."""
+        return self.request(build_simple_cmd("estop_clear"))
 
     def telemetry_start(self, interval_ms: int) -> Dict[str, Any]:
         return self.request(build_telemetry_start_cmd(interval_ms=interval_ms))
@@ -211,7 +231,7 @@ class FirmwareHelpersMixin:
             raise ValueError("steppers must have 2 elements")
         return self.request(build_policy_cmd(pose=pose, steppers=steppers))
 
-    def track(self, source: str = "autonomy", **kwargs: Any) -> Dict[str, Any]:
+    def track(self, source: str = "autonomy", bypass_arbiter: bool = False, **kwargs: Any) -> Dict[str, Any]:
         payload = build_track_cmd(
             head_tilt=kwargs.get("head_tilt"),
             head_pan=kwargs.get("head_pan"),
@@ -219,10 +239,10 @@ class FirmwareHelpersMixin:
             tilt=kwargs.get("tilt"),
             pan=kwargs.get("pan"),
         )
-        return self.request(payload, source=source)
+        return self.request(payload, source=source, bypass_arbiter=bypass_arbiter)
 
-    def drive(self, value: int) -> Dict[str, Any]:
-        return self.request(build_drive_cmd(value=value))
+    def drive(self, value: int, duration_s: float) -> Dict[str, Any]:
+        return self.request(build_drive_cmd(value=value, ttl_ms=drive_ttl_ms(duration_s)))
 
     def liveliness_start(
         self,

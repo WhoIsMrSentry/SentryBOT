@@ -6,7 +6,7 @@ import os  # noqa: F401  -- port_detector tests patch os helpers on this module
 import threading
 import time
 from queue import Empty, Queue
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     import requests
@@ -16,12 +16,16 @@ except Exception:
 from .config_loader import load_config
 from .contract import build_simple_cmd
 from .services.cute_catalog import CUTE_SOUND_CATALOG, EMOTION_TO_CUTE
+from .services.estop_state import EstopState
+from .services.power_state import PowerState
+from .services.last_orders import LastOrders
 from .services.port_detector import (  # noqa: F401
     _PI_SERIAL_CANDIDATE_GLOBS,
     _autodetect_port as _port_autodetect_port,
     _default_serial_device as _port_default_serial_device,
     _existing_device_from_globs,
 )
+from .services.power_board import PowerBoardMixin
 from .services.rfid_handler import RfidHandlerMixin
 from .services.serial_loops import SerialLoopsMixin
 from .transports import (
@@ -29,6 +33,7 @@ from .transports import (
     FirmwareHelpersMixin,
     SerialTransport,
 )
+from .transports.esp_transport import resolve_esp_api_key
 
 try:
     import serial  # type: ignore
@@ -50,7 +55,9 @@ def _autodetect_port(fallback: Optional[str]) -> str:
     )
 
 
-class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixin, FirmwareHelpersMixin):
+class xArduinoSerialService(
+    RfidHandlerMixin, SerialLoopsMixin, EspTransportMixin, FirmwareHelpersMixin, PowerBoardMixin
+):
     """NDJSON tabanlı Arduino seri haberleşme servisi."""
 
     CUTE_SOUND_CATALOG: Dict[str, Dict[str, Any]] = dict(CUTE_SOUND_CATALOG)
@@ -72,6 +79,13 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
         self._esp_request_path = str(self.cfg["esp_request_path"])
         self._esp_send_path = str(self.cfg["esp_send_path"])
         self._esp_health_path = str(self.cfg["esp_health_path"])
+        self._esp_state_path = str(self.cfg.get("esp_state_path", "/state") or "/state")
+        self._esp_api_key = resolve_esp_api_key(self.cfg)
+        if self._esp_mode and not self._esp_api_key:
+            self._logger.warning(
+                "ESP API key not set (env %s): the ESP refuses motion/power/laser/estop_clear over HTTP",
+                self.cfg.get("esp_api_key_env", "SENTRYBOT_ESP_API_KEY"),
+            )
         self._esp_timeout = float(self.cfg["esp_timeout_sec"])
         self._esp_connect_timeout = float(self.cfg["esp_connect_timeout_sec"])
         self._esp_lock = threading.RLock()
@@ -106,6 +120,9 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
         self._telemetry_queue: Optional["Queue[Optional[Dict[str, Any]]]"] = None
         self._telemetry_thread: Optional[threading.Thread] = None
         self._firmware_info: Dict[str, Any] = {"checked": False, "compatible": True}
+        self.estop_state = EstopState()
+        self.power_state = PowerState()
+        self.last_orders = LastOrders()
 
         # HeadControlArbiter integration
         self._head_arbiter_wrapper: Optional[Any] = None
@@ -248,6 +265,7 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
             self._hb_thread.start()
         if self.watchdog is not None:
             self.watchdog.start()
+        self._start_esp_event_poller()
         self._started = True
 
     def stop(self) -> None:
@@ -269,6 +287,10 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
         if self._hb_thread:
             self._hb_thread.join(timeout=1.0)
             self._hb_thread = None
+        ev_thread = getattr(self, "_esp_events_thread", None)
+        if ev_thread:
+            ev_thread.join(timeout=1.0)
+            self._esp_events_thread = None
         with self._esp_lock:
             if self._esp_http is not None:
                 try:
@@ -280,14 +302,31 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
             self._disconnect()
 
     # -------- public api --------
-    def send(self, obj: Dict[str, Any], source: str = "autonomy", bypass_arbiter: bool = False) -> None:
-        if not bypass_arbiter and self._head_arbiter_wrapper is not None:
-            try:
-                obj = self._head_arbiter_wrapper.wrap_command(obj, source=source)
-            except RuntimeError as exc:
-                self._logger.warning("Head movement denied by arbiter: %s", exc)
-                raise
+    def _approved(
+        self, obj: Dict[str, Any], source: str, bypass_arbiter: bool
+    ) -> Tuple[Dict[str, Any], Callable[[], None]]:
+        """The command as the head arbiter lets it pass, and what to call if it is not carried out."""
+        wrapper = None if bypass_arbiter else self._head_arbiter_wrapper
+        if wrapper is None:
+            self.last_orders.note(obj)
+            return obj, lambda: None
+        try:
+            obj, move = wrapper.approve(obj, source=source)
+        except RuntimeError as exc:
+            self._logger.warning("Head movement denied by arbiter: %s", exc)
+            raise
+        self.last_orders.note(obj)
+        return obj, lambda: wrapper.discard(move)
 
+    def send(self, obj: Dict[str, Any], source: str = "autonomy", bypass_arbiter: bool = False) -> None:
+        obj, take_back = self._approved(obj, source, bypass_arbiter)
+        try:
+            self._send_approved(obj)
+        except Exception:
+            take_back()
+            raise
+
+    def _send_approved(self, obj: Dict[str, Any]) -> None:
         if self._esp_mode:
             data = self._esp_post(
                 self._esp_send_path, payload=obj, timeout=self._esp_timeout
@@ -307,6 +346,26 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
         self._ensure_connected()
         self._write_queue.put(line)
         self._inc_metric("tx_count", 1)
+
+    def ask_estop_state(self) -> None:
+        """Let the board say whether it is stopped; the answer reaches ``estop_state``."""
+        if self._esp_mode:
+            reply = self._esp_get(self._esp_state_path)
+            self.estop_state.learn(reply)
+            self.power_state.learn(reply)
+            self.last_orders.learn(reply)
+        else:
+            self.request(build_simple_cmd("get_state"), timeout=0.5)  # in turn with the others, or replies mix
+
+    def _refresh_estop_if_due(self, now: float, due: float) -> float:
+        """Being armed again is not reported, so ask while stopped or unknown; returns the next due time."""
+        if self.estop_state.value is False or now < due:
+            return due
+        try:
+            self.ask_estop_state()
+        except Exception as exc:
+            self._logger.debug("emergency stop state not read: %s", exc)
+        return now + float(self.cfg.get("estop_poll_sec", 1.0) or 1.0)
 
     def _resolve_request_timeout(self, timeout: Optional[float]) -> float:
         if timeout is not None:
@@ -334,16 +393,20 @@ class xArduinoSerialService(RfidHandlerMixin, SerialLoopsMixin, EspTransportMixi
         obj: Dict[str, Any],
         timeout: Optional[float] = None,
         source: str = "autonomy",
+        bypass_arbiter: bool = False,
     ) -> Dict[str, Any]:
-        if self._head_arbiter_wrapper is not None:
-            try:
-                obj = self._head_arbiter_wrapper.wrap_command(obj, source=source)
-            except RuntimeError as exc:
-                self._logger.warning("Head movement denied by arbiter: %s", exc)
-                raise
-
-        with self._request_lock:
-            return self._request_locked(obj, timeout)
+        """bypass_arbiter is only for the arbiter's own callback, whose move is already approved."""
+        obj, take_back = self._approved(obj, source, bypass_arbiter)
+        try:
+            with self._request_lock:
+                reply = self._request_locked(obj, timeout)
+        except Exception:
+            take_back()
+            raise
+        if isinstance(reply, dict) and reply.get("ok") is False:  # refused, such as during an e-stop
+            take_back()
+        self.power_state.learn(reply)
+        return reply
 
     def _request_locked(
         self, obj: Dict[str, Any], timeout: Optional[float] = None

@@ -144,8 +144,54 @@ def get_router(svc: xArduinoSerialService) -> APIRouter:
     def metrics():
         return _safe_call(svc.get_metrics)
 
+    @r.get("/esp/state")
+    def esp_state(timeout: Optional[float] = None):
+        return _safe_call(lambda: svc.get_esp_state(timeout=timeout))
+
+    @r.get("/esp/healthz")
+    def esp_healthz(timeout: Optional[float] = None):
+        try:
+            return svc.get_esp_health(timeout=timeout)
+        except Exception as exc:
+            bridge = svc.esp_bridge_status() if hasattr(svc, "esp_bridge_status") else {}
+            return {"ok": False, "bridge": bridge, "error": str(exc)}
+
     @r.post("/cute/emotion/{emotion}")
     def cute_emotion(emotion: str):
         return _safe_call(lambda: svc.play_emotion(emotion))
+
+    # Power board (PDB): telemetry, rails, Pi power-off, zero calibration, body fan
+    @r.get("/power")
+    def power_status():
+        return _safe_call(svc.get_power)
+
+    @r.post("/power/rail/{rail}")
+    def power_rail(rail: str, on: bool):
+        return _safe_call(lambda: svc.set_power_rail(rail, on))
+
+    @r.post("/power/pi_off")
+    def power_pi_off(delay_ms: Optional[int] = None):
+        return _safe_call(lambda: svc.pi_power_off(delay_ms))
+
+    @r.post("/power/cal")
+    def power_cal(rail: Optional[str] = None):
+        return _safe_call(lambda: svc.power_cal(rail))
+
+    @r.post("/power/fan")
+    def power_fan(duty: Optional[int] = None, auto: Optional[bool] = None):
+        return _safe_call(lambda: svc.set_fan(duty=duty, auto=auto))
+
+    @r.post("/estop/clear")
+    def estop_clear():
+        """Deliberate re-arm after an e-stop (heartbeat loss, tilt, battery, operator)."""
+        return _safe_call(svc.estop_clear)
+
+    @r.get("/esp/events")
+    def esp_events():
+        return _safe_call(lambda: {"ok": True, "delivered": svc.poll_esp_events()})
+
+    @r.get("/i2c/scan")
+    def i2c_scan():
+        return _safe_call(svc.i2c_scan)
 
     return r
