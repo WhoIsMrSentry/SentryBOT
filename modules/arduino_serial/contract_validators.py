@@ -13,6 +13,11 @@ from .command_validators import (
     _is_bool,
     _validate_track,
     _validate_drive,
+    _validate_move,
+    _validate_settings_set,
+    STEPPER_MAX_SPEED,
+    STEPPER_MAX_POS_STEPS,
+    DRIVE_MAX_VALUE,
     _validate_liveliness,
     _validate_encoder_calibrate,
     _validate_telemetry_start,
@@ -25,9 +30,15 @@ from .command_validators import (
     _validate_lcd,
     _validate_avoid,
     _validate_ir_key,
+    _validate_menu_act,
+    _validate_time_set,
     _validate_menu_goto,
     _validate_temp_read,
     _validate_status_led,
+    _validate_power_rail,
+    _validate_power_pi_off,
+    _validate_power_cal,
+    _validate_fan,
 )
 
 SERVO_INDEX_PAN = 0
@@ -44,10 +55,10 @@ SERVO_BOUNDS: list[tuple[float, float]] = [
 ]
 
 SIMPLE_CMDS: frozenset[str] = frozenset({
-    "home", "zero_now", "calibrate", "stand", "sit",
+    "home", "zero_now", "calibrate", "cal", "stand", "sit",
     "imu_read", "imu_cal", "eeprom_save", "eeprom_load",
-    "get_state", "estop", "estop_clear", "telemetry_stop", "hello", "hb",
-    "rfid_last", "ultra_read", "speech_play",
+    "get_state", "estop", "estop_clear", "telemetry_stop", "hello", "hb", "hb_stop",
+    "rfid_last", "ultra_read", "speech_play", "power_status", "i2c_scan", "settings_get",
 })
 
 PID_ACTION_CMDS: frozenset[str] = frozenset({
@@ -131,10 +142,16 @@ def _validate_stepper(payload: Dict[str, Any]) -> Optional[str]:
         return f"stepper {err}"
     if "value" not in payload:
         return "stepper requires 'value'"
-    if _as_float(payload.get("value")) is None:
+    value = _as_float(payload.get("value"))
+    if value is None:
         return "stepper 'value' must be numeric"
-    if "drive" in payload and _as_float(payload.get("drive")) is None:
-        return "stepper 'drive' must be numeric"
+    limit = STEPPER_MAX_SPEED if mode == "vel" else STEPPER_MAX_POS_STEPS
+    if abs(value) > limit:
+        return f"stepper 'value' must be in [-{limit},{limit}] for mode '{mode}'"
+    if "drive" in payload:
+        drive = _as_float(payload.get("drive"))
+        if drive is None or abs(drive) > DRIVE_MAX_VALUE:
+            return f"stepper 'drive' must be numeric in [-{DRIVE_MAX_VALUE},{DRIVE_MAX_VALUE}]"
     return None
 
 
@@ -245,6 +262,7 @@ _VALIDATORS: dict[str, Any] = {
     "tune": _validate_tune,
     "track": _validate_track,
     "drive": _validate_drive,
+    "move": _validate_move,
     "liveliness": _validate_liveliness,
     "encoder_calibrate": _validate_encoder_calibrate,
     "telemetry_start": _validate_telemetry_start,
@@ -258,8 +276,15 @@ _VALIDATORS: dict[str, Any] = {
     "avoid": _validate_avoid,
     "ir_key": _validate_ir_key,
     "menu_goto": _validate_menu_goto,
+    "menu_act": _validate_menu_act,
+    "time_set": _validate_time_set,
     "temp_read": _validate_temp_read,
     "status_led": _validate_status_led,
+    "power_rail": _validate_power_rail,
+    "power_pi_off": _validate_power_pi_off,
+    "power_cal": _validate_power_cal,
+    "fan": _validate_fan,
+    "settings_set": _validate_settings_set,
 }
 
 
