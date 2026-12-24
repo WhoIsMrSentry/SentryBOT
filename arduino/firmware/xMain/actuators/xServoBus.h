@@ -5,6 +5,7 @@
 #include <math.h>
 #include "../xConfig.h"
 #include "../xProtocol.h"
+#include "xServoEase.h"
 #if SERVO_USE_PCA9685
 #define SERVO_NATIVE_ESP32_LEDC 0
 #include <Wire.h>
@@ -33,32 +34,29 @@ public:
   }
 
   void setSpeed(float degPerSec) {
-    if (degPerSec > 0.0f) {
-      speed = degPerSec;
-      _hasSavedSpeed = false;
-    }
+    if (degPerSec <= 0.0f) return;
+    speed = degPerSec;
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) servo[i].useNormalSpeed();
   }
 
-  void setTemporarySpeed(float degPerSec) {
-    if (degPerSec <= 0.0f) return;
-    if (!_hasSavedSpeed) _savedSpeed = speed;
-    _hasSavedSpeed = true;
-    speed = degPerSec;
+  // The move to the present targets takes this long: all servos arrive together.
+  void arriveWithin(float seconds) {
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) servo[i].arriveWithin(seconds, SERVO_ACCEL_DEG_S2);
   }
 
   float getSpeed() const { return speed; }
 
   void write(int index, float deg) {
     if (index < 0 || index >= SERVO_COUNT_TOTAL) return;
-    targets[index] = constrain(deg, 0.0f, 180.0f);
+    servo[index].goTo(constrain(deg, 0.0f, 180.0f));
   }
 
   void writePose(const uint8_t pose[SERVO_COUNT_TOTAL]) {
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) targets[i] = constrain((float)pose[i], 0.0f, 180.0f);
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) write(i, pose[i]);
   }
 
   void writePoseProgmem(const uint8_t pose[SERVO_COUNT_TOTAL]) {
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) targets[i] = constrain((float)readPoseByteProgmem(pose, i), 0.0f, 180.0f);
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) write(i, readPoseByteProgmem(pose, i));
   }
 
   void update() {
@@ -71,45 +69,21 @@ public:
     if (!driverOk()) {
       beginDriver();
       if (driverOk()) {
-        for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-          int d = (int)currents[i];
-          rawWrite(i, d);
-          _lastWritten[i] = d;
-        }
+        for (int i = 0; i < SERVO_COUNT_TOTAL; i++) output(i, true);
       }
     }
 #endif
+    if (now - lastUpdate < SERVO_UPDATE_MS) return;
     float dt = (now - lastUpdate) / 1000.0f;
-    if (dt <= 0.0f) return;
     lastUpdate = now;
-    float step = speed * dt;
-    bool allSettled = true;
     for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-      float cur = currents[i];
-      float tgt = targets[i];
-      float diff = tgt - cur;
-      if (fabs(diff) < 0.5f) {
-        currents[i] = tgt;
-      } else {
-        allSettled = false;
-        float delta = constrain(diff, -step, step);
-        cur += delta;
-        currents[i] = cur;
-      }
-      int outDeg = (int)currents[i];
-      if (hasValidPin(i) && outDeg != _lastWritten[i]) {
-        rawWrite(i, outDeg);
-        _lastWritten[i] = outDeg;
-      }
-    }
-    if (allSettled && _hasSavedSpeed) {
-      speed = _savedSpeed;
-      _hasSavedSpeed = false;
+      servo[i].advance(speed, SERVO_ACCEL_DEG_S2, dt);
+      output(i);
     }
   }
 
-  float get(int index) const { return (index >= 0 && index < SERVO_COUNT_TOTAL) ? currents[index] : 0.0f; }
-  float getTarget(int index) const { return (index >= 0 && index < SERVO_COUNT_TOTAL) ? targets[index] : 0.0f; }
+  float get(int index) const { return (index >= 0 && index < SERVO_COUNT_TOTAL) ? servo[index].pos : 0.0f; }
+  float getTarget(int index) const { return (index >= 0 && index < SERVO_COUNT_TOTAL) ? servo[index].target : 0.0f; }
   bool isEstopped() const { return _estopped; }
 
   bool attached(int index) const {
@@ -135,7 +109,10 @@ public:
 
   void detachAll() {
     _estopped = true;
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) _lastWritten[i] = -1;
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
+      _lastWritten[i] = -1;
+      servo[i].reset(servo[i].pos);
+    }
 #if SERVO_USE_PCA9685
     if (!driverOk()) return;
     for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
@@ -152,32 +129,11 @@ public:
 
   void reattachAll() {
     _estopped = false;
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) _lastWritten[i] = -1;
 #if SERVO_USE_PCA9685
     if (!driverReady) beginDriver();
-    if (!driverOk()) return;
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-      if (!hasValidPin(i)) continue;
-      int d = (int)currents[i];
-      rawWrite(i, d);
-      _lastWritten[i] = d;
-    }
-#elif SERVO_NATIVE_ESP32_LEDC
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-      if (!hasValidPin(i)) continue;
-      int d = (int)currents[i];
-      rawWrite(i, d);
-      _lastWritten[i] = d;
-    }
-#else
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-      if (!hasValidPin(i)) continue;
-      if (!servos[i].attached()) servos[i].attach(pinMap[i], SERVO_MIN_US, SERVO_MAX_US);
-      int d = (int)currents[i];
-      servos[i].write(d);
-      _lastWritten[i] = d;
-    }
 #endif
+    if (!driverOk()) return;
+    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) output(i, true);
   }
 
   void detachOne(int index) {
@@ -196,27 +152,12 @@ public:
 
   void reattachOne(int index) {
     if (index < 0 || index >= SERVO_COUNT_TOTAL || _estopped) return;
-    if (!hasValidPin(index)) return;
-#if SERVO_USE_PCA9685
-    if (!driverOk()) return;
-    int d = (int)currents[index];
-    rawWrite(index, d);
-    _lastWritten[index] = d;
-#elif SERVO_NATIVE_ESP32_LEDC
-    int d = (int)currents[index];
-    rawWrite(index, d);
-    _lastWritten[index] = d;
-#else
-    if (!servos[index].attached()) servos[index].attach(pinMap[index], SERVO_MIN_US, SERVO_MAX_US);
-    int d = (int)currents[index];
-    servos[index].write(d);
-    _lastWritten[index] = d;
-#endif
+    if (driverOk()) output(index, true);
   }
 
   bool isSettled(float eps = 0.7f) const {
     for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-      if (fabs(targets[i] - currents[i]) > eps) return false;
+      if (fabs(servo[i].target - servo[i].pos) > eps) return false;
     }
     return true;
   }
@@ -236,6 +177,18 @@ public:
 #endif
 
 private:
+  // Fractions of a degree reach the servo: whole degrees made slow motion visibly step.
+  static int degToUs(float deg) {
+    return SERVO_MIN_US + (int)((SERVO_MAX_US - SERVO_MIN_US) * constrain(deg, 0.0f, 180.0f) / 180.0f + 0.5f);
+  }
+
+  void output(int index, bool always = false) {
+    int16_t us = (int16_t)degToUs(servo[index].pos);
+    if (!hasValidPin(index) || (!always && us == _lastWritten[index])) return;
+    rawWrite(index, us);
+    _lastWritten[index] = us;
+  }
+
   static bool isPinValid(int8_t pin) {
 #if SERVO_USE_PCA9685
     return (pin >= 0 && pin < 16);
@@ -254,19 +207,11 @@ private:
     _estopped = false;
     for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
       pinMap[i] = pins[i];
-      targets[i] = progmem ? readPoseByteProgmem(initDeg, i) : initDeg[i];
-      currents[i] = targets[i];
+      servo[i].startAt(progmem ? readPoseByteProgmem(initDeg, i) : initDeg[i]);
       _lastWritten[i] = -1;
     }
     beginDriver();
-    for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
-      if (!hasValidPin(i)) continue;
-      int d = (int)targets[i];
-      if (driverOk()) {
-        rawWrite(i, d);
-        _lastWritten[i] = d;
-      }
-    }
+    for (int i = 0; i < SERVO_COUNT_TOTAL && driverOk(); i++) output(i, true);
     lastUpdate = millis();
   }
 
@@ -335,12 +280,6 @@ private:
     if (ticks > 4095) ticks = 4095;
     return (uint16_t)ticks;
   }
-  void angleWrite(uint8_t ch, int deg) {
-    deg = constrain(deg, 0, 180);
-    int us = SERVO_MIN_US + (int)((long)(SERVO_MAX_US - SERVO_MIN_US) * deg / 180L);
-    uint16_t off = usToTicks(us);
-    setPwm(ch, 0, off);
-  }
   void beginDriver() {
     if (driverReady && driverPresent) {
       // Recover if chip had a brownout / reset back into SLEEP mode
@@ -366,11 +305,11 @@ private:
     for (int i = 0; i < SERVO_COUNT_TOTAL; i++) _lastWritten[i] = -1;
     driverReady = true;
   }
-  void rawWrite(int index, int deg) {
+  void rawWrite(int index, int us) {
     if (!hasValidPin(index)) return;
     if (!driverOk()) beginDriver();
     if (!driverOk()) return;
-    angleWrite((uint8_t)pinMap[index], deg);
+    setPwm((uint8_t)pinMap[index], 0, usToTicks(us));
   }
   bool driverReady{false};
   bool driverPresent{false};
@@ -380,9 +319,7 @@ private:
   bool ledcAttached[SERVO_COUNT_TOTAL] = {false, false, false, false};
   bool nativeReady{true};
 
-  static uint32_t degToLedcDuty(int deg) {
-    deg = constrain(deg, 0, 180);
-    int us = SERVO_MIN_US + (int)((long)(SERVO_MAX_US - SERVO_MIN_US) * deg / 180L);
+  static uint32_t usToLedcDuty(int us) {
     uint64_t num = (uint64_t)us * (1ULL << SERVO_LEDC_RES_BITS) * (uint64_t)SERVO_FREQ_HZ;
     return (uint32_t)(num / 1000000ULL);
   }
@@ -420,16 +357,16 @@ private:
       validCount++;
       if (attachNativePin(i)) {
         okCount++;
-        ledcWrite((uint8_t)pinMap[i], degToLedcDuty((int)targets[i]));
+        ledcWrite((uint8_t)pinMap[i], usToLedcDuty(degToUs(servo[i].pos)));
       }
     }
     nativeReady = (validCount == 0 || okCount > 0);
   }
 
-  void rawWrite(int index, int deg) {
+  void rawWrite(int index, int us) {
     if (!hasValidPin(index)) return;
     if (!ledcAttached[index] && !attachNativePin(index)) return;
-    ledcWrite((uint8_t)pinMap[index], degToLedcDuty(deg));
+    ledcWrite((uint8_t)pinMap[index], usToLedcDuty(us));
   }
 #else
   mutable Servo servos[SERVO_COUNT_TOTAL];
@@ -437,21 +374,18 @@ private:
     for (int i = 0; i < SERVO_COUNT_TOTAL; i++) {
       if (!hasValidPin(i)) continue;
       servos[i].attach(pinMap[i], SERVO_MIN_US, SERVO_MAX_US);
-      servos[i].write((int)targets[i]);
+      servos[i].writeMicroseconds(degToUs(servo[i].pos));
     }
   }
-  void rawWrite(int index, int deg) {
+  void rawWrite(int index, int us) {
     if (!hasValidPin(index)) return;
     if (!servos[index].attached()) servos[index].attach(pinMap[index], SERVO_MIN_US, SERVO_MAX_US);
-    servos[index].write(deg);
+    servos[index].writeMicroseconds(us);
   }
 #endif
-  float currents[SERVO_COUNT_TOTAL] = {0};
-  float targets[SERVO_COUNT_TOTAL]  = {0};
-  int16_t _lastWritten[SERVO_COUNT_TOTAL] = {-1, -1, -1, -1};
+  ServoMove servo[SERVO_COUNT_TOTAL];
+  int16_t _lastWritten[SERVO_COUNT_TOTAL] = {-1, -1, -1, -1}; // microseconds
   float speed{SPEED_DEG_PER_S};
-  float _savedSpeed{SPEED_DEG_PER_S};
-  bool _hasSavedSpeed{false};
   bool _estopped{false};
   unsigned long lastUpdate{0};
   int8_t pinMap[SERVO_COUNT_TOTAL] = {-1, -1, -1, -1};
