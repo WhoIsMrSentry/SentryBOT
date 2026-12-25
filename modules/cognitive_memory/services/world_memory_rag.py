@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -7,17 +8,20 @@ import re
 import sqlite3
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from modules.common.persona_scope import DEFAULT_PERSONA_ID, get_active_persona, normalize_persona_id
 
 from ..utils import backup_sqlite_connection, resolve_repo_path
-from .text_utils import _stem_tokens, _tokens
+from .erasing import Rule
+from .text_utils import _folded, _stem_tokens, _tokens
+from .vectors import EmbedFn, Vectors
 
 logger = logging.getLogger("cognitive_memory.world_memory_rag")
 
-EmbedFn = Callable[[str], Any]
+_TOLD = "told:"  # begins the id of what a person said
 
 
 def _scope_persona(persona_id: Optional[str]) -> str:
@@ -58,6 +62,19 @@ def _clean_id_part(value: Any, default: str = "unknown") -> str:
     return text.strip("_") or default
 
 
+def told_on(item: Dict[str, Any]) -> str:
+    """When a person said this ("2026-12-27 15:04"), empty for what the robot noticed by itself."""
+    if _TOLD not in str(item.get("id") or ""):
+        return ""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("last_seen") or 0.0)))
+
+
+def _meaning(name: str, summary: str) -> str:
+    """What is compared with a question. Labels in front of a full sentence pull all notes together."""
+    said = str(summary or "")
+    return said if _stem_tokens(name) & _stem_tokens(said) else f"{name}: {said}"
+
+
 class WorldMemoryRAG:
     """Local semantic world memory and RAG store backed by persistent SQLite + FTS5."""
 
@@ -89,7 +106,9 @@ class WorldMemoryRAG:
         self._lock = threading.RLock()
         self._conn = self._open_conn()
         self._fts_available = False
-        self._embed_fn: Optional[EmbedFn] = None
+        self._vectors = Vectors(
+            self._conn, self._lock, "memories", lambda row: _meaning(row["name"], row["summary"])
+        )
         self._init_db()
         _hook_embedding_provider(self)
 
@@ -106,7 +125,7 @@ class WorldMemoryRAG:
                 pass
 
     def set_embedding_provider(self, fn: Optional[EmbedFn]) -> None:
-        self._embed_fn = fn
+        self._vectors.embed = fn
 
     def _init_db(self) -> None:
         with self._lock:
@@ -201,18 +220,10 @@ class WorldMemoryRAG:
         pid = _scope_persona(persona_id)
         return _scoped_id(base, pid)
 
-    def _compute_embedding(self, text: str) -> tuple[Optional[bytes], int]:
-        if self._embed_fn is None:
-            return None, 0
-        try:
-            raw_vec = self._embed_fn(f"passage: {text}")
-            if raw_vec is not None:
-                import numpy as np
-
-                return np.asarray(raw_vec, dtype="float32").tobytes(), 1
-        except Exception:
-            pass
-        return None, 0
+    def _told_id(self, name: str, summary: str, *, persona_id: str) -> str:
+        """What somebody said is a note of its own; only the same words about the same subject are the same note."""
+        words = hashlib.sha1(" ".join(_folded(f"{name} {summary}")).encode("utf-8")).hexdigest()[:12]
+        return _scoped_id(f"{_TOLD}{_clean_id_part(name)[:80]}:{words}", persona_id)
 
     def observe(
         self,
@@ -222,6 +233,8 @@ class WorldMemoryRAG:
         now: Optional[float] = None,
         persona_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Keep one thing. What the robot sees replaces what it saw of the same name before; with ``told`` in the
+        payload it is something a person said, and that stands beside everything else that is known."""
         if not self.enabled:
             return {"ok": False, "available": False, "reason": "world_memory_rag_disabled"}
         body = payload if isinstance(payload, dict) else {}
@@ -229,6 +242,7 @@ class WorldMemoryRAG:
         kind = str(body.get("kind") or body.get("type") or "observation").strip().lower() or "observation"
         name = str(body.get("name") or body.get("label") or body.get("title") or kind).strip() or kind
         summary = str(body.get("summary") or body.get("text") or body.get("description") or name).strip()
+        source = str(body.get("source") or source).strip()
         location = str(body.get("location") or body.get("place") or "").strip()
         tags = body.get("tags") if isinstance(body.get("tags"), list) else []
         tags = [str(x).strip().lower() for x in tags if str(x).strip()]
@@ -244,10 +258,12 @@ class WorldMemoryRAG:
         supersedes = _scoped_id(raw_sup, pid_scope) if raw_sup else ""
         if body.get("id"):
             memory_id = _scoped_id(str(body["id"]), pid_scope)
+        elif body.get("told"):
+            memory_id = self._told_id(name, summary, persona_id=pid_scope)
         else:
             memory_id = self.memory_id(kind, name, persona_id=pid_scope)
 
-        embedding, embed_state = self._compute_embedding(f"{kind} {name} {summary}")
+        embedding, embed_state = self._vectors.of(_meaning(name, summary))
 
         with self._lock:
             con = self._conn
@@ -440,11 +456,16 @@ class WorldMemoryRAG:
                     rows = con.execute(sql, (fts_query, pid_scope, ts_now, *kind_params, limit * 3)).fetchall()
                 except Exception:
                     rows = []
-            if not rows or self._embed_fn is not None:
-                extra_kind_clause = f" AND LOWER(kind) IN ({','.join(['?'] * len(kind_list))})" if kind_list else ""
+            allowed = "persona_id=? AND (expiry = 0 OR expiry > ?)"
+            if kind_list:
+                allowed += f" AND LOWER(kind) IN ({','.join(['?'] * len(kind_list))})"
+            near = self._vectors.close_to(q, allowed, (pid_scope, ts_now, *kind_params))
+            if near:
+                rows = [*rows, *self._vectors.closest(near, limit * 4, {row["id"] for row in rows})]
+            elif not rows or self._vectors.embed is not None:
                 sql_extra = f"""
                     SELECT * FROM memories
-                    WHERE persona_id=? AND (expiry = 0 OR expiry > ?){extra_kind_clause}
+                    WHERE {allowed}
                     ORDER BY salience DESC, last_seen DESC LIMIT ?
                 """
                 extra_rows = con.execute(sql_extra, (pid_scope, ts_now, *kind_params, limit * 8)).fetchall()
@@ -466,80 +487,19 @@ class WorldMemoryRAG:
             score = 0.50 * overlap + 0.25 * float(item.get("salience", 0.0)) + 0.15 * float(item.get("confidence", 0.0)) + 0.10 * recency
             item["rank_score"] = round(score, 4)
             ranked.append(item)
-        semantic = self._semantic_rerank(q, ranked)
-        if semantic is not None:
+        if near:
             for item in ranked:
-                sem = round(float(semantic.get(str(item["id"]), 0.0)), 4)
+                sem = round(near.get(item["id"], 0.0), 4)
                 item["semantic"] = sem
                 item["rank_score"] = round(
-                    max(0.0, min(1.0, 0.40 * float(item.get("rank_score", 0.0)) + 0.60 * max(0.0, sem))),
+                    max(0.0, min(1.0, 0.40 * float(item.get("rank_score", 0.0)) + 0.60 * sem)),
                     4,
                 )
         ranked.sort(key=lambda item: (float(item.get("rank_score", 0.0)), float(item.get("last_seen", 0.0))), reverse=True)
         return {"ok": True, "available": True, "query": q, "items": ranked[:limit]}
 
-    def _semantic_rerank(self, query: str, ranked: List[Dict[str, Any]]) -> Optional[Dict[str, float]]:
-        if self._embed_fn is None or not ranked or not str(query or "").strip():
-            return None
-        try:
-            import numpy as np
-
-            q_vec = np.asarray(self._embed_fn(f"query: {query}"), dtype="float32")
-            q_norm = max(1e-9, float(np.linalg.norm(q_vec)))
-            q_vec = q_vec / q_norm
-            ids: List[str] = []
-            vecs: List[Any] = []
-            with self._lock:
-                placeholders = ",".join(["?"] * len(ranked))
-                rows = self._conn.execute(
-                    f"SELECT id, embedding FROM memories WHERE id IN ({placeholders})",
-                    [str(item["id"]) for item in ranked],
-                ).fetchall()
-            for row in rows:
-                blob = row["embedding"]
-                if not blob:
-                    continue
-                vec = np.frombuffer(blob, dtype="float32")
-                if vec.shape != q_vec.shape:
-                    continue
-                vecs.append(vec / max(1e-9, float(np.linalg.norm(vec))))
-                ids.append(str(row["id"]))
-            if not vecs:
-                return None
-            sim = np.asarray(vecs, dtype="float32") @ q_vec
-            out_scores: Dict[str, float] = {}
-            for mid, raw_s in zip(ids, sim):
-                s = float(raw_s)
-                calibrated = max(0.0, min(1.0, (s - 0.72) / 0.18)) if s > 0.65 else max(0.0, s)
-                out_scores[mid] = calibrated
-            return out_scores
-        except Exception as exc:
-            logger.debug("world_memory_rag semantic rerank failed: %s", exc)
-            return None
-
     def backfill_embeddings(self, batch_size: int = 32) -> int:
-        """Compute embeddings in background for unembedded memories (embed_state=0)."""
-        if not self.enabled or self._embed_fn is None:
-            return 0
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, kind, name, summary FROM memories WHERE embed_state = 0 ORDER BY last_seen DESC LIMIT ?",
-                (max(1, int(batch_size)),),
-            ).fetchall()
-        updates: List[tuple[bytes, str]] = []
-        for row in rows:
-            blob, ok = self._compute_embedding(f"{row['kind']} {row['name']} {row['summary']}")
-            if ok and blob is not None:
-                updates.append((blob, str(row["id"])))
-        if not updates:
-            return 0
-        with self._lock:
-            self._conn.executemany(
-                "UPDATE memories SET embedding = ?, embed_state = 1 WHERE id = ?",
-                updates,
-            )
-            self._conn.commit()
-        return len(updates)
+        return self._vectors.fill(batch_size) if self.enabled else 0
 
     def backup(self, dest_path: str | Path) -> Path:
         """Create a safe online SQLite snapshot via sqlite3.Connection.backup()."""
@@ -589,6 +549,28 @@ class WorldMemoryRAG:
                     con.execute("DELETE FROM memories_fts WHERE id NOT IN (SELECT id FROM memories)")
             con.commit()
         return {"ok": True, "available": True, "deleted": int(count or 0)}
+
+    def notes(self) -> List[str]:
+        """Everything the active persona knows, as "[kind:name] summary"."""
+        return [text for _, text in self._labelled()]
+
+    def told(self, rule: Callable[[str], bool], *, limit: int) -> List[Dict[str, Any]]:
+        """The newest things people said that `rule` names, however little they have to do with the question."""
+        with self._lock:
+            asked = "SELECT * FROM memories WHERE persona_id=? AND (expiry = 0 OR expiry > ?) ORDER BY last_seen DESC"
+            rows = self._conn.execute(asked, (_scope_persona(None), time.time())).fetchall()
+        items = (self._row_to_item(row) for row in rows if rule(str(row["summary"])))
+        return list(islice((item for item in items if told_on(item)), limit))
+
+    def _labelled(self) -> List[tuple[str, str]]:
+        with self._lock:
+            asked = "SELECT id, kind, name, summary FROM memories WHERE persona_id=? ORDER BY last_seen DESC"
+            rows = self._conn.execute(asked, (_scope_persona(None),)).fetchall()
+        return [(str(row["id"]), f"[{row['kind']}:{row['name']}] {row['summary']}") for row in rows]
+
+    def erase(self, meant: Rule) -> int:
+        """Delete the notes `meant` names."""
+        return sum(self.forget(memory_id)["deleted"] for memory_id, text in self._labelled() if meant(text, True))
 
     def prune_unimportant_memories(
         self,
