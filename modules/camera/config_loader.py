@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import yaml
 
@@ -14,8 +14,8 @@ from modules.common.config_loader import _deep_update
 _DEFAULT_CFG_PATH = Path(__file__).parent / "config" / "config.yml"
 
 
-def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
-    """Load YAML config for camera module.
+def load_config(path: str | os.PathLike | None = None, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Load YAML config for camera module. ``overrides`` (config/agent.yaml) go over the file, CAM_* variables over both.
 
     Priority:
     1. provided path
@@ -27,7 +27,7 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
         # fallback to default bundled
         cfg_path = _DEFAULT_CFG_PATH
     with open(cfg_path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        data = _deep_update(yaml.safe_load(f) or {}, overrides or {})
     # Environment overrides (flat small set for simplicity)
     env_overrides: Dict[str, Any] = {}
     backend = os.getenv("CAM_BACKEND")

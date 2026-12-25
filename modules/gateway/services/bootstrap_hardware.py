@@ -185,36 +185,6 @@ def _camera_mode_from_cfg(ccfg: Dict[str, Any], CameraMode: Any) -> Any:
     return CameraMode.LOCAL
 
 
-def _build_imx500_runner(ccfg: Dict[str, Any], Imx500Config: Any, Imx500Runner: Any, bus: Any) -> Any:
-    imx_raw = ccfg.get("imx500", {}) if isinstance(ccfg.get("imx500"), dict) else {}
-    tracker_raw = imx_raw.get("tracker", {}) if isinstance(imx_raw.get("tracker"), dict) else {}
-    target_raw = imx_raw.get("target", {}) if isinstance(imx_raw.get("target"), dict) else {}
-    return Imx500Runner(
-        Imx500Config(
-            enabled=bool(imx_raw.get("enabled", True)),
-            model_path=str(
-                imx_raw.get(
-                    "model_path",
-                    "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
-                )
-            ),
-            labels_path=str(imx_raw.get("labels_path", "")),
-            confidence=float(imx_raw.get("confidence", 0.50)),
-            iou=float(imx_raw.get("iou", 0.65)),
-            max_detections=int(imx_raw.get("max_detections", 20)),
-            publish_interval_s=float(imx_raw.get("publish_interval_s", 0.05)),
-            inference_rate=int(imx_raw["inference_rate"]) if imx_raw.get("inference_rate") is not None else None,
-            preserve_aspect_ratio=bool(imx_raw.get("preserve_aspect_ratio", True)),
-            classes_of_interest=tuple(imx_raw.get("classes_of_interest", []) or []),
-            tracker_iou_threshold=float(tracker_raw.get("iou_threshold", 0.30)),
-            tracker_max_missed=int(tracker_raw.get("max_missed", 8)),
-            target_label=str(target_raw.get("label", "person")),
-            target_strategy=str(target_raw.get("strategy", "largest")),
-        ),
-        bus=bus,
-    )
-
-
 def _mount_camera_stub(app: FastAPI, started: Dict[str, object], *, reason: str) -> None:
     mount_module_stub(
         app,
@@ -239,55 +209,38 @@ def _include_camera(app: FastAPI, started: Dict[str, object]) -> None:
 
     from modules.camera.config_loader import load_config as load_cam_cfg  # type: ignore
 
-    ccfg = _merge_with_agent_section(load_cam_cfg(None), "camera")
+    ccfg = load_cam_cfg(None, _agent_section("camera"))
     if not bool(ccfg.get("enabled", True)):
         _mount_camera_stub(app, started, reason="disabled_in_config")
         return
 
     from modules.camera.api import get_router as get_cam_router  # type: ignore
-    from modules.camera.services.capture import CameraCapture, CaptureConfig, FramePublisher  # type: ignore
-    from modules.camera.services.imx500_runner import Imx500Config, Imx500Runner  # type: ignore
+    from modules.camera.services.capture import CameraCapture, FramePublisher  # type: ignore
+    from modules.camera.services.from_config import capture_config, imx500_config  # type: ignore
+    from modules.camera.services.imx500_runner import Imx500Runner  # type: ignore
     from modules.camera.services.onsensor_bus import get_default_bus  # type: ignore
     from modules.camera.device_manager import get_camera_manager, CameraConfig, CameraMode  # type: ignore
 
-    picam_raw = ccfg.get("picamera2", {}) if isinstance(ccfg.get("picamera2"), dict) else {}
-    size_raw = picam_raw.get("size", {}) if isinstance(picam_raw.get("size"), dict) else {}
-    imx_raw = ccfg.get("imx500", {}) if isinstance(ccfg.get("imx500"), dict) else {}
-
     bus = get_default_bus()
-    runner = _build_imx500_runner(ccfg, Imx500Config, Imx500Runner, bus)
+    runner = Imx500Runner(imx500_config(ccfg), bus=bus)
     runner.prepare()
-
+    cam_cfg = capture_config(ccfg, runner.cfg, runner.camera_num)
     cam_mode = _camera_mode_from_cfg(ccfg, CameraMode)
-    width = int(size_raw.get("width", 1280))
-    height = int(size_raw.get("height", 720))
-    fps_val = int(picam_raw.get("frame_rate", ccfg.get("fps_target", 30)))
-    fmt = str(picam_raw.get("format", "RGB888"))
 
     device_manager = get_camera_manager()
     device_manager.configure(
         CameraConfig(
             device="/dev/video0",
-            width=width,
-            height=height,
-            fps=fps_val,
-            format=fmt,
+            width=cam_cfg.size[0],
+            height=cam_cfg.size[1],
+            fps=cam_cfg.target_fps,
+            format=cam_cfg.pixel_format,
             mode=cam_mode,
-            imx500_enabled=bool(imx_raw.get("enabled", True)),
+            imx500_enabled=runner.cfg.enabled,
         )
     )
     cam_handle = device_manager.acquire("camera_capture", cam_mode)
-    capture = CameraCapture(
-        CaptureConfig(
-            size=(width, height),
-            pixel_format=fmt,
-            frame_rate=fps_val,
-            jpeg_quality=int(ccfg.get("jpeg_quality", 80)),
-            flip=str(ccfg.get("flip", "none")),
-            camera_num=runner.camera_num,
-        ),
-        FramePublisher(),
-    )
+    capture = CameraCapture(cam_cfg, FramePublisher())
 
     if _should_autostart_services():
         try:
@@ -311,7 +264,7 @@ def _include_camera(app: FastAPI, started: Dict[str, object]) -> None:
         app.include_router(
             get_cam_router(
                 capture,
-                fps_val,
+                cam_cfg.target_fps,
                 enabled=True,
                 imx500_runner=runner,
                 onsensor_bus=bus,

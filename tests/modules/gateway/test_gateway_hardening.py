@@ -143,7 +143,7 @@ def test_bootstrap_calibration_gate_and_camera_disabled_stub(monkeypatch, tmp_pa
     bootstrap_config.invalidate_agent_cfg_cache()
     monkeypatch.delenv("SENTRYBOT_NO_HARDWARE", raising=False)
     monkeypatch.delenv("SENTRYBOT_SKIP_CAMERA_AUTOSTART", raising=False)
-    monkeypatch.setattr(cam_cfg, "load_config", lambda _p=None: {"enabled": False})
+    monkeypatch.setattr(cam_cfg, "load_config", lambda _p=None, _over=None: {"enabled": False})
 
     app = FastAPI()
     try:

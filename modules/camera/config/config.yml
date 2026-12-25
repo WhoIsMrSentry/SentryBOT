@@ -1,17 +1,22 @@
 enabled: true
-backend: picamera2
+backend: auto                  # the camera of the Pi (IMX500) when there is one, else the webcam of the PC; opencv: only the webcam
 resolution:
   width: 1280
   height: 720
-fps_target: 30
+fps_target: 30                 # pictures a second, for every kind of camera
 jpeg_quality: 80
 flip: none
 picamera2:
-  size:
-    width: 1280
-    height: 720
   format: RGB888
-  frame_rate: 30
+frozen_after_s: 3.0            # older pictures are not handed out: the camera has stopped
+bridge:                        # the camera in the system's own Python, where apt puts picamera2
+  restart_waits_s: [1, 2, 5, 15, 30]  # after it died, longer each time it brought no picture
+  silence_s: 10                # no picture for this long: end it and start again
+  first_picture_s: 180         # the AI camera loads its model first; the first time that takes minutes
+webcam:                        # only when the robot runs in WSL, which sees no webcam: ffmpeg.exe reads it in Windows
+  name: ''                     # as Windows calls it; empty: the first one
+  ffmpeg: ffmpeg.exe           # a name on the PATH or a whole path (winget install Gyan.FFmpeg)
+  first_picture_s: 20          # no picture for this long after the start: start it again
 imx500:
   enabled: true
   model_path: "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk"
