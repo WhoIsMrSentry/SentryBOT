@@ -91,10 +91,6 @@ class CommandHandler(ABC):
     def validate_args(self, args: List[str]) -> tuple[bool, Optional[str]]:
         """Validate command arguments. Return (is_valid, error_message)."""
         return True, None
-    
-    def get_help(self) -> str:
-        """Get help text for this command."""
-        return f"/{self.name} - {self.description}"
 
 
 
@@ -274,7 +270,7 @@ class NeoFillCommandHandler(_GatewayHTTPCommandHandler):
         try:
             async with self._client_session(context) as client:
                 url = f"{self._base_url}/neopixel/fill"
-                params = {"r_": r, "g": g, "b": b}
+                params = {"r_": r, "g": g, "b": b, "order": "true"}
                 resp = await client.post(url, params=params, timeout=self._timeout)
                 ok = resp.status_code == 200
                 return CommandResult(text="NeoPixel set" if ok else "NeoPixel hata")
@@ -292,7 +288,7 @@ class NeoClearCommandHandler(_GatewayHTTPCommandHandler):
         try:
             async with self._client_session(context) as client:
                 url = f"{self._base_url}/neopixel/clear"
-                resp = await client.post(url, timeout=self._timeout)
+                resp = await client.post(url, params={"order": "true"}, timeout=self._timeout)
                 ok = resp.status_code == 200
                 return CommandResult(text="NeoPixel cleared" if ok else "NeoPixel clear hata")
         except Exception as exc:
@@ -386,10 +382,7 @@ class CommandRegistry:
     
     def get(self, name: str) -> Optional[Any]:
         return self._handlers.get(name.lower())
-    
-    def get_all(self) -> Dict[str, Any]:
-        return dict(self._handlers)
-    
+
     def get_help_text(self, admin: bool = False) -> str:
         lines = ["Komutlar:"]
         seen: set[int] = set()

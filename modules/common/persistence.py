@@ -38,11 +38,6 @@ class PersistenceConfig:
     create_dirs: bool = True
 
 
-class PersistenceError(Exception):
-    """Base persistence exception."""
-    pass
-
-
 class PersistenceBackend(ABC, Generic[T]):
     """Abstract base class for persistence backends."""
     

@@ -61,6 +61,10 @@ class Emotion(str, Enum):
     DISORIENTED = "disoriented"
     SUSPICIOUS = "suspicious"
 
+    def __str__(self) -> str:
+        """The plain name, so str(Emotion.JOY) stays a word the vocabulary knows."""
+        return self.value
+
 
 @dataclass(frozen=True)
 class EmotionRender:

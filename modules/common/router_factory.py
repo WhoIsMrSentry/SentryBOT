@@ -210,38 +210,7 @@ class RouterFactory:
             deprecated=deprecated,
         ))
         return self
-    
-    def add_health_endpoint(self) -> "RouterFactory":
-        """Add standard health endpoint."""
-        async def health_check():
-            return await self._health_check()
-        
-        self._routes.append(RouteConfig(
-            path=self.config.health_endpoint,
-            method="GET",
-            handler=self._health_check,
-            response_model=HealthResponse,
-            summary="Health check",
-            tags=["health"],
-        ))
-        return self
-    
-    def add_version_endpoint(self) -> "RouterFactory":
-        """Add version endpoint."""
-        async def version():
-            return {
-                "service": self.config.service_name,
-                "version": self.config.version,
-            }
-        
-        self._routes.append(RouteConfig(
-            path="/version",
-            method="GET",
-            handler=lambda: {"service": self.config.service_name, "version": self.config.version},
-            tags=["info"],
-        ))
-        return self
-    
+
     async def _health_check(self) -> HealthResponse:
         """Default health check implementation."""
         if self._health_check_fn:

@@ -109,46 +109,7 @@ class HealthChecker:
         """
         self._checks[name] = check_fn
         return self
-    
-    def add_simple_check(self, name: str, check_fn: Callable[[], bool]) -> "HealthChecker":
-        """Add a simple boolean check."""
-        def wrapper() -> Dict[str, Any]:
-            try:
-                result = check_fn()
-                return {"status": "healthy" if result else "unhealthy"}
-            except Exception as e:
-                return {"status": "unhealthy", "message": str(e)}
-        self._checks[name] = wrapper
-        return self
-    
-    def add_latency_check(self, name: str, check_fn: Callable[[], float], 
-                          healthy_threshold_ms: float = 100,
-                          degraded_threshold_ms: float = 500) -> "HealthChecker":
-        """Add a latency-based check."""
-        def wrapper() -> Dict[str, Any]:
-            try:
-                start = time.perf_counter()
-                check_fn()
-                latency_ms = (time.perf_counter() - start) * 1000
-                
-                if latency_ms <= healthy_threshold_ms:
-                    status = "healthy"
-                elif latency_ms <= degraded_threshold_ms:
-                    status = "degraded"
-                else:
-                    status = "unhealthy"
-                
-                return {
-                    "status": status,
-                    "latency_ms": latency_ms,
-                    "message": f"Latency: {latency_ms:.1f}ms"
-                }
-            except Exception as e:
-                return {"status": "unhealthy", "message": str(e)}
-        
-        self._checks[name] = wrapper
-        return self
-    
+
     def run(self) -> Dict[str, Any]:
         """Run all checks and return aggregated response."""
         overall_status = "healthy"
@@ -264,28 +225,6 @@ def health_check_decorator(
         return wrapper
     
     return decorator
-
-
-def check_latency(
-    fn: Callable[[], Any],
-    name: str,
-    healthy_threshold_ms: float = 100,
-    degraded_threshold_ms: float = 500,
-) -> Dict[str, Any]:
-    """Time ``fn`` and return a standard latency health payload."""
-    start = time.perf_counter()
-    try:
-        fn()
-        latency_ms = (time.perf_counter() - start) * 1000
-        if latency_ms <= healthy_threshold_ms:
-            status = "healthy"
-        elif latency_ms <= degraded_threshold_ms:
-            status = "degraded"
-        else:
-            status = "unhealthy"
-        return {"name": name, "status": status, "latency_ms": latency_ms}
-    except Exception as exc:
-        return {"name": name, "status": "unhealthy", "message": str(exc)}
 
 
 # Standard check functions
