@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from modules.common.persona_scope import get_active_persona, normalize_persona_id
 
@@ -64,6 +64,19 @@ class RelationshipsRepo:
                 vals = []
             out[key] = vals
         return out
+
+    def erase(self, persona_id: str, meant: Callable[[str], bool]) -> int:
+        """Take what `meant` names out of the lists of likes, dislikes and topics of every person."""
+        gone = 0
+        with self.db.transaction() as conn:
+            asked = "SELECT rowid, value FROM relationships WHERE persona_id = ? AND key IN ('likes', 'dislikes', 'topics')"
+            for row in conn.execute(asked, (persona_id,)).fetchall():
+                values = [one.strip() for one in str(row["value"] or "").split(",") if one.strip()]
+                kept = [one for one in values if not meant(one)]
+                if len(kept) < len(values):
+                    gone += len(values) - len(kept)
+                    conn.execute("UPDATE relationships SET value = ? WHERE rowid = ?", (",".join(kept), row["rowid"]))
+        return gone
 
     def delete(self, person_id: str, key: str, *, persona_id: Optional[str] = None) -> bool:
         pid_scope = _scope_persona(persona_id)

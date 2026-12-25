@@ -49,7 +49,8 @@ class RelationshipMemory(RelationshipStorageMixin):
         if self.enabled and self._social_db is None:
             self._load()
 
-    def observe_person(self, name: str, is_owner: bool = False, emotion: str = "") -> None:
+    def observe_person(self, name: str, is_owner: bool = False, emotion: str = "", visit: bool = True) -> None:
+        """Somebody is there; ``visit`` when they have just come, which is what closeness is counted in."""
         if not self.enabled:
             return
         key = self._normalize(name)
@@ -62,7 +63,7 @@ class RelationshipMemory(RelationshipStorageMixin):
                     is_owner=is_owner or None,
                     owner_priority=is_owner or None,
                     last_emotion=emotion or None,
-                    increment_seen=True,
+                    increment_seen=visit,
                 )
                 rec = self._social_db.persons.get_by_name(name)
                 if rec is not None:
@@ -91,7 +92,7 @@ class RelationshipMemory(RelationshipStorageMixin):
         )
         rec["name"] = name
         rec["last_seen"] = now
-        rec["seen_count"] = int(rec.get("seen_count", 0)) + 1
+        rec["seen_count"] = int(rec.get("seen_count", 0)) + int(visit)
         rec["is_owner"] = bool(rec.get("is_owner", False) or is_owner)
         if emotion:
             rec["last_emotion"] = str(emotion)
@@ -218,29 +219,6 @@ class RelationshipMemory(RelationshipStorageMixin):
                 rag.prune()
         except Exception:
             pass
-
-    def recall_chat(
-        self,
-        name: str,
-        query: str,
-        limit: int = 6,
-        *,
-        persona_id: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
-        try:
-            from .chat_rag import get_default
-
-            rec = self.get(name)
-            pid = rec.get("id") if isinstance(rec, dict) else ""
-            rag = get_default()
-            return rag.recall(
-                str(query or ""),
-                person_id=str(pid or ""),
-                limit=limit,
-                persona_id=persona_id,
-            )
-        except Exception:
-            return []
 
     def top_people(self, limit: int = 3) -> List[Dict[str, Any]]:
         if self._social_db is not None:
@@ -376,28 +354,6 @@ class RelationshipMemory(RelationshipStorageMixin):
                 "last_user_utterance": self.last_user_utterance(name, persona_id=pid_scope),
                 "top_memory": top_memory[:180],
             }
-
-    def decay_person(self, name: str, *, persona_id: Optional[str] = None) -> int:
-        """Explicit maintenance hook to apply moment decay without mutating read queries."""
-        if not self.enabled:
-            return 0
-        pid_scope = _scope_persona(persona_id)
-        if self._social_db is not None:
-            rec = self.get(name) or {}
-            pid = str(rec.get("id") or "")
-            if not pid:
-                return 0
-            return int(self._social_db.moments.decay(pid, persona_id=pid_scope))
-        with self._lock:
-            rec = self.get(name)
-            if not rec:
-                return 0
-            bucket = self._persona_json_bucket(rec, pid_scope)
-            before = len(bucket.get("moments") or [])
-            self._decay_moments(bucket)
-            after = len(bucket.get("moments") or [])
-            self._persist()
-            return max(0, before - after)
 
     def build_social_context(self, current_speaker: str = "") -> str:
         if not self.enabled:
