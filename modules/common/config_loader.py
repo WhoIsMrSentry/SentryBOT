@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import yaml
 
+from .remote_server import connect_remote_server
 from .url_utils import (
     gateway_base_from_agent_cfg,
     gateway_url,
@@ -88,9 +89,6 @@ _PROFILE_SECTION_KEYS: Tuple[str, ...] = (
 _ENV_PATHS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("SENTRYBOT_AGENT_AUTH_TOKEN", ("agent", "auth_token")),
     ("SENTRYBOT_VLM_AUTH_TOKEN", ("vlm_bridge", "remote", "auth_token")),
-    ("SENTRYBOT_VLM_AUTH_TOKEN", ("vlm_bridge", "remote_multimodal", "auth_token")),
-    ("SENTRYBOT_TTS_AUTH_TOKEN", ("speak", "tts", "remote", "auth_token")),
-    ("SENTRYBOT_IMAGE_GEN_AUTH_TOKEN", ("display", "remote_image_gen", "auth_token")),
 )
 
 # =============================================================================
@@ -220,8 +218,17 @@ def load_dotenv(path: Path | None = None) -> None:
             continue
         key, val = line.split("=", 1)
         key = key.strip()
-        if key and key not in os.environ:
+        if key and not os.environ.get(key):  # an empty variable is not a choice
             os.environ[key] = val.strip().strip('"').strip("'")
+
+
+_SECRET_PLACEHOLDERS = {"changeme", "replace_me", "your-api-key", "your-auth-token"}
+
+
+def is_placeholder_secret(value: Any) -> bool:
+    """True for the example text of a settings template, which everybody can read."""
+    text = str(value or "").strip().lower()
+    return text in _SECRET_PLACEHOLDERS or text.startswith(("replace-with", "replace_with"))
 
 
 def _ensure_path(cfg: Dict[str, Any], keys: Tuple[str, ...]) -> Dict[str, Any]:
@@ -242,7 +249,7 @@ def inject_runtime_secrets(cfg: Dict[str, Any], env: Mapping[str, str] | None = 
     source = env if env is not None else os.environ
     for env_name, keys in _ENV_PATHS:
         value = str(source.get(env_name, "") or "").strip()
-        if not value:
+        if not value or is_placeholder_secret(value):
             continue
         parent = _ensure_path(cfg, keys)
         parent[keys[-1]] = value
@@ -549,7 +556,8 @@ _ENV_SIGNATURE_KEYS: Tuple[str, ...] = (
     "SENTRYBOT_PROFILE",
     "SENTRYBOT_AGENT_AUTH_TOKEN",
     "SENTRYBOT_VLM_AUTH_TOKEN",
-    "SENTRYBOT_TTS_AUTH_TOKEN",
+    "SENTRYBOT_SERVER_URL",
+    "SENTRYBOT_SERVER_TOKEN",
     "OLLAMA_BASE_URL",
     "SENTRYBOT_OLLAMA_BASE_URL",
     "AGENT_OLLAMA_BASE_URL",
@@ -589,9 +597,9 @@ def load_agent_config(explicit_path: Optional[str | os.PathLike[str]] = None) ->
 
     cfg = apply_runtime_profile(raw)
     cfg = inject_google_api_key(cfg)
+    cfg = connect_remote_server(cfg)
     cfg = inject_runtime_secrets(cfg)
-    base = gateway_base_from_agent_cfg(cfg)
-    final_cfg = rewrite_loopback_urls(cfg, base)
+    final_cfg = rewrite_loopback_urls(cfg, resolve_gateway_base_url(cfg))
 
     with _AGENT_CFG_CACHE_LOCK:
         if len(_AGENT_CFG_CACHE) >= 16:
