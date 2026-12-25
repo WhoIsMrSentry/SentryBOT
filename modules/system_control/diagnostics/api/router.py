@@ -48,7 +48,8 @@ def get_router(cfg: Dict[str, Any]) -> APIRouter:
         return {"ok": True}
 
     @r.post("/run")
-    async def run():
+    async def run(heal: bool = True):
+        """With ``heal=false`` it only looks: a check by the clock must not switch the microphone or the camera on."""
         nonlocal last_report
         port = int(cfg.get("gateway_port", 8080))
         base = resolve_gateway_base_url(cfg, port=port)
@@ -58,7 +59,7 @@ def get_router(cfg: Dict[str, Any]) -> APIRouter:
             checks=_build_checks(),
             default_timeout_ms=int(thresholds.get("default_timeout_ms", 1000)),
             default_latency_warn_ms=int(thresholds.get("default_latency_warn_ms", 600)),
-            self_heal=cfg.get("self_heal", {}),
+            self_heal=cfg.get("self_heal", {}) if heal else {},
             notify=cfg.get("notify", {}),
             system_checks=cfg.get("system_checks", {"enabled": True}),
         )
