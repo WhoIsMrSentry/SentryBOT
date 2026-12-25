@@ -174,6 +174,19 @@ _DDL: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_world_observations_ts ON world_observations(ts DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS things (
+        name TEXT PRIMARY KEY,
+        place TEXT NOT NULL DEFAULT '',
+        near_json TEXT NOT NULL DEFAULT '[]',
+        pan REAL,
+        tilt REAL,
+        first_seen REAL NOT NULL,
+        seen_at REAL NOT NULL,
+        times INTEGER NOT NULL DEFAULT 1
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_things_seen_at ON things(seen_at DESC)",
 )
 
 
