@@ -6,6 +6,7 @@ in scheduler with extensible registry pattern.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import threading
@@ -15,6 +16,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Type
 from uuid import uuid4
+
+import httpx
 
 logger = logging.getLogger("common.job_types")
 
@@ -102,10 +105,7 @@ class JobContext:
     
     def cancel(self) -> None:
         self._cancelled = True
-    
-    def set_metadata(self, key: str, value: Any) -> None:
-        self._metadata[key] = value
-    
+
     def get_metadata(self, key: str, default: Any = None) -> Any:
         return self._metadata.get(key, default)
 
@@ -147,22 +147,19 @@ class JobHandler(ABC):
     async def on_start(self, context: JobContext) -> None:
         """Called before job execution starts."""
         pass
-    
-    async def on_complete(self, context: JobContext, result: Any) -> None:
-        """Called after successful completion."""
-        pass
-    
+
     async def on_error(self, context: JobContext, error: Exception) -> None:
         """Called when job fails."""
         pass
-    
-    async def on_cancel(self, context: JobContext) -> None:
-        """Called when job is cancelled."""
-        pass
-    
+
     def validate_params(self, params: Dict[str, Any]) -> tuple[bool, Optional[str]]:
         """Validate job parameters. Return (is_valid, error_message)."""
         return True, None
+
+
+async def _done(answer: Any) -> Any:
+    """The answer of a service, whether its method is async or not."""
+    return await answer if inspect.isawaitable(answer) else answer
 
 
 # =============================================================================
@@ -174,12 +171,7 @@ class HTTPJobHandler(JobHandler):
     
     kind = "http"
     
-    def __init__(self, default_session=None):
-        self._default_session = default_session
-    
     async def execute(self, context: JobContext) -> Any:
-        import aiohttp  # type: ignore[import-not-found]
-
         params = context.job.params
         method = params.get("method", "GET").upper()
         url = params.get("url")
@@ -194,37 +186,23 @@ class HTTPJobHandler(JobHandler):
         if not url:
             raise ValueError("HTTP job requires 'url' or 'path' parameter")
 
-        headers = params.get("headers", {})
-        body = params.get("body")
-        json_body = params.get("json")
-        timeout = context.job.timeout_s
-
-        session = context.services.get("_aiohttp_session") or self._default_session
-        owns_session = session is None
-        if owns_session:
-            session = aiohttp.ClientSession()
+        shared = context.services.get("http_client")
+        client = shared or httpx.AsyncClient()
         try:
-            async with session.request(
+            resp = await client.request(
                 method,
                 url,
-                headers=headers,
-                data=body,
-                json=json_body,
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as resp:
-                result = {
-                    "status": resp.status,
-                    "headers": dict(resp.headers),
-                }
-                content_type = resp.headers.get("Content-Type", "")
-                if "application/json" in content_type:
-                    result["json"] = await resp.json()
-                else:
-                    result["text"] = await resp.text()
-                return result
+                params=params.get("params"),
+                headers=params.get("headers"),
+                content=params.get("body"),
+                json=params.get("json"),
+                timeout=context.job.timeout_s,
+            )
         finally:
-            if owns_session:
-                await session.close()
+            if shared is None:
+                await client.aclose()
+        said = {"json": resp.json()} if "application/json" in resp.headers.get("content-type", "") else {"text": resp.text}
+        return {"status": resp.status_code, "headers": dict(resp.headers), **said}
     
     def validate_params(self, params: Dict[str, Any]) -> tuple[bool, Optional[str]]:
         if not params.get("url") and not params.get("path"):
@@ -244,21 +222,14 @@ class SpeakJobHandler(JobHandler):
         
         params = context.job.params
         text = params.get("text", "")
-        engine = params.get("engine")
-        tone = params.get("tone")
-        language = params.get("language")
-        streaming = params.get("streaming", False)
-        
         if not text:
             raise ValueError("Speak job requires 'text' parameter")
-        
-        if streaming:
-            # For streaming, return job ID for polling
-            job_id = await speak_service.say_stream(text=text, engine=engine, tone=tone, language=language)
-            return {"job_id": job_id, "streaming": True}
-        else:
-            result = await speak_service.say(text=text, engine=engine, tone=tone, language=language)
-            return {"result": result}
+
+        how = {key: params[key] for key in ("engine", "tone", "language") if params.get(key)}
+        said = await asyncio.to_thread(speak_service.speak, text, **how)
+        if said.get("skipped") or not said.get("ok", True):
+            raise RuntimeError(f"nothing was said: {said.get('error') or 'somebody has the floor'}")
+        return {"result": said}
     
     def validate_params(self, params: Dict[str, Any]) -> tuple[bool, Optional[str]]:
         if not params.get("text"):
@@ -283,7 +254,7 @@ class InteractionEventHandler(JobHandler):
         if not event_type:
             raise ValueError("Interaction event requires 'type' parameter")
         
-        await interactions_service.push_event(event_type, data)
+        await _done(interactions_service.push_event(event_type, data))
         return {"event": event_type, "pushed": True}
     
     def validate_params(self, params: Dict[str, Any]) -> tuple[bool, Optional[str]]:
@@ -299,11 +270,10 @@ class DiagnosticsJobHandler(JobHandler):
     
     async def execute(self, context: JobContext) -> Any:
         diagnostics_service = context.services.get("diagnostics")
-        if not diagnostics_service:
+        if not hasattr(diagnostics_service, "run_checks"):  # in the gateway it is only a route
             raise RuntimeError("Diagnostics service not available")
         
-        report = await diagnostics_service.run_checks()
-        return {"report": report}
+        return {"report": await _done(diagnostics_service.run_checks())}
 
 
 class StateSetHandler(JobHandler):
@@ -324,13 +294,11 @@ class StateSetHandler(JobHandler):
             raise ValueError("State set job requires 'key' parameter")
 
         if hasattr(state_manager, "set_value"):
-            res = state_manager.set_value(key, value)
+            await _done(state_manager.set_value(key, value))
         elif hasattr(state_manager, "set"):
-            res = state_manager.set(key, value)
+            await _done(state_manager.set(key, value))
         else:
             raise RuntimeError("State manager does not implement set_value or set")
-        if inspect.isawaitable(res):
-            await res
         return {"key": key, "value": value, "set": True}
 
 
@@ -351,7 +319,7 @@ class NotifyHandler(JobHandler):
         if not text:
             raise ValueError("Notify job requires 'text' parameter")
         
-        await notifier_service.send(text=text, channel=channel)
+        await _done(notifier_service.send(text=text, channel=channel))
         return {"sent": True, "channel": channel}
 
 
@@ -398,17 +366,10 @@ class JobRegistry:
     def get_class(self, kind: str) -> Optional[Type[JobHandler]]:
         """Get handler class for a kind."""
         return self._handlers.get(kind)
-    
-    def get_all_kinds(self) -> List[str]:
-        return list(self._handlers.keys())
-    
+
     def set_services(self, services: Dict[str, Any]) -> None:
         """Set services available to job handlers."""
         self._services = services
-    
-    def create_context(self, job: JobDefinition) -> JobContext:
-        """Create job context with services."""
-        return JobContext(job, self._services.copy())
 
 
 # Global registry instance
