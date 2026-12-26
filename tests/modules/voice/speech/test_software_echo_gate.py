@@ -52,3 +52,17 @@ def test_speech_audio_filter_mixin_echo_gate_wiring():
     svc.set_tts_playback_state(True, estimated_rms=1000.0)
     assert svc._echo_gate._tts_playing is True
 
+
+
+def test_who_broke_through_may_finish_the_word(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("modules.voice.speech.services.audio_filters.time.time", lambda: clock[0])
+    gate = SoftwareEchoGate(suppression_gain=0.1, barge_in_ratio=2.0)
+    gate.set_tts_playback(True, estimated_rms=1000.0)
+    chunk = np.full(160, 1200, dtype=np.int16).tobytes()
+    assert gate.process_chunk(chunk, 1200.0)[1] is False
+    assert gate.process_chunk(chunk, 2500.0) == (chunk, True)
+    clock[0] += 0.3
+    assert gate.process_chunk(chunk, 1200.0) == (chunk, True)
+    clock[0] += 0.3
+    assert gate.process_chunk(chunk, 1200.0)[1] is False
