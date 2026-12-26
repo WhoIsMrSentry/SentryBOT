@@ -82,3 +82,8 @@ class SpeechPriorityQueue:
     def is_empty(self) -> bool:
         with self._lock:
             return len(self._queue) == 0
+
+    @property
+    def pending_count(self) -> int:
+        with self._lock:
+            return len(self._queue)
