@@ -8,10 +8,11 @@ min_switch_interval_s: 0.8
 animation_hold_s: 2.0
 bitmap_hold_s: 1.2
 emotion_hold_s: 2.5
-session_hold_s: 45.0
 listen_session_hold_s: 120.0
 speak_session_hold_s: 90.0
+user_talks_hold_s: 16.0       # listening face while somebody talks, even without a wake word
 event_cooldown_s: 0.8
+order_stays_s: 1800.0         # a face or a drawing that a person asked for
 priority_map:
   error: 95
   warning: 90
@@ -19,7 +20,8 @@ priority_map:
   wakeword.detected: 80
   speech.listen.start: 80
   speech.listen.end: 72
-  speech.start: 74
+  speech.user_started: 76
+  speech.start: 76
   speech.end: 68
   autonomy.look_around: 45
   autonomy.blink: 35
@@ -29,6 +31,7 @@ priority_map:
   emotion:furious: 90
   gesture:smoke: 40
   gesture:laugh: 38
+  power.low: 70
   reflex.impact: 84
   reflex.cliff: 84
   hardware.impact: 84
@@ -79,7 +82,7 @@ state_map:
   maintenance: { mode: bitmap, name: cool }
   listening: { mode: animation, name: listening }
   thinking: { mode: animation, name: thinking }
-  speaking: { mode: animation, name: thinking }
+  speaking: { mode: bitmap, name: normal }  # the mouth moves with the voice by itself
   sleeping: { mode: animation, name: sleep }
   alert: { mode: animation, name: alert }
   low_battery: { mode: bitmap, name: battery_low }
@@ -87,10 +90,13 @@ state_map:
   charged: { mode: bitmap, name: battery_full }
 
 event_map:
+  power.low: { mode: bitmap, name: battery_low }
+  power.fine: { mode: bitmap, name: battery_full }
   # --- speech / agent sessions ---
   wakeword.detected: { mode: animation, name: listening }
   speech.listen.start: { mode: animation, name: listening }
   speech.listen.end: { mode: bitmap, name: normal }
+  speech.user_started: { mode: animation, name: listening }
   speech.start: { mode: animation, name: thinking }
   speech.end: { mode: bitmap, name: normal }
   agent.thinking: { mode: animation, name: thinking }
@@ -105,6 +111,8 @@ event_map:
   agent.ping_pong: { mode: animation, name: ping_pong }
   agent.waiting: { mode: animation, name: waiting }
   agent.chill: { mode: bitmap, name: chill }
+
+  reminder.due: { mode: gesture, name: pop }
 
   # --- vision ---
   vision.person: { mode: animation, name: searching }

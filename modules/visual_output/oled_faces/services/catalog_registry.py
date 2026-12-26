@@ -6,12 +6,14 @@ from typing import Any, Dict, List, Tuple
 from .eyes.activities import ACTIVITIES
 from .eyes.gestures import BLINKS, GESTURES_FN
 from .eyes.moods import MOODS
+from .eyes.vibes import VIBES
 from .mapper import OledAction
 
-# 32 moods, 24 gestures (7 blinks + 17 moves), 15 busy activities (+ idle)
+# 33 moods, 24 gestures (7 blinks + 17 moves), 15 busy activities (+ idle), 8 retro vibes
 MOTOR_MOODS: Tuple[str, ...] = tuple(MOODS.keys())
 MOTOR_GESTURES: Tuple[str, ...] = tuple(BLINKS) + tuple(GESTURES_FN)
 MOTOR_ACTIVITIES: Tuple[str, ...] = tuple(a for a in ACTIVITIES if a != "idle")
+MOTOR_VIBES: Tuple[str, ...] = tuple(VIBES)
 
 
 def build_catalog_pool() -> List[Dict[str, str]]:
@@ -35,6 +37,8 @@ def build_motor_event_map() -> Dict[str, Dict[str, str]]:
         out[f"gesture:{gesture}"] = {"mode": "gesture", "name": gesture}
     for activity in MOTOR_ACTIVITIES:
         out[f"activity:{activity}"] = {"mode": "animation", "name": activity}
+    for vibe in MOTOR_VIBES:
+        out[f"vibe:{vibe}"] = {"mode": "vibe", "name": vibe}
     return out
 
 
@@ -71,6 +75,7 @@ __all__ = [
     "MOTOR_MOODS",
     "MOTOR_GESTURES",
     "MOTOR_ACTIVITIES",
+    "MOTOR_VIBES",
     "build_catalog_pool",
     "build_motor_event_map",
     "expand_config",

@@ -130,6 +130,8 @@ def resolve_animation(name: str) -> FaceCommand:
         return FaceCommand(gesture=key)
     if key in ACTIVITIES:
         return FaceCommand(activity=key if key != "idle" else "idle")
+    if key in MOODS or key in _MOOD_ALIASES:
+        return FaceCommand(mood=resolve_mood(key), activity="idle")
     return FaceCommand(mood="alert")
 
 

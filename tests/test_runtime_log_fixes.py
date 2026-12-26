@@ -179,10 +179,11 @@ def test_service_client_update_emotions_and_real_autonomy_sync(tmp_path):
 def test_oled_face_mapper_cognitive_states_avoid_unknown_emotion(caplog):
     mapper = FaceMapper(load_oled_cfg())
     with caplog.at_level(logging.DEBUG, logger="common.emotion_vocab"):
-        for state in ("thinking", "speaking", "listening"):
+        for state in ("thinking", "listening"):
             act = mapper.from_emotions([state])
-            assert act.mode == "animation"
-            assert act.name in {"thinking", "listening"}
+            assert (act.mode, act.name) == ("animation", state)
+        act = mapper.from_emotions(["speaking"])  # the eyes stay as they are, the mouth moves with the voice
+        assert (act.mode, act.name) == ("bitmap", "normal")
     assert not any("Unknown emotion label" in rec.message for rec in caplog.records)
 
 

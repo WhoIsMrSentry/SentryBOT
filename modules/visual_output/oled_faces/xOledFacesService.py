@@ -8,7 +8,7 @@ import logging
 import threading
 from threading import Event, Lock, Thread
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI
 
@@ -59,11 +59,9 @@ class xOledFacesService:
         self._active_priority: int = 0
         self._last_event_ts: Dict[str, float] = {}
         self._last_mode: str = ""
+        self._manual_clear_on_expire: bool = False
         self._last_widget_battery: str = ""
         self._apply_lock = Lock()
-
-    def attach_state_store(self, state_store: Any) -> None:
-        self.state_store = state_store
 
     def _read_state_snapshot(self) -> Dict[str, Any]:
         if self.state_store is None or not hasattr(self.state_store, "get"):
@@ -109,6 +107,69 @@ class xOledFacesService:
             },
         }
 
+    def frame_snapshot(self, *, include_pixels: bool = True) -> Dict[str, Any]:
+        """Return live OLED face state plus optional packed 1-bit pixel buffer."""
+        import base64
+
+        drv = getattr(self.display, "_driver", None)
+        eng = getattr(self.display, "_engine", None)
+        st = self.display.status() if hasattr(self.display, "status") else {}
+        mood, activity, vibe, subtitle = "neutral", "idle", None, ""
+        if eng is not None and hasattr(eng, "_lock"):
+            with eng._lock:
+                mood = str(getattr(eng, "mood", "neutral") or "neutral")
+                activity = str(getattr(eng, "_activity", None) or "idle")
+                vibe = getattr(eng, "_vibe", None)
+                sub_txt = getattr(eng, "_subtitle_text", None)
+                sub_exp = float(getattr(eng, "_subtitle_expiry", 0.0) or 0.0)
+                subtitle = str(sub_txt) if (sub_txt and time.monotonic() < sub_exp) else ""
+        frame_b64 = ""
+        if include_pixels and drv is not None and hasattr(drv, "frame_bytes"):
+            try:
+                raw = drv.frame_bytes()
+                if raw and any(raw):
+                    frame_b64 = base64.b64encode(raw).decode("ascii")
+            except Exception:
+                frame_b64 = ""
+        return {
+            "ok": bool(self.cfg.get("enabled", True)),
+            "has_display": bool(st.get("ok", False)),
+            "width": int(getattr(drv, "width", 128) or 128),
+            "height": int(getattr(drv, "height", 64) or 64),
+            "mood": mood,
+            "activity": activity,
+            "vibe": vibe,
+            "subtitle": subtitle,
+            "asked": self._asked_for(),
+            "dimmed": bool(st.get("dimmed", False)),
+            "sleeping": bool(st.get("sleeping", False)),
+            "last_sent": list(self._last_sent) if self._last_sent else None,
+            "frame_b64": frame_b64,
+        }
+
+    def _asked_for(self) -> Optional[Dict[str, Any]]:
+        asked = self.display.asked()
+        if asked is None:
+            return None
+        return {"left": asked.eyes[0], "right": asked.eyes[1]} if asked.eyes else {"picture": True}
+
+    def order(self, *, eyes: Optional[Tuple[str, str]] = None, picture: str = "") -> Dict[str, Any]:
+        """A person wants these moods in the left and the right eye, or this drawing; neither: the robot's own face again."""
+        if not self.cfg.get("enabled", True):
+            return {"ok": False, "error": "display is switched off"}
+        from .services.eyes.moods import MOODS
+        from .services.face_pictures import unpack
+
+        if eyes is not None and not set(eyes) <= set(MOODS):
+            return {"ok": False, "error": "unknown face"}
+        try:
+            drawing = unpack(picture) if picture else None
+        except ValueError:
+            return {"ok": False, "error": "not a picture of this display"}
+        stays_s = float(self.cfg.get("order_stays_s", 1800.0))
+        ok = self.display.show_order(eyes=eyes, picture=drawing, stays_s=stays_s)
+        return {"ok": ok, "error": None if ok else "engine not started", "asked": self._asked_for()}
+
     def on_interaction_event(self, event_type: str, data: Optional[Dict[str, Any]] = None) -> None:
         if not self.cfg.get("enabled", True):
             return
@@ -133,10 +194,37 @@ class xOledFacesService:
         if decision.apply:
             self._apply(decision.action, priority=decision.priority)
 
-    def apply_manual(self, mode: str, name: str) -> Dict[str, Any]:
+    def look_at(self, x: float, y: float, hold_s: float) -> None:
+        """Eyes toward somebody: the soft gaze of the vision module calls this."""
+        if self.cfg.get("enabled", True):
+            self.display.look_at(x, y, hold_s)
+
+    def on_gesture_event(self, event_type: str, _data: Optional[Dict[str, Any]] = None) -> None:
+        """Gestures among the interaction events; moods arrive over the expression service already."""
+        if not self.cfg.get("enabled", True):
+            return
+        if str(event_type).startswith("power."):  # the expression service has no mood for the battery
+            self.on_interaction_event(event_type)
+            return
+        action = self.mapper.from_interaction_event(event_type)
+        if action.mode == "gesture" and not self._event_rate_limited(event_type):
+            self.display.play_gesture(action.name)
+
+    def apply_manual(
+        self,
+        mode: str,
+        name: str,
+        duration_s: Optional[float] = None,
+        loop: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         action = OledAction(mode=str(mode), name=str(name))
-        ok = self._apply(action, priority=100, force=True)
-        return {"ok": ok, "mode": action.mode, "name": action.name}
+        ok = self._apply(action, priority=100, force=True, duration_s=duration_s, loop=loop)
+        out: Dict[str, Any] = {"ok": ok, "mode": action.mode, "name": action.name}
+        if duration_s is not None:
+            out["duration_s"] = float(duration_s)
+        if loop is not None:
+            out["loop"] = bool(loop)
+        return out
 
     def _loop(self) -> None:
         interval_s = float(self.cfg.get("poll_interval_s", 0.7))
@@ -184,12 +272,13 @@ class xOledFacesService:
 
     def _maybe_clear_activity(self) -> None:
         now = time.monotonic()
-        if self._last_mode != "animation":
+        if self._last_mode != "animation" and not self._manual_clear_on_expire:
             return
         if not self.coordinator.should_clear_activity(now, self._active_hold_until):
             return
         self.display.stop_loops()
         self._last_mode = ""
+        self._manual_clear_on_expire = False
 
     def _sync_from_state_store(self) -> None:
         if self.state_store is None or not hasattr(self.state_store, "get"):
@@ -224,20 +313,8 @@ class xOledFacesService:
         self._apply(decision.action, priority=pri)
 
     def _maybe_feed_widgets(self, state: Dict[str, Any]) -> None:
-        """Mirror the state store's battery percentage onto the top status strip."""
-        pct: Optional[float] = None
-        for key in ("battery_percent", "battery_pct", "battery"):
-            val = state.get(key)
-            if isinstance(val, dict):
-                for sub in ("percent", "pct", "level", "battery_percent"):
-                    v = val.get(sub)
-                    if isinstance(v, (int, float)):
-                        pct = float(v)
-                        break
-            elif isinstance(val, (int, float)) and val <= 100:
-                pct = float(val)
-            if pct is not None:
-                break
+        """Mirror the battery level the robot board measured onto the top status strip."""
+        pct = state.get("battery_percent")
         txt = f"{int(max(0.0, min(pct, 100.0)))}%" if pct is not None else ""
         if txt == self._last_widget_battery:
             return
@@ -312,7 +389,14 @@ class xOledFacesService:
         except Exception as exc:
             logger.debug("oled_faces lease release failed: %s", exc)
 
-    def _apply(self, action: OledAction, priority: int = 50, force: bool = False) -> bool:
+    def _apply(
+        self,
+        action: OledAction,
+        priority: int = 50,
+        force: bool = False,
+        duration_s: Optional[float] = None,
+        loop: Optional[bool] = None,
+    ) -> bool:
         if not bool(self.cfg.get("enabled", True)):
             return False
         with self._apply_lock:
@@ -328,9 +412,11 @@ class xOledFacesService:
             if not force and now < self._active_hold_until and priority < self._active_priority and sent_key != self._last_sent:
                 return False
 
-            if sent_key == self._last_sent and mode not in ("animation", "vibe"):
+            if sent_key == self._last_sent and mode not in ("animation", "vibe") and not (force and mode == "gesture"):
                 return True
-            if mode in ("animation", "vibe"):
+            if duration_s is not None:
+                ttl_s = max(0.2, float(duration_s))
+            elif mode in ("animation", "vibe"):
                 ttl_s = max(1.0, float(self.cfg.get("listen_session_hold_s", 120.0))) if (
                     self.coordinator.listen_session_active() or self.coordinator.speak_session_active()
                 ) else max(0.5, float(self.cfg.get("animation_hold_s", 1.2)))
@@ -362,13 +448,18 @@ class xOledFacesService:
                 self._last_apply_ts = now
                 self._active_priority = int(priority)
                 self._last_mode = mode
-                if mode in ("animation", "vibe"):
+                if duration_s is not None:
+                    self._active_hold_until = now + max(0.2, float(duration_s))
+                    self._manual_clear_on_expire = (loop is not True) and (mode in ("animation", "vibe"))
+                elif mode in ("animation", "vibe"):
                     hold_s = float(self.cfg.get("animation_hold_s", 1.2))
                     if self.coordinator.listen_session_active() or self.coordinator.speak_session_active():
                         hold_s = max(hold_s, float(self.cfg.get("listen_session_hold_s", 120.0)))
                     self._active_hold_until = now + max(0.2, hold_s)
+                    self._manual_clear_on_expire = (loop is False)
                 else:
                     self._active_hold_until = now + max(0.05, float(self.cfg.get("bitmap_hold_s", 0.25)))
+                    self._manual_clear_on_expire = False
                 if mode == "bitmap":
                     self.coordinator.note_applied_mood(resolve_mood(name))
                 return True
