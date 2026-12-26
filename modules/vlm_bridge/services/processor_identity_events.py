@@ -5,21 +5,9 @@ import time
 from typing import Any, Dict, List, Optional
 import requests
 
-try:
-    from .vision_event_bus import (
-        EVENT_HAZARD_DETECTED,
-        EVENT_NEW_PERSON,
-        EVENT_OWNER_SEEN,
-    )
-except Exception:
-    EVENT_HAZARD_DETECTED = "hazard_detected"
-    EVENT_NEW_PERSON = "new_person"
-    EVENT_OWNER_SEEN = "owner_seen"
-
-try:
-    from .llm_client import generate_text
-except Exception:
-    from modules.vlm_bridge.services.llm_client import generate_text  # type: ignore
+from .llm_client import generate_text
+from .scene_text import is_person, scene_text
+from .vision_event_bus import EVENT_HAZARD_DETECTED
 
 logger = logging.getLogger("vlm_bridge.identity_events")
 _ORIG_REQUESTS_POST = requests.post
@@ -38,30 +26,28 @@ class ProcessorIdentityEventsMixin:
         return sess.post(url, **kwargs)
 
     config: Dict[str, Any]
-    semantic: Any
     memory: Any
     event_bus: Optional[Any]
     last_blind_announcement: float
     last_alert_announcement: float
     _last_person_greet: Dict[str, float]
-    person_identity: Optional[Any]
     _gateway_base: str
     mode_flags: Dict[str, bool]
 
+    def _speaks_itself(self) -> bool:
+        """Greetings and warnings come from the brain, which knows when to be quiet. Off by default."""
+        return bool(self.config.get("vision", {}).get("speaks_itself", False))
+
     def _handle_blind_mode(self, results: List[Dict[str, Any]]) -> None:
+        """Says what there is to see to somebody who cannot see it."""
         now = time.time()
         interval = float(self.config.get("vision", {}).get("blind_mode", {}).get("interval_seconds", 5.0))
-        if now - self.last_blind_announcement < interval:
+        if not results or now - self.last_blind_announcement < interval:
             return
-        if not results:
-            return
-
-        text = self.semantic.describe(results)
-        for r in results:
-            name = r.get("name")
-            if name and name != "Unknown":
-                self.memory.set_summary(name, text)
-
+        people, things = [r for r in results if is_person(r)], [r["label"] for r in results if not is_person(r)]
+        text = scene_text(people, things)
+        for name in {str(r.get("name") or "Unknown") for r in people} - {"Unknown"}:
+            self.memory.set_summary(name, text)
         self._send_tts(text)
         self.last_blind_announcement = now
 
@@ -117,7 +103,8 @@ class ProcessorIdentityEventsMixin:
             return
 
         parts = [f"{lbl} {dist:.1f}m" for lbl, dist in hazards]
-        self._send_tts("Dikkat yakın tehlike: " + ", ".join(parts))
+        if self._speaks_itself():
+            self._send_tts("Dikkat yakın tehlike: " + ", ".join(parts))
         self._emit_emotion("alert")
         if self.event_bus is not None:
             self.event_bus.publish(EVENT_HAZARD_DETECTED, {"hazards": parts})
@@ -136,52 +123,23 @@ class ProcessorIdentityEventsMixin:
             pass
 
     def _handle_person_interactions(self, results: List[Dict[str, Any]]) -> None:
-        vision_cfg = self.config.get("vision", {})
-        if not self.mode_flags.get("people", True):
+        """Greets by itself, beside the brain, when ``vision.speaks_itself`` is set."""
+        if not self._speaks_itself() or not self.mode_flags.get("people", True):
             return
-
-        greet_cooldown = float(vision_cfg.get("personalization", {}).get("greet_cooldown_s", 30))
+        cooldown_s = float(self.config.get("vision", {}).get("personalization", {}).get("greet_cooldown_s", 30))
         now = time.time()
-        for r in results:
-            name = r.get("name")
-            if not name or name == "Unknown":
+        for name in {str(r.get("name") or "Unknown") for r in results} - {"Unknown"}:
+            if now - self._last_person_greet.get(name, 0.0) < cooldown_s:
                 continue
-            if self.person_identity is not None:
-                rec = self.person_identity.recognize(
-                    name=str(name),
-                    confidence=float(r.get("confidence", 0.0) or 0.0),
-                    face_score=float(r.get("confidence", 0.0) or 0.0),
-                )
-                r["person_id"] = rec.person_id
-                r["recognition_level"] = rec.recognition_level
-                r["relationship"] = rec.relationship
-                if rec.recognition_level >= 5 and self.event_bus is not None:
-                    self.event_bus.publish(EVENT_OWNER_SEEN, {"name": rec.name, "person_id": rec.person_id})
-                elif rec.seen_count <= 2 and self.event_bus is not None:
-                    self.event_bus.publish(EVENT_NEW_PERSON, {"name": rec.name, "person_id": rec.person_id})
-            last = self._last_person_greet.get(name, 0.0)
-            if now - last < greet_cooldown:
-                continue
-
-            greeting = self._build_greeting(name)
-            if greeting:
-                self._send_tts(greeting)
+            greeting = f"Merhaba {name}, seni gördüğüme sevindim."
+            self._send_tts(greeting)
             self._emit_emotion("excited")
             self.memory.append_chat(name, role="system", text=f"Greeted: {greeting}")
-
             follow = self._ollama_followup(name)
             if follow:
                 self._send_tts(follow)
                 self.memory.append_chat(name, role="assistant", text=follow)
-
             self._last_person_greet[name] = now
-
-    def _build_greeting(self, name: str) -> Optional[str]:
-        p_cfg = self.config.get("vision", {}).get("personalization", {})
-        known = p_cfg.get("known_people", {})
-        if name in known:
-            return known[name].get("greeting")
-        return f"Merhaba {name}, seni gordugume sevindim."
 
     def _ollama_followup(self, name: str) -> Optional[str]:
         rec = self.memory.get_person(name) or {}
