@@ -4,3 +4,5 @@ fastapi>=0.110.0
 uvicorn>=0.23.0
 # optional WebRTC VAD
 webrtcvad>=2.0.10 ; python_version>='3.8'
+# local Turkish recognition; the model comes from scripts/setup/install_stt_model.py
+sherpa-onnx==2.0.4
