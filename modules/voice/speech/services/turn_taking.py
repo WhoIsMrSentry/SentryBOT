@@ -85,7 +85,7 @@ class DynamicTurnTakingEngine:
             and self._peak_speech_rms > 0.0
             and float(energy_rms) <= self._peak_speech_rms * 0.25
         ):
-            effective_eot = max(0.35, self.end_of_turn_silence_s * 0.75)
+            effective_eot = min(self.end_of_turn_silence_s, max(0.35, self.end_of_turn_silence_s * 0.75))
 
         # Kısa anlık gürültü (min_speech_duration_s altında) sonrası uzun sessizlikte tamponu sıfırla
         if (
