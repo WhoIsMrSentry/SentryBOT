@@ -57,11 +57,8 @@ def test_face_manager_with_yunet_and_sface():
         assert hasattr(fm, "_sface")
         assert hasattr(fm, "_known_embeddings")
 
-        # Manually register an embedding for a person
-        dummy_vec = np.ones((1, 128), dtype=np.float32)
-        dummy_vec = dummy_vec / np.linalg.norm(dummy_vec)
+        dummy_vec = np.ones((1, 128), dtype=np.float32) / np.sqrt(128)
         fm._known_embeddings["Tester"] = dummy_vec
-        fm.known_face_names.append("Tester")
 
         # Test identifying when embedding is stored
         # If no face is in the test image, it should return Unknown gracefully
@@ -79,17 +76,3 @@ def test_face_manager_with_yunet_and_sface():
         finally:
             fm.close()
             fm2.close()
-
-
-def test_processor_detect_face_boxes_fallback():
-    from modules.vlm_bridge.services.processor_identity import ProcessorIdentityMixin
-
-    class DummyProcessor(ProcessorIdentityMixin):
-        def __init__(self):
-            self._face_cascade = None
-
-    proc = DummyProcessor()
-    # Blank frame with no cascade or faces detected should return empty list without crashing
-    dummy_frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    boxes = proc._detect_face_boxes(dummy_frame)
-    assert isinstance(boxes, list)

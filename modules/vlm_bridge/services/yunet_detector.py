@@ -94,8 +94,9 @@ class YuNetDetector:
         self,
         image: np.ndarray,
         score_threshold: Optional[float] = None,
+        max_width: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Detect faces in image.
+        """Detect faces in image; with ``max_width`` in a smaller copy, which is several times faster.
 
         Returns a list of dicts:
             {
@@ -110,6 +111,10 @@ class YuNetDetector:
         h, w = image.shape[:2]
         if h <= 0 or w <= 0:
             return []
+        if 0 < max_width < w:
+            share = max_width / w
+            small = cv2.resize(image, (max_width, max(1, round(h * share))), interpolation=cv2.INTER_AREA)
+            return [_enlarged(face, 1 / share) for face in self.detect(small, score_threshold)]
 
         with self._lock:
             if self._detector is None:
@@ -155,6 +160,18 @@ class YuNetDetector:
                 continue
 
         return out
+
+
+def _enlarged(face: Dict[str, Any], by: float) -> Dict[str, Any]:
+    """A face found in a smaller copy, in the pixels of the picture itself."""
+    raw = face["raw_face"].copy()
+    raw[:14] *= by  # box and eyes, nose, mouth; the last number is the score
+    return {
+        **face,
+        "bbox": [int(value * by) for value in face["bbox"]],
+        "landmarks": [(x * by, y * by) for x, y in face["landmarks"]],
+        "raw_face": raw,
+    }
 
 
 class SFaceRecognizer:
