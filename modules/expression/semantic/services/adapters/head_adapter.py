@@ -6,12 +6,11 @@ servo position commands.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 
 from modules.common.http_client import get_http_client
-from modules.arduino_serial.contract import SERVO_INDEX_PAN, SERVO_INDEX_TILT, build_set_servo_cmd
+from modules.arduino_serial.contract import build_track_cmd
 
 logger = logging.getLogger("expression.adapter.head")
 
@@ -34,30 +33,24 @@ class HeadAdapter:
         self._cooldown_until = 0.0
 
     async def move_head(self, pan: int, tilt: int) -> bool:
-        """Move head to pan/tilt angles concurrently (pan 30-150, tilt 60-120, 90=center)."""
+        """Move head to pan/tilt angles in one command (pan 30-150, tilt 60-120, 90=center)."""
         if not self.enabled or time.monotonic() < self._cooldown_until:
             return False
         try:
             pan = max(30, min(150, int(pan)))
             tilt = max(60, min(120, int(tilt)))
 
-            resp_pan, resp_tilt = await asyncio.gather(
-                self._client.post(
-                    "/arduino/request",
-                    json=build_set_servo_cmd(SERVO_INDEX_PAN, pan),
-                ),
-                self._client.post(
-                    "/arduino/request",
-                    json=build_set_servo_cmd(SERVO_INDEX_TILT, tilt),
-                ),
+            resp = await self._client.post(
+                "/arduino/request", json=build_track_cmd(head_tilt=tilt, head_pan=pan)
             )
-            st_pan = int(getattr(resp_pan, "status_code", 0) or 0)
-            st_tilt = int(getattr(resp_tilt, "status_code", 0) or 0)
-            if st_pan in (404, 503) or st_tilt in (404, 503):
+            status = int(getattr(resp, "status_code", 0) or 0)
+            if status == 403:
+                return False  # a more important source holds the head; the link itself is fine
+            if status in (404, 503):
                 self._cooldown_until = time.monotonic() + max(self._fail_cooldown_s, 60.0)
-                logger.debug("Head hardware endpoint unavailable (%s/%s); pausing retries.", st_pan, st_tilt)
+                logger.debug("Head hardware endpoint unavailable (%s); pausing retries.", status)
                 return False
-            if st_pan == 200 and st_tilt == 200:
+            if status == 200:
                 self._cooldown_until = 0.0
                 return True
             if self._fail_cooldown_s > 0.0:

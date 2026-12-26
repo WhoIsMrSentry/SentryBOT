@@ -87,13 +87,11 @@ def test_modality_adapters_contracts(monkeypatch):
         head = HeadAdapter("http://gw:8080")
         # Out-of-bounds angles clamped cleanly (pan 30..150, tilt 60..120)
         assert await head.move_head(10, 140) is True
-        pan_call, tilt_call = fake_head_client.calls[0], fake_head_client.calls[1]
-        assert pan_call[1] == {"cmd": "set_servo", "index": 0, "deg": 30.0}
-        assert tilt_call[1] == {"cmd": "set_servo", "index": 1, "deg": 120.0}
+        assert fake_head_client.calls[0][1] == {"cmd": "track", "head_pan": 30, "head_tilt": 120}
 
         ears = PiServoAdapter("http://gw:8080")
         assert await ears.set_ears("happy") is True
-        assert fake_head_client.calls[2][0] == "/piservo/emotion"
+        assert fake_head_client.calls[1][0] == "/piservo/emotion"
 
     asyncio.run(run())
 

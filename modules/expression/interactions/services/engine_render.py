@@ -94,6 +94,23 @@ class EngineRenderMixin:
             self._restore_timer = timer
         timer.start()
 
+    def _play_effect(self, effect: Dict[str, Any]) -> None:
+        """Draw an effect without waiting for it; the owner of the LEDs refuses it in a conversation."""
+        name, emotions = str(effect.get("name", "COMET")), effect.get("emotions")
+
+        def _run() -> None:
+            try:
+                self.neo.play_effect(
+                    name,
+                    max(0, int(effect.get("duration_ms", 800))),
+                    color=self._scale_color(effect.get("color")),
+                    emotions=emotions if isinstance(emotions, list) else None,
+                )
+            except Exception as exc:
+                logger.debug("neo.play_effect failed for '%s': %s", name, exc)
+
+        threading.Thread(target=_run, name="InteractionsPlayEffect", daemon=True).start()
+
     def _start_effect_worker(
         self,
         name: str,
@@ -103,13 +120,7 @@ class EngineRenderMixin:
         emotions: Any,
         generation: int,
     ) -> None:
-        def _run() -> None:
-            try:
-                self.neo.play_effect(name, duration_ms, color=color, emotions=emotions)
-            except Exception as exc:
-                logger.debug("neo.play_effect failed for '%s': %s", name, exc)
-
-        threading.Thread(target=_run, name="InteractionsPlayEffect", daemon=True).start()
+        self._play_effect({"name": name, "duration_ms": duration_ms, "color": color, "emotions": emotions})
         self._schedule_lights_release(duration_ms)
         self._schedule_effect_restore(duration_ms, generation)
 
@@ -200,6 +211,8 @@ class EngineRenderMixin:
         if self._uses_expression_output():
             eff = act.get("effect") or {}
             dur = max(0, int(eff.get("duration_ms", 800)))
+            if self._lights_are_busy():
+                return True
             if not (self._effect_allowed(evt) and self._claim_lights_for_event(evt, ttl_ms=dur)):
                 return True
             with self._lock:
@@ -207,6 +220,7 @@ class EngineRenderMixin:
                 self._effect_gen += 1
                 self._last_base = None
                 chosen.stamp()
+            self._play_effect(eff)
             self._schedule_lights_release(dur)
             return True
         if "companion" in act:
@@ -275,6 +289,13 @@ class EngineRenderMixin:
         except Exception:
             pass
         return False
+
+    def _lights_are_busy(self) -> bool:
+        busy = getattr(self.neo, "companion_is_busy", None)
+        try:
+            return bool(busy()) if callable(busy) else self._companion_controls_leds()
+        except Exception:
+            return False
 
     def _render_idle_base(self, now: float) -> None:
         if self._companion_controls_leds():

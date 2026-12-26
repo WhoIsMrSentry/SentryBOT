@@ -31,13 +31,13 @@ mappings:
     alert: alert
     sad: sad
     thinking: thinking
-  led_modes:
+  led_modes:                 # listening and thinking show themselves; a mood only colours the resting light
     idle: eye
-    user: listen
-    sound: pulse
+    user: eye
+    sound: eye
     object: eye
-    sleep: off
-    internal: thinking
+    sleep: eye               # a dim glow in the sleepy colour
+    internal: eye
     camera: eye
 
 # Expression Arbiter settings

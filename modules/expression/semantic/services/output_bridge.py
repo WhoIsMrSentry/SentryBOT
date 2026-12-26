@@ -2,12 +2,18 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
 import threading
 import time
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from modules.common.failure_log import note_failure
+
+
+logger = logging.getLogger("expression.output_bridge")
 
 
 class ExpressionOutputBridge:
@@ -30,8 +36,9 @@ class ExpressionOutputBridge:
         custom = self.cfg.get("endpoints") if isinstance(self.cfg.get("endpoints"), dict) else {}
         self.endpoints.update({str(k): str(v) for k, v in custom.items()})
         self._last_apply: Dict[str, Any] = {"ok": True, "applied": False, "reason": "never_applied"}
-        self._last_target_sig = ""
+        self._sent_sig: Dict[str, str] = {}  # component -> last action it accepted
         self._lock = threading.Lock()
+        self._apply_lock = threading.Lock()
         self._send_executor: Optional[ThreadPoolExecutor] = None
         self._bg_executor: Optional[ThreadPoolExecutor] = None
 
@@ -79,17 +86,19 @@ class ExpressionOutputBridge:
     def apply(self, **_: Any) -> Dict[str, Any]:
         if not self.enabled:
             return self._remember(False, "bridge_disabled", [])
-        plan = self.plan()
-        sig = json.dumps(plan.get("targets") or {}, sort_keys=True, default=str)
-        with self._lock:
-            if sig == self._last_target_sig:
+        with self._apply_lock:  # planned inside, so the newest state is always the last one sent
+            plan = self.plan()
+            sigs = {a["component"]: json.dumps(a, sort_keys=True, default=str) for a in plan["actions"]}
+            pending = [a for a in plan["actions"] if self._sent_sig.get(a["component"]) != sigs[a["component"]]]
+            if not pending:
                 return self._remember(True, "unchanged", [])
-        executor = self._get_send_executor()
-        results = list(executor.map(self._send, plan["actions"]))
-        ok = bool(results) and all(bool(result.get("ok")) for result in results)
-        if ok:
-            with self._lock:
-                self._last_target_sig = sig
+            results = list(self._get_send_executor().map(self._send, pending))
+            for result in results:
+                component = result["component"]
+                self._sent_sig[component] = sigs[component] if result.get("ok") else ""
+                if not result.get("ok"):
+                    note_failure(f"expression output {component}", result.get("error"), logger)
+        ok = all(bool(result.get("ok")) for result in results)
         result = self._remember(ok, "applied" if ok else "output_failed", results)
         result["plan"] = plan
         return result
