@@ -1,0 +1,14 @@
+# Hapşırık: başı yavaş yavaş yukarı kalkar, sonra birden öne düşer. [pan, tilt, sol kulak, sağ kulak]
+name: trick_sneeze
+about: a big sneeze  # the brain tells it with these words
+title: Hapşırıyor  # so the console calls it
+loop: false
+steps:
+  - {pose: [90, 100, 100, 80], duration_ms: 500, eyes: "gesture:squint"}
+  - {pose: [90, 95, 90, 90], duration_ms: 250}
+  - {pose: [90, 110, 115, 65], duration_ms: 600, hold_ms: 150, sound: bb8_1, eyes: "gesture:squint"}
+  - {pose: [90, 118, 125, 55], duration_ms: 450, hold_ms: 450}
+  - {pose: [90, 70, 40, 140], duration_ms: 850, sound: bb8_2, eyes: "gesture:pop", led: {effect: COMET, color: [255, 255, 255]}}
+  - {pose: [90, 76, 60, 120], duration_ms: 250, eyes: "gesture:shiver"}
+  - {pose: [84, 84, 90, 90], duration_ms: 350, eyes: "gesture:double_blink"}
+  - {pose: [90, 90, 90, 90], duration_ms: 350}
