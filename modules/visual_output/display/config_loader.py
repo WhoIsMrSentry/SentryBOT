@@ -11,12 +11,8 @@ from modules.common.config_loader import _deep_update
 _DEFAULT_CFG_PATH = Path(__file__).parent / "config" / "config.yml"
 
 
-def _parse_bool(raw: str) -> bool:
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-
-
 def load_config(path: str | os.PathLike[str] | None = None, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Load YAML config for the display module with env and optional dict overrides."""
+    """The module's file, ``overrides`` (config/agent.yaml) over it, DISPLAY_* variables over both."""
     cfg_path = Path(path) if path else Path(os.getenv("DISPLAY_CONFIG", _DEFAULT_CFG_PATH))
     if not cfg_path.exists():
         cfg_path = _DEFAULT_CFG_PATH
@@ -37,14 +33,4 @@ def load_config(path: str | os.PathLike[str] | None = None, overrides: Optional[
     if os.getenv("DISPLAY_SCREEN_HEIGHT"):
         env.setdefault("screen", {})["height"] = int(os.getenv("DISPLAY_SCREEN_HEIGHT", "0"))
 
-    if os.getenv("SENTRYBOT_IMAGE_GEN_ENABLED") is not None:
-        env.setdefault("remote_image_gen", {})["enabled"] = _parse_bool(os.getenv("SENTRYBOT_IMAGE_GEN_ENABLED", "false"))
-    if os.getenv("SENTRYBOT_IMAGE_GEN_ENDPOINT"):
-        env.setdefault("remote_image_gen", {})["endpoint"] = str(os.getenv("SENTRYBOT_IMAGE_GEN_ENDPOINT")).strip()
-    if os.getenv("SENTRYBOT_IMAGE_GEN_AUTH_TOKEN"):
-        env.setdefault("remote_image_gen", {})["auth_token"] = str(os.getenv("SENTRYBOT_IMAGE_GEN_AUTH_TOKEN")).strip()
-
-    merged = _deep_update(data, env)
-    if overrides:
-        merged = _deep_update(merged, overrides)
-    return merged
+    return _deep_update(_deep_update(data, overrides or {}), env)

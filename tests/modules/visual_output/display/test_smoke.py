@@ -23,15 +23,12 @@ def _png_bytes(width: int = 320, height: int = 180, color: tuple[int, int, int] 
 
 
 def test_import_and_config_loader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("SENTRYBOT_IMAGE_GEN_ENABLED", "true")
-    monkeypatch.setenv("SENTRYBOT_IMAGE_GEN_ENDPOINT", "http://10.0.0.5:8092")
     monkeypatch.setenv("DISPLAY_SCREEN_WIDTH", "800")
     monkeypatch.setenv("DISPLAY_SCREEN_HEIGHT", "480")
     monkeypatch.setenv("DISPLAY_STORAGE_DIR", str(tmp_path / "disp"))
 
     cfg = load_config()
-    assert cfg["remote_image_gen"]["enabled"] is True
-    assert cfg["remote_image_gen"]["endpoint"] == "http://10.0.0.5:8092"
+    assert cfg["remote_image_gen"]["enabled"] is False  # only remote_server in agent.yaml switches it on
     assert cfg["screen"]["width"] == 800
     assert cfg["screen"]["height"] == 480
 
