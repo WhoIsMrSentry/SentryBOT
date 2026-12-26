@@ -81,7 +81,7 @@ def test_tts_caches_fallback_reraises_cancel_and_uses_lru_pcm_cache(monkeypatch,
 
     calls = {"n": 0}
 
-    def _remote_synth_ok(self, text: str, speaker_wav=None, language=None) -> PCM:
+    def _remote_synth_ok(self, text: str, **_how) -> PCM:
         calls["n"] += 1
         return PCM(data=np.full(128, float(calls["n"]), dtype=np.float32), samplerate=22050, channels=1)
 
@@ -118,7 +118,7 @@ def test_tts_caches_fallback_reraises_cancel_and_uses_lru_pcm_cache(monkeypatch,
     assert calls["n"] == 6
 
     # Cached local Piper fallback on remote error, EXCEPT synthesis_cancelled
-    def _remote_fail(self, text: str, speaker_wav=None, language=None) -> PCM:
+    def _remote_fail(self, text: str, **_how) -> PCM:
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(tts_mod.RemoteTTSHttpBackend, "synthesize", _remote_fail)
@@ -126,7 +126,7 @@ def test_tts_caches_fallback_reraises_cancel_and_uses_lru_pcm_cache(monkeypatch,
     tts.synthesize("fallback iki")
     assert len(built_piper) == 1
 
-    def _remote_cancel(self, text: str, speaker_wav=None, language=None) -> PCM:
+    def _remote_cancel(self, text: str, **_how) -> PCM:
         raise RuntimeError("synthesis_cancelled")
 
     monkeypatch.setattr(tts_mod.RemoteTTSHttpBackend, "synthesize", _remote_cancel)

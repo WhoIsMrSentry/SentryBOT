@@ -99,3 +99,10 @@ def test_turkish_thoughts_filtered():
     assert "Gerekçe" not in cleaned
     assert cleaned == "Işıkları hemen kapatıyorum."
 
+
+def test_a_list_is_read_without_its_marks():
+    """These lines were left out: people heard "you need:" and then nothing."""
+    raw = "Sana gerekenler:\n- iki yumurta\n* un\n## Yapılışı\n**Karıştır** ve pişir\n---\n-5 derecede sakla"
+    assert _svc()._clean_text_for_speech(raw) == (
+        "Sana gerekenler: iki yumurta. un. Yapılışı. Karıştır ve pişir -5 derecede sakla"
+    )

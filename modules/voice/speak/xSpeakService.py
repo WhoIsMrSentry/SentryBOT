@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
+import json
 import logging
 import re
 import threading
@@ -35,6 +37,14 @@ except Exception:
     pass
 
 logger = logging.getLogger("speak")
+
+_LINE_MARK = re.compile(r"[#>•]+\s*|[*-]\s+")
+_STAGE_DIRECTION = re.compile(r"\*[^*]+\*$")  # "*gülümser*"
+_NOTE_TO_SELF = re.compile(  # "*   Role: ...", "* Draft 1: ...", "* Happiness: 29/100": thoughts a model wrote as a list
+    r"(?:(?:role|tone|mood|persona|constraints?|internal state|user \w+|sub-?agents?\b[^:]*|draft|final \w+|option|[a-z]+_\w+)"
+    r"(?: \d+)?\s*:|[^:]+:\s*\d+/\d+)",
+    re.IGNORECASE,
+)
 
 _TONE_PRESETS: Dict[str, Dict[str, float]] = {
     "neutral": {"rate": 170, "volume": 0.85},
@@ -71,6 +81,13 @@ _TONE_PRESETS: Dict[str, Dict[str, float]] = {
 }
 
 
+_AHEAD_MAX = 4
+
+
+def _ahead_key(text: str, overrides: Dict[str, Any]) -> str:
+    return json.dumps([text, overrides], sort_keys=True, default=str)
+
+
 class SpeakService:
     def __init__(self, config_path: Optional[str] = None) -> None:
         self.cfg = load_config(config_path)
@@ -87,9 +104,11 @@ class SpeakService:
         self._play_lock = threading.RLock()
         self._speech_lock = self._synth_lock
         self._is_speaking = False
+        self.saying = ""  # the sentence that is played now
         self._playback_listeners: list = []
         self._playback_listeners_lock = threading.Lock()
         self._expr_session: Any = None
+        self._ahead: "OrderedDict[str, Any]" = OrderedDict()  # sentences voiced before their turn
         tts_cfg = self.cfg.get("tts", {}) if isinstance(self.cfg.get("tts"), dict) else {}
         self.stream_max_chunk_chars = max(40, int(tts_cfg.get("stream_max_chunk_chars", 180)))
         self.priority_queue = SpeechPriorityQueue(stop_callback=self.stop)
@@ -133,6 +152,7 @@ class SpeakService:
     def stop(self) -> None:
         """Stop synthesis and playback immediately (0ms barge-in)."""
         self._is_speaking = False
+        self._ahead = OrderedDict()
         try:
             from modules.voice.speak.services.tts import cancel_synthesis
 
@@ -144,6 +164,12 @@ class SpeakService:
         if lcd_sync is not None:
             lcd_sync.end_utterance(interrupted=True)
         self._notify_playback_listeners(False, 0.0)
+
+    def keep_quiet(self, seconds: float) -> None:
+        """Fall silent at once and say nothing for this long, whoever asks; 0 gives the voice back."""
+        self.player.keep_quiet(seconds)
+        if seconds > 0:
+            self.stop()
 
     def set_stream_max_chunk_chars(self, value: int) -> Dict[str, Any]:
         self.stream_max_chunk_chars = max(40, int(value))
@@ -194,8 +220,14 @@ class SpeakService:
         )
         for line in raw.splitlines():
             value = line.strip()
-            if not value or re.match(r"^[#>*•-]\s*", value):
+            if not re.search(r"\w", value) or _STAGE_DIRECTION.match(value):
                 continue
+            marked = _LINE_MARK.match(value)
+            if marked:  # a list or a heading: the mark goes, the words stay, with a pause after them
+                value = value[marked.end():].rstrip("*_ ")
+                if _NOTE_TO_SELF.match(value):
+                    continue
+                value += "" if value.endswith((".", "!", "?", "…", ":", ",", ";")) else "."
             norm_val = value.replace("İ", "i").replace("I", "ı")
             if thought_re.match(norm_val):
                 continue
@@ -289,26 +321,8 @@ class SpeakService:
         except Exception:
             return 1200.0
 
-    def speak(
-        self,
-        text: str,
-        engine: Optional[str] = None,
-        tone: Optional[Dict[str, Any]] | str = None,
-        speaker_wav: Optional[str] = None,
-        language: Optional[str] = None,
-        trace_id: Optional[str] = None,
-        voice: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        if not str(text or "").strip():
-            raise ValueError("text is empty")
-
-        trace_id = latency_trace.ensure(trace_id, {"component": "speak", "language": language or ""})
-        latency_trace.mark(trace_id, "tts.request_received", {"chars": len(str(text))})
-        cleaned_text = self._clean_text_for_speech(text)
-        if not cleaned_text:
-            latency_trace.finish(trace_id, "skipped", {"reason": "empty_after_cleaning"})
-            return {"ok": True, "trace_id": trace_id, "duration_sec": 0.0, "skipped": True}
-
+    def _voice_overrides(self, engine: Any, tone: Any, speaker_wav: Any, language: Any, voice: Any) -> Dict[str, Any]:
+        """How a text shall sound, in the form the TTS takes it."""
         tone_dict = self._coerce_tone(tone)
         overrides: Dict[str, Any] = dict(tone_dict or {})
         if engine:
@@ -319,13 +333,67 @@ class SpeakService:
             overrides["language"] = language
         if voice:
             overrides["voice"] = str(voice).strip()
-
         active_engine = str(engine or self.cfg.get("tts", {}).get("engine", "piper")).strip().lower()
         if active_engine == "piper":
             piper_tone = self._tone_to_piper(tone_dict)
             if piper_tone:
                 overrides["piper"] = piper_tone
+        return overrides
 
+    def prepare(
+        self,
+        text: str,
+        engine: Optional[str] = None,
+        tone: Optional[Dict[str, Any]] | str = None,
+        speaker_wav: Optional[str] = None,
+        language: Optional[str] = None,
+        voice: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Voice a sentence before its turn, so that it follows the one now playing without a gap."""
+        cleaned_text = self._clean_text_for_speech(text)
+        if not cleaned_text:
+            return {"ok": True, "skipped": True}
+        overrides = self._voice_overrides(engine, tone, speaker_wav, language, voice)
+        key = _ahead_key(cleaned_text, overrides)
+        with self._synth_lock:
+            store = self._ahead  # a stop() replaces it, and what was voiced for the old one is forgotten
+            if key not in store:
+                try:
+                    store[key] = self.tts.synthesize(cleaned_text, overrides=overrides or None)
+                except Exception as exc:  # it is tried again, and reported, when its turn comes
+                    logger.debug("could not voice ahead: %s", exc)
+                    return {"ok": False, "error": str(exc)}
+                while len(store) > _AHEAD_MAX:
+                    store.popitem(last=False)
+        return {"ok": True}
+
+    def speak(
+        self,
+        text: str,
+        engine: Optional[str] = None,
+        tone: Optional[Dict[str, Any]] | str = None,
+        speaker_wav: Optional[str] = None,
+        language: Optional[str] = None,
+        trace_id: Optional[str] = None,
+        voice: Optional[str] = None,
+        up_next: str = "",
+    ) -> Dict[str, Any]:
+        """Say `text`; `up_next` is what follows it in the same voice and is prepared while `text` plays."""
+        if not str(text or "").strip():
+            raise ValueError("text is empty")
+
+        trace_id = latency_trace.ensure(trace_id, {"component": "speak", "language": language or ""})
+        latency_trace.mark(trace_id, "tts.request_received", {"chars": len(str(text))})
+        cleaned_text = self._clean_text_for_speech(text)
+        if not cleaned_text:
+            latency_trace.finish(trace_id, "skipped", {"reason": "empty_after_cleaning"})
+            return {"ok": True, "trace_id": trace_id, "duration_sec": 0.0, "skipped": True}
+        if getattr(self.player, "is_quiet", False) is True:
+            logger.info("Not said, somebody has the floor: %s", cleaned_text[:80])
+            latency_trace.finish(trace_id, "skipped", {"reason": "kept_quiet"})
+            return {"ok": True, "trace_id": trace_id, "duration_sec": 0.0, "skipped": True}
+
+        overrides = self._voice_overrides(engine, tone, speaker_wav, language, voice)
         used_engine = overrides.get("engine") or self.cfg.get("tts", {}).get("engine")
         # Split locks (R21): synthesis and playback no longer serialize each
         # other. A second say() can synthesize while the first one plays and
@@ -339,7 +407,8 @@ class SpeakService:
                 clear_synthesis_cancel()
                 synth_started = time.monotonic()
                 latency_trace.mark(trace_id, "tts.synthesis_start", {"engine": used_engine})
-                pcm = self.tts.synthesize(cleaned_text, overrides=overrides or None)
+                ready = getattr(self, "_ahead", {}).pop(_ahead_key(cleaned_text, overrides), None)
+                pcm = ready if ready is not None else self.tts.synthesize(cleaned_text, overrides=overrides or None)
                 synthesis_ms = round((time.monotonic() - synth_started) * 1000.0, 2)
                 latency_trace.mark(
                     trace_id,
@@ -375,9 +444,14 @@ class SpeakService:
             },
         )
         latency_trace.mark(trace_id, "audio.play_start")
+        if up_next:
+            threading.Thread(
+                target=self.prepare, args=(up_next, engine, tone, speaker_wav, language, voice), daemon=True
+            ).start()
         self._notify_playback_listeners(True, self._estimate_pcm_rms_int16(pcm))
         lcd_sync = getattr(self, "lcd_sync", None)
         lcd_token = lcd_sync.begin_utterance(cleaned_text, expected_dur_sec) if lcd_sync is not None else None
+        self.saying = cleaned_text
         try:
             with self._play_lock:
                 duration_sec = self.player.play_blocking(pcm)
@@ -386,6 +460,7 @@ class SpeakService:
             if lcd_sync is not None:
                 lcd_sync.end_utterance(lcd_token, interrupted=interrupted)
             self._is_speaking = False
+            self.saying = ""
             self._notify_playback_listeners(False, 0.0)
             latency_trace.mark(trace_id, "audio.play_done")
             self._expression_event("speak.finished", {"trace_id": trace_id, "interrupted": interrupted})

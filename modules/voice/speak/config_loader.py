@@ -33,23 +33,12 @@ def _resolve_piper_paths(piper: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(piper, dict):
         return {}
     out = dict(piper)
-    if out.get("model_path"):
-        out["model_path"] = _abs_from_repo(out["model_path"])
-    if out.get("config_path"):
-        out["config_path"] = _abs_from_repo(out["config_path"])
-    voices = out.get("voices", {})
+    voices = out.get("voices")
     if isinstance(voices, dict):
-        resolved_voices: Dict[str, Any] = {}
-        for key, entry in voices.items():
-            if not isinstance(entry, dict):
-                continue
-            item = dict(entry)
-            if item.get("model_path"):
-                item["model_path"] = _abs_from_repo(item["model_path"])
-            if item.get("config_path"):
-                item["config_path"] = _abs_from_repo(item["config_path"])
-            resolved_voices[str(key)] = item
-        out["voices"] = resolved_voices
+        out["voices"] = {str(key): _resolve_piper_paths(entry) for key, entry in voices.items() if isinstance(entry, dict)}
+    for key in ("model_path", "config_path", "model_dir"):
+        if out.get(key):
+            out[key] = _abs_from_repo(out[key])
     return out
 
 
