@@ -46,6 +46,7 @@ from .openwakeword_assets import (  # noqa: F401
 from .openwakeword_calibration import OpenWakewordCalibrationMixin
 
 logger = logging.getLogger("wakeword.openwakeword")
+FRAME = 1280  # samples the model takes at a time; it loses what is left over of other sizes
 try:
     logger.setLevel(logging.INFO)
 except Exception:
@@ -175,10 +176,19 @@ class OpenWakewordRunner(OpenWakewordCalibrationMixin):
                 logger.debug("failed to load verifier: %s", verifier_path)
 
     def run(self, stream: Iterable[bytes]) -> Iterable[str]:
-        for chunk in stream:
+        for chunk in self._whole_frames(stream):
             label = self._infer_chunk(chunk)
             if label:
                 yield label
+
+    def _whole_frames(self, stream: Iterable[bytes]) -> Iterable[bytes]:
+        size = FRAME * 2 * self._input_channels
+        waiting = bytearray()
+        for chunk in stream:
+            waiting += chunk
+            while len(waiting) >= size:
+                yield bytes(waiting[:size])
+                del waiting[:size]
 
     def _infer_chunk(self, chunk: bytes) -> Optional[str]:
         if not chunk:

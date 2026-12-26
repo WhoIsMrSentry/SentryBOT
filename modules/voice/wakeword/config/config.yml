@@ -16,7 +16,7 @@ wakeword:
     - "mycroft"
   trigger_on_partial: true
   min_confidence: 0.0
-  cooldown_sec: 1.5
+  cooldown_sec: 2.0             # the model stays sure of one wake word for up to 1.3 s
 
 openwakeword:
   # Built-in openWakeWord catalog model (auto-downloaded on first run).
@@ -25,14 +25,14 @@ openwakeword:
   inference_framework: onnx
   threshold: 0.40
   smooth_window: 3
-  input_gain: 3.0
+  input_gain: 1.0               # the model finds quiet voices as well; louder only cuts off the peaks
   # Print a periodic score probe in INFO logs (0 disables)
   log_every_n_chunks: 100
   # Runner input channel count. If omitted, xWakewordService injects audio.channels.
   input_channels: 2
-  # Light RMS/VAD energy gate before feeding ONNX model
-  vad_gate_enabled: true
-  vad_min_rms: 75.0
+  echo_canceller: true          # hear the wake word while the robot talks
+  vad_gate_enabled: true        # the model rests while the room is quieter than this
+  vad_min_rms: 40.0
   vad_hangover_sec: 0.6
   auto_calibration:
     enabled: true

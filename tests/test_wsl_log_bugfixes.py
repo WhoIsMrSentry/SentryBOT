@@ -209,20 +209,13 @@ def test_echo_gate_wakeword_and_turn_taking_noise_abort(monkeypatch: pytest.Monk
     assert fh._last_frame_echo_suppressed is True
     assert float(np.max(np.abs(np.frombuffer(out_echo, dtype=np.int16)))) <= 100.0
 
-    # 3. WakewordService drops echo frames during TTS playback but allows strong barge-in
+    # 3. WakewordService ignores the wake word when the robot says it itself, not when a person does meanwhile
     ww = WakewordService.__new__(WakewordService)
-    ww._vad_gate_enabled = False
-    ww._vad_min_rms = 75.0
-    ww._vad_hangover_sec = 0.6
-    ww._vad_hangover_until = 0.0
-    ww._energy_gate_passed = 0
-    ww._energy_gate_skipped = 0
-    ww._openwakeword = SimpleNamespace(_calibration_done=True)
-    ww._echo_gate = SoftwareEchoGate(suppression_gain=0.05, barge_in_ratio=3.0, hold_time_s=0.75)
-    ww.set_tts_playback_state(True, estimated_rms=1500.0)
-    assert ww._should_feed_wakeword(echo_chunk) is False
-    loud_human = np.full(480, 6000, dtype=np.int16).tobytes()
-    assert ww._should_feed_wakeword(loud_human) is True
+    assert ww.attach_speak_service(SimpleNamespace(saying="Beni çağırmak için Hey Mycroft de.")) is True
+    assert ww._robot_says_it() is True
+    for harmless in ("Bugün hava çok güzel.", "Merhaba, ben SentryBOT.", "Hey, ben Sentry!"):
+        ww.attach_speak_service(SimpleNamespace(saying=harmless))
+        assert ww._robot_says_it() is False
 
     # 4. Short noise transient (< min_speech_duration_s) resets cleanly instead of buffering 15s blank STT
     rec = Recognizer(

@@ -28,4 +28,10 @@ def get_router(service: "WakewordService") -> APIRouter:
         service.stop()
         return {"ok": True, "listening": service.listening}
 
+    @router.post("/wakeword/calibrate/reset")
+    async def reset_calibration():
+        if hasattr(service, "reset_calibration"):
+            return service.reset_calibration()
+        return {"ok": False, "reason": "calibration_unsupported"}
+
     return router
