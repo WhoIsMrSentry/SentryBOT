@@ -7,6 +7,9 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from modules.vlm_bridge.services.model_gate import QUESTION, SCENE
+from modules.vlm_bridge.services.scene_text import NOT_SEEING
+
 
 class RemoteDetectionItem(BaseModel):
     label: str = Field(default="unknown", min_length=1, max_length=64)
@@ -20,6 +23,23 @@ class RemoteDetectionItem(BaseModel):
 class IngestResultsPayload(BaseModel):
     objects: List[Dict[str, Any]] = Field(default_factory=list, max_length=200)
     timestamp: float | None = None
+
+
+def latest_results(processor: Any, limit: int = 10) -> Dict[str, Any]:
+    """Newest detections; also called directly by neighbours in the same process."""
+    results = list(getattr(processor, "latest_results", []) or [])
+    limit = max(0, int(limit))
+    if limit:
+        results = results[:limit]
+    return {"results": results, "count": len(results)}
+
+
+def latest_context(processor: Any) -> Dict[str, Any]:
+    """What the robot sees now; also called directly by neighbours in the same process."""
+    ctx = processor.get_latest_visual_context() if processor.has_vision_context() else None
+    if ctx is None:
+        return {"available": False, "context": None, "reason": "camera_off", "text": NOT_SEEING}
+    return {"available": True, "context": ctx, "text": ctx.get("text", "")}
 
 
 def get_config_router(processor: Any, base_url: str) -> APIRouter:
@@ -120,16 +140,12 @@ def get_config_router(processor: Any, base_url: str) -> APIRouter:
         return {"status": "Blind mode stopped"}
 
     @r.get("/results/latest", tags=["remote"], summary="Get last cached detections")
-    def latest_results(limit: int = 10):
+    def get_results_latest(limit: int = 10):
         if not processor:
             raise HTTPException(status_code=503, detail="Vision processor not initialized")
         if not hasattr(processor, "latest_results"):
             raise HTTPException(status_code=503, detail="Vision processor missing latest_results interface")
-        limit = max(0, int(limit))
-        results = list(getattr(processor, "latest_results", []) or [])
-        if limit:
-            results = results[:limit]
-        return {"results": results, "count": len(results)}
+        return latest_results(processor, limit)
 
     @r.post("/results", tags=["remote"], summary="Ingest remote detection results")
     def ingest_results(request: Request, payload: IngestResultsPayload):
@@ -145,9 +161,7 @@ def get_config_router(processor: Any, base_url: str) -> APIRouter:
         cfg_tok = str(cfg_remote.get("auth_token") or "").strip()
         if cfg_tok in {"", "changeme"}:
             cfg_tok = ""
-        env_tok = str(
-            os.getenv("SENTRYBOT_VLM_AUTH_TOKEN") or os.getenv("MM_AUTH_TOKEN") or ""
-        ).strip()
+        env_tok = str(os.getenv("SENTRYBOT_VLM_AUTH_TOKEN") or "").strip()
         if env_tok in {"", "changeme"}:
             env_tok = ""
         auth_required = cfg_tok or env_tok
@@ -183,24 +197,16 @@ def get_config_router(processor: Any, base_url: str) -> APIRouter:
     def get_context_latest():
         if not processor:
             raise HTTPException(status_code=503, detail="Vision processor not initialized")
-        if not processor.has_vision_context():
-            return {"available": False, "context": None, "reason": "no_vision_context"}
-        ctx = processor.get_latest_visual_context()
-        if ctx is None:
-            return {"available": False, "context": None, "reason": "No context cached yet"}
-        return {"available": True, "context": ctx}
+        return latest_context(processor)
 
-    @r.post("/context/refresh", tags=["vision"], summary="Refresh visual context (trigger VLM analysis)")
-    def refresh_context():
+    @r.post("/context/refresh", tags=["vision"], summary="Look again now, with the model")
+    def refresh_context(body: dict | None = None):
+        """With a ``reason`` the robot asks for itself, and a person who needs the model goes first."""
         if not processor:
             raise HTTPException(status_code=503, detail="Vision processor not initialized")
         if not processor.is_local_camera_available():
             return {"ok": False, "context_available": False, "context": None, "reason": "camera_unavailable"}
-
-        if hasattr(processor, "refresh_visual_context"):
-            ctx = processor.refresh_visual_context()
-        else:
-            ctx = processor.get_latest_visual_context()
+        ctx = processor.refresh_visual_context(SCENE if (body or {}).get("reason") else QUESTION)
         return {"ok": True, "context_available": ctx is not None, "context": ctx}
 
     @r.get("/video_feed", tags=["stream"], summary="Annotated MJPEG stream (local)")

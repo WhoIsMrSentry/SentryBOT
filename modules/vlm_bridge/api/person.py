@@ -1,7 +1,24 @@
 from __future__ import annotations
-import logging
 from fastapi import APIRouter, HTTPException
 from typing import Any
+
+from modules.vlm_bridge.services.person_identity import RELATIONSHIP_TYPES
+
+
+_WHY_NOT = {
+    "no_name": "Kaydetmek için bir ad gerekli.",
+    "no_face": "Şu an kamerada net bir yüz görünmüyor; kişi kameraya yakından bakmalı.",
+    "several_faces": "Kamerada birden fazla yüz var; kaydedilecek kişi tek başına görünmeli.",
+    "face_of_owner": "Kamerada yalnız robotun sahibi görünüyor; kaydedilecek kişi kameraya bakmalı.",
+    "other_face": "Bu ad robotun sahibine ait ve görünen yüz ona benzemiyor; kayıt yapılmadı.",
+    "no_recognition": "Yüz tanıma modelleri yüklü değil.",
+}
+
+
+def _learn_face(processor: Any, name: str) -> dict:
+    learned = processor.learn_face(name)
+    said = f"{name} artık yüzünden tanınıyor ({learned['samples']} örnek)." if learned["ok"] else _WHY_NOT[learned["reason"]]
+    return {**learned, "message": said}
 
 
 def get_person_router(processor: Any, base_url: str) -> APIRouter:
@@ -15,21 +32,23 @@ def get_person_router(processor: Any, base_url: str) -> APIRouter:
             raise HTTPException(status_code=501, detail="Person identity system not available")
 
         name = body.get("name", "").strip()
-        relationship = body.get("relationship", "known")
-        recognition_level = body.get("recognition_level", 2)
-
         if not name:
             raise HTTPException(status_code=400, detail="name required")
 
+        relationship = str(body.get("relationship") or "").strip().lower()
         rec = processor.person_identity.remember_person(
-            name, relationship=relationship, recognition_level=int(recognition_level)
+            name,
+            relationship=relationship if relationship in RELATIONSHIP_TYPES else "known",
+            recognition_level=int(body.get("recognition_level", -1)),
         )
+        face = {"face": _learn_face(processor, name)} if body.get("face") else {}  # "bu Ayşe": they stand in front of the camera
         return {
             "ok": True,
             "person_id": rec.person_id,
             "name": rec.name,
             "recognition_level": rec.recognition_level,
             "relationship": rec.relationship,
+            **face,
         }
 
     @r.post("/person/relationship", tags=["vision"], summary="Update person's relationship/recognition level")
@@ -65,10 +84,10 @@ def get_person_router(processor: Any, base_url: str) -> APIRouter:
         if not processor.person_identity:
             raise HTTPException(status_code=501, detail="Person identity system not available")
 
-        rec = processor.person_identity.recognize(name)
+        rec = processor.person_identity.get_person(name)
         if rec is None:
             return {"ok": False, "error": "person not found"}
-        return {"ok": True, "person": rec.to_dict() if hasattr(rec, "to_dict") else rec}
+        return {"ok": True, "person": rec.to_dict()}
 
     @r.get("/people", tags=["vision"], summary="List all remembered people")
     def list_people():
@@ -99,41 +118,12 @@ def get_person_router(processor: Any, base_url: str) -> APIRouter:
             raise HTTPException(status_code=503, detail="Vision processor not initialized")
         return {"people": processor.memory.list_people()}
 
-    @r.post("/faces/register", tags=["faces"], summary="Register current face with name")
+    @r.post("/faces/register", tags=["faces"], summary="Learn the face in front of the camera")
     def register_face(name: str):
         if not processor:
             raise HTTPException(status_code=503, detail="Vision processor not initialized")
-
-        if not processor.face_manager:
-            raise HTTPException(status_code=501, detail="Face recognition not available")
-        logger = logging.getLogger("vlm_bridge.api.router")
-
-        try:
-            success = processor.register_face_from_current_frame(name)
-        except Exception as e:
-            logger.debug("register_face primary attempt failed: %s", e)
-            success = False
-
-        if success:
-            return {"status": "success", "message": f"Registered face for {name}"}
-
-        try:
-            import cv2
-            cap = cv2.VideoCapture(processor.camera_source)
-            if cap.isOpened():
-                ret, frame = cap.read()
-                cap.release()
-                if ret and frame is not None:
-                    try:
-                        ok = processor.face_manager.register_face(name, frame)
-                        if ok:
-                            return {"status": "success", "message": f"Registered face for {name} (one-shot)"}
-                    except Exception as e:
-                        logger.debug("register_face one-shot encoding failed: %s", e)
-        except Exception as e:
-            logger.debug("register_face fallback capture failed: %s", e)
-
-        return {"status": "failed", "message": "No face detected or encoding failed"}
+        learned = _learn_face(processor, name)
+        return {"status": "success" if learned["ok"] else "failed", **learned}
 
     @r.get("/faces", tags=["faces"], summary="List known faces")
     def list_faces():

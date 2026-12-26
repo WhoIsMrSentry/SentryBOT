@@ -1,96 +1,32 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
-try:
-    import cv2
-except ImportError:
-    cv2 = None  # type: ignore
+from modules.cognitive_memory.services.people_memory import PeopleMemory
 
-try:
-    from .face_manager import FaceManager
-except Exception:
-    try:
-        from modules.vlm_bridge.services.face_manager import FaceManager
-    except Exception:
-        FaceManager = None  # type: ignore
-
-try:
-    from .cascade_loader import load_frontal_face_cascade
-except Exception:
-    from modules.vlm_bridge.services.cascade_loader import load_frontal_face_cascade  # type: ignore
-
-try:
-    from .semantic_describer import SemanticDescriber
-except Exception:
-    from modules.vlm_bridge.services.semantic_describer import SemanticDescriber  # type: ignore
-
-try:
-    from modules.cognitive_memory.services.people_memory import PeopleMemory
-except Exception:
-    class PeopleMemory:  # type: ignore
-        def __init__(self, *args, **kwargs):
-            pass
-
-try:
-    from .action_dispatcher import VisionActionDispatcher
-except Exception:
-    from modules.vlm_bridge.services.action_dispatcher import VisionActionDispatcher  # type: ignore
-
-try:
-    from .person_identity import PersonIdentityManager
-except Exception:
-    try:
-        from modules.vlm_bridge.services.person_identity import PersonIdentityManager
-    except Exception:
-        PersonIdentityManager = None  # type: ignore
-
-try:
-    from .visual_context import VisionFrameContext, VisualContextCache
-except Exception:
-    try:
-        from modules.vlm_bridge.services.visual_context import VisionFrameContext, VisualContextCache
-    except Exception:
-        VisionFrameContext = None  # type: ignore
-        VisualContextCache = None  # type: ignore
-
-try:
-    from .vision_sampler import VisionSampler
-except Exception:
-    VisionSampler = None  # type: ignore
-
-try:
-    from .vision_request_gate import VisionRequestGate
-except Exception:
-    try:
-        from modules.vlm_bridge.services.vision_request_gate import VisionRequestGate
-    except Exception:
-        VisionRequestGate = None  # type: ignore
-
-try:
-    from .face_emotion import FaceEmotionEstimator
-except Exception:
-    try:
-        from modules.vlm_bridge.services.face_emotion import FaceEmotionEstimator
-    except Exception:
-        FaceEmotionEstimator = None  # type: ignore
-
-try:
-    from .vision_event_bus import VisionEventBus
-except Exception:
-    VisionEventBus = None  # type: ignore
-
-try:
-    from .head_control_arbiter import HeadControlArbiter
-except Exception:
-    HeadControlArbiter = None  # type: ignore
-
-from ..config_loader import _dotenv_value
+from .action_dispatcher import VisionActionDispatcher
+from .face_manager import FaceManager
+from .google_vlm_client import create_vision_llm_client
+from .head_control_arbiter import HeadControlArbiter
+from .model_gate import ModelGate
+from .object_finder import ObjectFinder
+from .people_watch import PeopleWatch
+from .person_identity import PersonIdentityManager
+from .scene_text import SceneWatch
+from .semantic_describer import SemanticDescriber
+from .soft_gaze import SoftGaze
+from .surroundings import Surroundings
+from .vision_event_bus import VisionEventBus
+from .visual_context import VisualContextCache
 
 logger = logging.getLogger("vlm_bridge.processor")
+
+
+def _section(cfg: Any, name: str) -> Dict[str, Any]:
+    found = cfg.get(name) if isinstance(cfg, dict) else None
+    return found if isinstance(found, dict) else {}
 
 
 class ProcessorInitMixin:
@@ -119,7 +55,9 @@ class ProcessorInitMixin:
         self.camera_source = vision_cfg.get("camera_source", 0)
         self._max_camera_wait_attempts = max(1, int(vision_cfg.get("max_camera_wait_attempts", 5)))
         self._camera_gave_up = False
+        self._camera_off_after_s = float(vision_cfg.get("camera_off_after_s", 3.0))
         self._context_max_age_s = max(5.0, float(vision_cfg.get("context_max_age_s", 45.0)))
+        self._described_lasts_s = float(vision_cfg.get("described_lasts_s", 600.0))
         self.conf_threshold = float(vision_cfg.get("confidence_threshold", 0.5))
 
         self.mode_flags = self._init_mode_flags(vision_cfg)
@@ -127,21 +65,11 @@ class ProcessorInitMixin:
         self._apply_aliases_and_disabled(vision_cfg)
         self.mode_profiles = self._init_mode_profiles(vision_cfg, self.mode_flags)
 
-        self._face_cascade = load_frontal_face_cascade(logger)
-
-        self.face_manager = None
-        if FaceManager is not None:
-            try:
-                face_match_cfg = (
-                    vision_cfg.get("face_match", {}) if isinstance(vision_cfg.get("face_match", {}), dict) else {}
-                )
-                self.face_manager = FaceManager(
-                    ratio_test=float(face_match_cfg.get("ratio_test", 0.72)),
-                    min_good_matches=int(face_match_cfg.get("min_good_matches", 10)),
-                    min_score=float(face_match_cfg.get("min_score", 0.15)),
-                )
-            except Exception as exc:
-                logger.warning("FaceManager init failed: %s", exc)
+        self.face_manager: Optional[FaceManager] = None
+        try:
+            self.face_manager = FaceManager(cfg=_section(vision_cfg, "recognition"))
+        except Exception as exc:
+            logger.warning("faces will not be recognised: %s", exc)
 
         self._stop_event = threading.Event()
         self._capture_thread: Optional[threading.Thread] = None
@@ -149,9 +77,9 @@ class ProcessorInitMixin:
 
         self._frame_lock = threading.Lock()
         self._follow_lock = threading.RLock()
-        self._vlm_refresh_lock = threading.Lock()
-        self._vlm_refresh_inflight = False
         self._latest_raw_frame: Optional[Any] = None
+        self._last_frame_size = (640, 480)
+        self._frame_number, self._frame_at = 0, float("-inf")
         self._latest_annotated_frame: Optional[bytes] = None
 
         self.latest_results: List[Dict[str, Any]] = []
@@ -159,24 +87,24 @@ class ProcessorInitMixin:
         self.last_blind_announcement = 0.0
         self.last_alert_announcement = 0.0
         self._last_person_greet: Dict[str, float] = {}
-        self._visible_persons: set[str] = set()
         self._last_face_emotion_event: Dict[str, tuple[str, float]] = {}
-        self._face_emotion_event_lock = threading.Lock()
-
-        fer_cfg = dict(vision_cfg.get("face_emotion", {}) if isinstance(vision_cfg.get("face_emotion"), dict) else {})
-        fer_cfg.setdefault("gateway_base_url", self._gateway_base)
-        self._face_emotion_event_cooldown_s = max(0.0, float(fer_cfg.get("event_cooldown_s", 8.0)))
-        self._face_emotion_event_min_confidence = min(
-            1.0, max(0.0, float(fer_cfg.get("event_min_confidence", fer_cfg.get("min_confidence", 0.35))))
-        )
-        self._face_emotion = FaceEmotionEstimator(fer_cfg) if FaceEmotionEstimator is not None else None
+        emotion_cfg = _section(vision_cfg, "face_emotion")
+        self._face_emotion_event_cooldown_s = float(emotion_cfg.get("event_cooldown_s", 8.0))
+        self._face_emotion_event_min_confidence = float(emotion_cfg.get("event_min_confidence", 0.8))
 
         follow_cfg = vision_cfg.get("follow", {}) if isinstance(vision_cfg.get("follow"), dict) else {}
         self._follow_cfg = {
+            **follow_cfg,
             "enabled": bool(follow_cfg.get("enabled", True)),
             "track_interval_s": float(follow_cfg.get("track_interval_s", 0.12)),
-            "pan_gain_deg": float(follow_cfg.get("pan_gain_deg", 50.0)),
-            "tilt_gain_deg": float(follow_cfg.get("tilt_gain_deg", 32.0)),
+            "hfov_deg": float(follow_cfg.get("hfov_deg", 66.0)),
+            "vfov_deg": float(follow_cfg.get("vfov_deg", 52.0)),
+            "gain": float(follow_cfg.get("gain", 0.6)),
+            "camera_on_head": bool(follow_cfg.get("camera_on_head", True)),
+            "frame_latency_s": float(follow_cfg.get("frame_latency_s", 0.15)),
+            "invert_pan": bool(follow_cfg.get("invert_pan", False)),
+            "invert_tilt": bool(follow_cfg.get("invert_tilt", False)),
+            "send_fail_pause_s": float(follow_cfg.get("send_fail_pause_s", 2.0)),
             "center_pan": int(follow_cfg.get("center_pan", 90)),
             "center_tilt": int(follow_cfg.get("center_tilt", 90)),
             "min_pan": int(follow_cfg.get("min_pan", 35)),
@@ -184,8 +112,6 @@ class ProcessorInitMixin:
             "min_tilt": int(follow_cfg.get("min_tilt", 65)),
             "max_tilt": int(follow_cfg.get("max_tilt", 125)),
             "max_lost_frames": int(follow_cfg.get("max_lost_frames", 18)),
-            "pd_kp": float(follow_cfg.get("pd_kp", 0.85)),
-            "pd_kd": float(follow_cfg.get("pd_kd", 0.12)),
             "sweep_enabled": bool(follow_cfg.get("sweep_enabled", True)),
             "sweep_after_lost_frames": int(follow_cfg.get("sweep_after_lost_frames", 4)),
             "sweep_max_steps": int(follow_cfg.get("sweep_max_steps", 12)),
@@ -203,116 +129,49 @@ class ProcessorInitMixin:
         self.semantic = SemanticDescriber(config)
         self.memory = PeopleMemory()
 
-        if PersonIdentityManager is not None:
-            person_data_path = vision_cfg.get("person_identity_store", "")
-            self.person_identity = PersonIdentityManager(
-                store_path=person_data_path,
-                face_manager=self.face_manager,
-                people_memory=self.memory,
-            )
-        else:
-            self.person_identity = None
-            logger.warning("PersonIdentityManager not available")
+        self.person_identity = PersonIdentityManager(
+            store_path=vision_cfg.get("person_identity_store", ""),
+            face_manager=self.face_manager,
+            people_memory=self.memory,
+        )
+        self.visual_context_cache = VisualContextCache(
+            max_history=max(1, int(_section(config, "visual_context").get("cache_history_size", 5)))
+        )
 
-        if VisualContextCache is not None:
-            vctx_cfg = config.get("visual_context", {}) if isinstance(config.get("visual_context"), dict) else {}
-            max_hist = max(1, int(vctx_cfg.get("cache_history_size", 5)))
-            self.visual_context_cache = VisualContextCache(max_history=max_hist)
-        else:
-            self.visual_context_cache = None
-            logger.warning("VisualContextCache not available")
-
-        vlm_cfg = config.get("vision_llm", {}) if isinstance(config.get("vision_llm"), dict) else {}
+        vlm_cfg = _section(config, "vision_llm")
+        self.model_gate = ModelGate(_section(vlm_cfg, "gate"))
+        self.vlm_client: Optional[Any] = None
         if vlm_cfg.get("enabled", True):
             try:
-                try:
-                    from .google_vlm_client import create_vision_llm_client
-                except Exception:
-                    from modules.vlm_bridge.services.google_vlm_client import create_vision_llm_client  # type: ignore
-
-                self.vlm_client = create_vision_llm_client(config)
-                provider = str(vlm_cfg.get("provider", "ollama"))
-                logger.info(
-                    "[vlm_bridge] Vision LLM client initialized (%s): %s",
-                    provider,
-                    getattr(self.vlm_client, "model", "unknown"),
-                )
+                self.vlm_client = create_vision_llm_client(config, self.model_gate)
+                logger.info("camera model: %s", self.vlm_client.model)
             except Exception as exc:
-                logger.warning("VLM client init failed: %s", exc)
-                self.vlm_client = None
-        else:
-            self.vlm_client = None
-            logger.info("[vlm_bridge] Remote VLM client disabled or unavailable")
-
-        mm_cfg = config.get("remote_multimodal", {}) if isinstance(config.get("remote_multimodal"), dict) else {}
-        self.remote_mm_enabled = bool(mm_cfg.get("enabled", False))
-        self.remote_mm_endpoint = str(mm_cfg.get("endpoint", "http://127.0.0.1:8091/vision/analyze")).strip()
-        default_cheap_endpoint = (
-            self.remote_mm_endpoint.replace("/vision/analyze", "/vision/analyze/cheap")
-            if self.remote_mm_endpoint
-            else ""
-        )
-        default_semantic_endpoint = (
-            self.remote_mm_endpoint.replace("/vision/analyze", "/vision/analyze/semantic")
-            if self.remote_mm_endpoint
-            else ""
-        )
-        self.remote_mm_cheap_endpoint = str(mm_cfg.get("cheap_endpoint", default_cheap_endpoint)).strip()
-        self.remote_mm_semantic_endpoint = str(mm_cfg.get("semantic_endpoint", default_semantic_endpoint)).strip()
-        self.remote_mm_timeout_s = float(mm_cfg.get("timeout_s", 6.0))
-        cfg_token = str(mm_cfg.get("auth_token", "")).strip()
-        env_token = (
-            str(os.environ.get("MM_AUTH_TOKEN", "")).strip()
-            or str(os.environ.get("SENTRYBOT_VLM_AUTH_TOKEN", "")).strip()
-        )
-        file_token = (_dotenv_value("SENTRYBOT_VLM_AUTH_TOKEN") or _dotenv_value("MM_AUTH_TOKEN")).strip()
-        self.remote_mm_auth_token = cfg_token or env_token or file_token
-        default_ocr_endpoint = (
-            self.remote_mm_endpoint.replace("/vision/analyze", "/vision/ocr") if self.remote_mm_endpoint else ""
-        )
-        self.remote_mm_ocr_endpoint = str(mm_cfg.get("ocr_endpoint", default_ocr_endpoint)).strip()
-        self.remote_mm_ocr_timeout_s = float(mm_cfg.get("ocr_timeout_s", 10.0))
-        ocr_langs = mm_cfg.get("ocr_languages", ["en", "tr"])
-        if isinstance(ocr_langs, (list, tuple)):
-            self.remote_mm_ocr_languages = [str(x).strip() for x in ocr_langs if str(x).strip()]
-        else:
-            self.remote_mm_ocr_languages = ["en", "tr"]
-        hints_cfg = mm_cfg.get("onsensor_hints", {}) if isinstance(mm_cfg.get("onsensor_hints"), dict) else {}
-        self.remote_mm_onsensor_hints_enabled = bool(hints_cfg.get("enabled", True))
-        split_cfg = mm_cfg.get("task_split", {}) if isinstance(mm_cfg.get("task_split"), dict) else {}
-        self.remote_mm_task_split_enabled = bool(split_cfg.get("enabled", True))
-        if isinstance(split_cfg.get("skip", None), (list, tuple)):
-            self.remote_mm_task_split_skip = [str(x).strip() for x in split_cfg.get("skip") if str(x).strip()]
-        else:
-            self.remote_mm_task_split_skip = ["people", "faces"]
-        # Remote health for failover: cheap polls tolerate N consecutive failures
-        # before vision falls back fully to IMX500/local context only.
-        self.remote_mm_fail_count = 0
-        self.remote_mm_max_fail_count = int(mm_cfg.get("max_consecutive_failures", 3))
-        self.remote_mm_last_ok_ts = 0.0
+                logger.warning("no camera model: %s", exc)
 
         actions_cfg = config.get("actions", {}) if isinstance(config, dict) else {}
         endpoint = str(actions_cfg.get("endpoint", "http://localhost:8080/autonomy/apply_actions"))
         timeout = float(actions_cfg.get("timeout", 1.5))
         enabled = bool(actions_cfg.get("default_apply", False))
         self.action_dispatcher = VisionActionDispatcher(endpoint=endpoint, timeout=timeout, enabled=enabled)
-        self.vision_sampler = VisionSampler(vlm_cfg) if VisionSampler is not None else None
-        gate_cfg = (
-            config.get("vision_request_gate", {}) if isinstance(config.get("vision_request_gate"), dict) else {}
+        self.event_bus = VisionEventBus()
+        self.head_arbiter = HeadControlArbiter(self._follow_cfg)
+        self.head_arbiter.set_move_callback(self._send_track)
+        self.people_watch = PeopleWatch(
+            _section(vision_cfg, "people"),
+            faces=self.face_manager,
+            identity=self.person_identity,
+            publish=self.event_bus.publish,
+            hfov_deg=self._follow_cfg["hfov_deg"],
         )
-        self.vision_request_gate = (
-            VisionRequestGate(gate_cfg, context_max_age_s=self._context_max_age_s)
-            if VisionRequestGate is not None
-            else None
+        self.scene_watch = SceneWatch(
+            float(vision_cfg.get("scene_settles_s", 2.0)), float(vision_cfg.get("room_looked_at_again_s", 180.0))
         )
-        self.vision_semantic_budget = self._init_semantic_budget(config)
-        self.event_bus = VisionEventBus() if VisionEventBus is not None else None
-        self.head_arbiter = HeadControlArbiter(self._follow_cfg) if HeadControlArbiter is not None else None
-        if self.head_arbiter is not None:
-            self.head_arbiter.set_move_callback(lambda pan, tilt: self._send_track(int(pan), int(tilt), 0))
+        self.surroundings = Surroundings(vision_cfg.get("surroundings"), self)
+        self.soft_gaze = SoftGaze(vision_cfg.get("gaze"), self)
+        self.object_finder = ObjectFinder(vision_cfg.get("finding"), self)
 
         if self.processing_mode == "local":
-            logger.info("[vlm_bridge] Local mode: OpenCV face recognition + CSRT tracking active")
+            logger.info("[vlm_bridge] Local mode: YuNet + SFace faces, CSRT tracking")
         else:
             logger.info("[vlm_bridge] Remote mode: waiting for /vlm/results payloads")
 
@@ -324,14 +183,10 @@ class ProcessorInitMixin:
         self._realtime_profiles: Dict[str, Dict[str, Any]] = {
             "fast": {
                 "vlm_timeout_s": 14.0,
-                "vlm_min_interval_s": 4.0,
-                "vlm_num_predict": 220,
                 "follow_track_interval_s": 0.10,
             },
             "normal": {
                 "vlm_timeout_s": 20.0,
-                "vlm_min_interval_s": 5.0,
-                "vlm_num_predict": 320,
                 "follow_track_interval_s": 0.12,
             },
         }

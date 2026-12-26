@@ -1,91 +1,77 @@
+"""Questions about the picture and the writing in it."""
 from __future__ import annotations
 
-import threading
+import json
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from modules.vlm_bridge.api.analysis import get_analysis_router
-from modules.vlm_bridge.services.ollama_vlm_client import OllamaVLMClient
-from modules.vlm_bridge.services.processor import VisionProcessor
+np = pytest.importorskip("numpy")
+
+from modules.vlm_bridge.api.analysis import get_analysis_router  # noqa: E402
+from modules.vlm_bridge.services.processor import VisionProcessor  # noqa: E402
+from modules.vlm_bridge.services.vision_client import VisionClient  # noqa: E402
+
+FRAME = np.full((48, 64, 3), 128, np.uint8)
 
 
-def test_processor_collect_ask_context_hints_and_ocr_vlm_fallback():
-    proc = VisionProcessor.__new__(VisionProcessor)
+class Model(VisionClient):
+    model = "test"
+
+    def __init__(self, answer):
+        super().__init__()
+        self.answer, self.asked = answer, []
+
+    def _call_model(self, prompt, _picture, _tokens, _turn):
+        self.asked.append(prompt)
+        return self.answer
+
+
+@pytest.fixture
+def vision():
+    proc = VisionProcessor({"vision": {"modes": {"ocr": True}}, "vision_llm": {"enabled": False}})
+    proc.set_camera_hardware_available(True)
+    proc._note_frame(FRAME)
     proc.latest_results = [
-        {"label": "person", "name": "Emir"},
+        {"label": "person", "name": "Emir", "confidence": 0.9},
         {"label": "person", "name": "Unknown"},
         {"label": "laptop"},
     ]
-    proc.face_manager = None
-    proc.processing_mode = "local"
-    proc.visual_context_cache = None
-
-    hints = proc.collect_ask_context_hints(frame=None)
-    assert "Emir" in hints
-    assert "Unknown" not in hints
-    assert "laptop" in hints
-
-    # Remote OCR disabled -> fallback cleanly to OllamaVLMClient.extract_text_ocr
-    proc.mode_categories = {"remote": {"ocr": False}}
-    proc.mode_flags = {"ocr": True}
-    proc.remote_mm_enabled = False
-    proc.remote_mm_ocr_endpoint = ""
-    proc.remote_mm_ocr_timeout_s = 1.0
-    proc.remote_mm_ocr_languages = ["tr", "en"]
-    proc.remote_mm_auth_token = ""
-    proc._grab_frame = lambda: object()
-
-    client = OllamaVLMClient({"base_url": "http://127.0.0.1:11434", "min_interval_s": 0})
-    captured_prompts = []
-    client._call_ollama = lambda prompt, _b64: (
-        captured_prompts.append(prompt) or {"raw_text": "Satir 1: Emir\nSatir 2: SentryBOT"}
-    )
-    import modules.vlm_bridge.services.ollama_vlm_client as mod
-
-    old_encode = mod._resize_and_encode
-    mod._resize_and_encode = lambda _f, max_width=640, jpeg_quality=70: "ZmFrZQ=="
-    try:
-        proc.vlm_client = client
-        ocr_res = proc.run_ocr_remote()
-        assert ocr_res["ok"] is True
-        assert ocr_res["source"] == "vlm_ocr_fallback"
-        assert "Emir" in ocr_res["text"]
-        assert len(ocr_res["lines"]) == 2
-        assert captured_prompts
-    finally:
-        mod._resize_and_encode = old_encode
+    return proc
 
 
-def test_vlm_ask_passes_context_hints_to_client():
-    asked = {}
-
-    class _FakeVLM:
-        @staticmethod
-        def ask_about_scene(frame, question, force=True, *, context_hints=None):
-            asked["question"] = question
-            asked["context_hints"] = context_hints
-            asked["force"] = force
-            return "Kamerada Emir gorunuyor."
-
-    proc = SimpleNamespace(
-        is_local_camera_available=lambda: True,
-        _grab_frame=lambda: object(),
-        _frame_lock=threading.Lock(),
-        _latest_raw_frame=object(),
-        _is_http_camera_source=lambda: False,
-        collect_ask_context_hints=lambda _frame=None: "Tanınan yüzler: Emir",
-        vlm_client=_FakeVLM(),
-        vision_request_gate=None,
-    )
+def _post(vision, path, body):
     app = FastAPI()
-    app.include_router(get_analysis_router(proc, "http://127.0.0.1:8080"))
-    client = TestClient(app)
+    app.include_router(get_analysis_router(vision, "http://127.0.0.1:8080"))
+    return TestClient(app).post(path, json=body).json()
 
-    resp = client.post("/ask", json={"question": "kameradaki kisi kim?"})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["ok"] is True
-    assert body["hints_used"] is True
-    assert asked["context_hints"] == "Tanınan yüzler: Emir"
+
+def test_a_question_is_answered_from_the_list_of_things_and_the_faces(vision):
+    seen = {"held": "fincan, kahverengi", "things": [{"name": "lamba", "side": "left", "where": "masada"}]}
+    vision.vlm_client = Model(json.dumps(seen))
+    answer = _post(vision, "/ask", {"question": "Kameradaki kişi kim?"})
+    assert answer["ok"] and "Emir" in answer["answer"] and "Unknown" not in answer["answer"]
+    assert "fincan" in answer["text"] and "lamba (masada)" in answer["text"]
+    [prompt] = vision.vlm_client.asked
+    assert "Kameradaki kişi kim?" in prompt and "Emir" not in prompt  # the camera model is not told names
+
+
+def test_the_model_reads_the_writing(vision):
+    vision.vlm_client = Model("Süt\n\nEkmek")
+    assert _post(vision, "/ocr", {}) == {"ok": True, "text": "Süt\n\nEkmek", "lines": ["Süt", "Ekmek"], "source": "vlm"}
+
+
+@pytest.mark.parametrize("answer", ["", "YOK", "yok."])
+def test_no_writing_is_no_error(vision, answer):
+    vision.vlm_client = Model(answer)
+    assert _post(vision, "/ocr", {}) == {"ok": True, "text": "", "lines": [], "source": "vlm"}
+
+
+def test_without_a_picture_it_says_so(vision):
+    vision._frame_at = float("-inf")
+    vision._capture_thread = SimpleNamespace(is_alive=lambda: True)
+    assert _post(vision, "/ocr", {})["error"] == "no_frame_available"
+    answer = _post(vision, "/ask", {"question": "Ne var?"})
+    assert (answer["ok"], answer["reason"]) == (False, "no_picture") and "Kamera kapalı" in answer["answer"]

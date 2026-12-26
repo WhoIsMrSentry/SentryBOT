@@ -1,8 +1,13 @@
 from __future__ import annotations
+
+import logging
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from typing import Any, Optional
 from modules.arduino_serial.contract import build_track_cmd
+from modules.common.failure_log import note_failure
 from modules.vlm_bridge.api._common import notify_autonomy, request_arduino
+
+logger = logging.getLogger("vlm_bridge.control")
 
 
 def get_control_router(processor: Any, ardu: Optional[Any], base_url: str) -> APIRouter:
@@ -48,14 +53,6 @@ def get_control_router(processor: Any, ardu: Optional[Any], base_url: str) -> AP
         result = processor.follow_status()
         return result if isinstance(result, dict) else {"active": False}
 
-    @r.get("/remote_mm/health", tags=["control"], summary="Remote multimodal server health + task-split state")
-    def remote_mm_health():
-        if not processor:
-            raise HTTPException(status_code=503, detail="Vision processor not initialized")
-        if not hasattr(processor, "remote_mm_health"):
-            raise HTTPException(status_code=503, detail="Vision processor missing remote multimodal interface")
-        return processor.remote_mm_health()
-
     @r.post("/follow/owner/start", tags=["vision"], summary="Start owner follow mode")
     def owner_follow_start():
         if not processor:
@@ -81,18 +78,19 @@ def get_control_router(processor: Any, ardu: Optional[Any], base_url: str) -> AP
                             x1, y1, x2, y2 = [int(v) for v in bbox]
                             cx = int((x1 + x2) / 2)
                             cy = int((y1 + y2) / 2)
-                            pan = max(35, min(145, int(90 + ((cx - 320) / 320) * 45)))
-                            tilt = max(65, min(125, int(90 + ((cy - 240) / 240) * 30)))
+                            frame_w, frame_h = getattr(processor, "_last_frame_size", (640, 480))
+                            pan, tilt = processor.aim_at(cx, cy, frame_w, frame_h)
                             if hasattr(processor, "head_arbiter") and processor.head_arbiter is not None:
                                 from modules.vlm_bridge.services.head_control_arbiter import HeadCommand
                                 result = processor.head_arbiter.request_move(
                                     HeadCommand(pan=float(pan), tilt=float(tilt), source="agent_core", priority=65, ttl_s=1.0)
                                 )
                                 return {"ok": bool(result.get("ok")), "focus_target": name, "head": result}
-                            processor._send_track(pan=pan, tilt=tilt, drive=0)
+                            processor._send_track(pan, tilt)
                             return {"ok": True, "focus_target": name, "pan": pan, "tilt": tilt}
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            note_failure("turn to person", exc, logger)
+                            return {"ok": False, "error": str(exc), "focus_target": name}
         return {"ok": False, "error": "person_not_visible", "focus_target": name}
 
     @r.get("/head/status", tags=["vision"], summary="Get current head (pan/tilt) position")
