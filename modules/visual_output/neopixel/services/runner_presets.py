@@ -200,10 +200,8 @@ class RunnerPresetsMixin:
         return _common_parse_color(raw)
 
     def apply_preset(self, name: str) -> bool:
-        if hasattr(self, "companion_is_active") and self.companion_is_active():
-            return False
         preset = self._presets.get(str(name))
-        if not isinstance(preset, dict):
+        if not isinstance(preset, dict) or not self._borrow_leds():
             return False
         if hasattr(self, "_cancel_animations"):
             self._cancel_animations()

@@ -4,7 +4,7 @@ import logging
 import queue
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:
     from .driver import NeoDriver, NeoDriverConfig
@@ -45,6 +45,15 @@ logger = logging.getLogger("neopixel.runner")
 _STOP_SENTINEL = object()
 
 
+def _own_voice() -> Optional[Callable[[float], Optional[float]]]:
+    """Loudness of what the loudspeaker of this process plays; None where there is no voice module."""
+    try:
+        from modules.voice.played_sound import played_sound
+    except Exception:
+        return None
+    return played_sound().loudness
+
+
 class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
     def __init__(
         self,
@@ -54,6 +63,7 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
         preset_store_path: str | None = None,
         preset_version: int = 1,
         companion_cfg: dict[str, Any] | None = None,
+        voice: Callable[[float], Optional[float]] | None = None,
     ):
         self.driver = NeoDriver(cfg)
         self._frame_lock = threading.RLock()
@@ -73,6 +83,7 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
                     self.driver,
                     companion_cfg,
                     frame_lock=self._frame_lock,
+                    voice=voice or _own_voice(),
                 )
             except Exception:
                 self._companion = None
@@ -125,7 +136,7 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
             return False
         with self._animation_lock:
             current = generation == self._animation_generation
-        return current and not self.companion_is_active()
+        return current and (self._companion is None or not self._companion.is_active or self._companion.lent)
 
     def _wait_for_animations(self, timeout: float = 5.0) -> bool:
         try:
@@ -157,15 +168,18 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
             worker.join(timeout=1.5)
 
     def clear(self) -> bool:
-        if self.companion_is_active():
+        if self.companion_is_busy():
             return False
         self._cancel_animations()
+        if self.companion_is_active():  # the effect ends, the resting light stays
+            self._companion.take_back()
+            return True
         with self._frame_lock:
             self.driver.clear()
         return True
 
-    def fill(self, r: int, g: int, b: int) -> bool:
-        if self.companion_is_active():
+    def fill(self, r: int, g: int, b: int, hold_s: float = 0.0) -> bool:
+        if not self._borrow_leds(hold_s):
             return False
         self._cancel_animations()
         with self._frame_lock:
@@ -173,10 +187,8 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
         return True
 
     def fill_segment(self, name: str, r: int, g: int, b: int) -> bool:
-        if self.companion_is_active():
-            return False
         ranges = self._segment_ranges(name)
-        if not ranges:
+        if not ranges or not self._borrow_leds():
             return False
         self._cancel_animations()
         with self._frame_lock:
@@ -203,7 +215,7 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
         return self.animate("THEATER_CHASE", color=(r, g, b), iterations=cycles, wait=wait)
 
     def show_color(self, r: int, g: int, b: int, duration: float = 0.3, clear_after: bool = False) -> bool:
-        if not self.fill(r, g, b):
+        if not self.fill(r, g, b, hold_s=duration):
             return False
         with self._animation_lock:
             gen = self._animation_generation
@@ -262,12 +274,13 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
         segment: str | None = None,
         generation: int | None = None,
         wait: float | None = None,
-    ) -> None:
+    ) -> bool:
+        """True when a whole animation ran; False when a colour was set that should be seen for a while."""
         if generation is None:
             with self._animation_lock:
                 generation = self._animation_generation
         if not self._animation_is_current(generation):
-            return
+            return True
         animation_driver = _AnimationDriver(self, generation)
         name_lower = name.lower().strip()
         cols = self._colors_from_emotions(emotions)
@@ -278,19 +291,19 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
             if bounds is not None:
                 start, end = bounds
                 view = _SegmentView(animation_driver, start, end)
-                if not self._run_named_animation(name, view, cols, c1, iterations, wait=wait):
-                    if c1 is not None:
-                        view.fill(*c1)
-                return
+                drawn = self._run_named_animation(name, view, cols, c1, iterations, wait=wait)
+                if not drawn and c1 is not None:
+                    view.fill(*c1)
+                return drawn
 
-        if not self._run_named_animation(name, animation_driver, cols, c1, iterations, wait=wait):
-            r, g, b = c1 if c1 else (255, 255, 255)
-            with self._frame_lock:
-                hw_ok = self.driver.animate(name_lower, r, g, b, iterations or 0, 50)
-            if hw_ok:
-                return
-            if c1:
-                animation_driver.fill(*c1)
+        if self._run_named_animation(name, animation_driver, cols, c1, iterations, wait=wait):
+            return True
+        r, g, b = c1 if c1 else (255, 255, 255)
+        with self._frame_lock:
+            hw_ok = self.driver.animate(name_lower, r, g, b, iterations or 0, 50)
+        if not hw_ok and c1:
+            animation_driver.fill(*c1)
+        return False
 
     def _dispatch_animation(
         self,
@@ -392,7 +405,9 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
             try:
                 with self._animation_lock:
                     self._active_animation = str(item[0])
-                self._animate_sync(*item)
+                drawn = self._animate_sync(*item)
+                if self._animate_queue.empty() and self._animation_is_current(item[5]):
+                    self._return_leds(at_once=drawn)
             except _AnimationCancelled:
                 pass
             except Exception as exc:
@@ -412,8 +427,12 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
         *,
         coalesce: bool = True,
         wait: float | None = None,
+        order: bool = False,
     ) -> bool:
-        if self.companion_is_active():
+        """Play an effect over the resting light. An `order` of a person is never refused: it waits, and stays."""
+        if order and segment is None and self.companion_is_active():
+            return self._take_order(name, color, lambda: self.animate(name, emotions, iterations, color, wait=wait))
+        if not self._borrow_leds(whole=True):
             return False
         if coalesce:
             generation = self._cancel_animations()
@@ -430,3 +449,21 @@ class NeoRunner(RunnerPresetsMixin, RunnerCompanionMixin):
                 return True
             except Exception:
                 return False
+
+    def frame_snapshot(self) -> dict[str, Any]:
+        """Return thread-safe snapshot of live RGB pixels, power, and animation state."""
+        with self._frame_lock:
+            leds = self.driver.rgb_snapshot()
+        with self._animation_lock:
+            active_animation = self._active_animation
+            generation = self._animation_generation
+        power = self.driver.power_status() if hasattr(self.driver, "power_status") else {}
+        return {
+            "num_leds": len(leds),
+            "leds": leds,
+            "active_animation": active_animation,
+            "animation_generation": generation,
+            "power": power,
+            "companion": self.companion_status(),
+            "segments": self.list_segments(),
+        }

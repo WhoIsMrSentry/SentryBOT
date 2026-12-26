@@ -11,8 +11,7 @@ hardware:
     - { name: jewel, start: 0, count: 7 }
     - { name: stick_left, start: 7, count: 8 }
     - { name: stick_right, start: 15, count: 8 }
-  speed_khz: 800
-  ws2812_spi_khz: 2400
+  speed_khz: 800             # speed of the lights themselves (WS2812)
   order: "GRB"
   max_brightness: 0.7
   max_current_ma: 900
@@ -86,13 +85,12 @@ companion:
     duration_ms: 1200
     wait_ms: 45
     next_mode: eye
-
-# Pi5-specific driver hint
-pi5neo:
-  enabled: true
-  spi_device: "/dev/spidev0.0"
-  spi_khz: 2400
-  speed_khz: 800
+  effects:                   # shown over the resting light, never over a conversation
+    hold_s: 1.5              # a plain colour stays this long
+    max_s: 4.0               # the resting light comes back at the latest after this
+    conversation_max_s: 45   # listening or thinking longer than this: its end was lost, rest again
+    order_waits_s: 30        # "make the lights blink" waits this long for the end of the answer
+    order_stays_s: 1800      # "make the lights red" or "lights off" stays this long
 
 defaults:
   rainbow:
