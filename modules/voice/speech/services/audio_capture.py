@@ -161,10 +161,6 @@ class AudioCapture:
         level = (math.log10(peak) - math.log10(floor)) / (math.log10(ceiling) - math.log10(floor))
         return max(0.0, min(1.0, level))
 
-    def get_rms_level(self) -> float:
-        with self._rms_lock:
-            return self._normalized_peak(self._rms_window, max(self._vu_left_gain, self._vu_right_gain))
-
     def get_rms_levels(self) -> tuple[float, float]:
         with self._rms_lock:
             return (
