@@ -7,11 +7,11 @@ from typing import Any, Dict, Optional, Tuple
 
 try:
     from .driver import Servo, ServoConfig, create_pi_gpio_backend
-    from .ears import gesture_sound, gesture_wakeword, pose_for_emotion
+    from .ears import GESTURE_EMOTIONS, gesture_sound, gesture_wakeword, pose_for_emotion
     from .ear_reflex import EarReflexEngine
 except ImportError:
     from driver import Servo, ServoConfig, create_pi_gpio_backend  # type: ignore
-    from ears import gesture_sound, gesture_wakeword, pose_for_emotion  # type: ignore
+    from ears import GESTURE_EMOTIONS, gesture_sound, gesture_wakeword, pose_for_emotion  # type: ignore
     from ear_reflex import EarReflexEngine  # type: ignore
 
 logger = logging.getLogger("piservo.runner")
@@ -85,6 +85,14 @@ class EarRunner:
     @property
     def last_error(self) -> Optional[str]:
         return self.left.last_error or self.right.last_error
+
+    @property
+    def simulated(self) -> bool:
+        return self.left.simulated or self.right.simulated
+
+    @property
+    def simulated_because(self) -> str:
+        return self.left.simulated_because or self.right.simulated_because
 
     def is_healthy(self) -> bool:
         return (not self._closed) and (self.last_error is None)
@@ -231,6 +239,8 @@ class EarRunner:
         if n in ("relax", "idle"):
             left_deg, right_deg = self.ear_reflex.compute_relax()
             return self.set_angles(left_deg, right_deg)
+        if n in GESTURE_EMOTIONS:
+            return self.emotion(GESTURE_EMOTIONS[n])
         raise ValueError(f"unknown gesture: {name}")
 
     def event(self, kind: str) -> Tuple[float, float]:
@@ -250,7 +260,8 @@ class EarRunner:
             return {
                 "ok": self.is_healthy(),
                 "backend": self.backend_name,
-                "error": self.last_error,
+                "simulated": self.simulated,
+                "error": self.last_error or self.simulated_because or None,
                 "left": round(self._cur_left, 2),
                 "right": round(self._cur_right, 2),
                 "target_left": round(self._tgt_left, 2),

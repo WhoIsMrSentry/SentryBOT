@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Set
 
@@ -19,54 +21,15 @@ class ServoConfig:
     arduino_index: Optional[int] = None
 
 
-class _PigpioWrapper:
-    backend_name = "pigpio"
-
-    def __init__(self) -> None:
-        import pigpio  # type: ignore
-
-        self._pi = pigpio.pi()
-        if not getattr(self._pi, "connected", True):
-            raise RuntimeError("pigpio daemon not connected")
-        self._active_gpios: Set[int] = set()
-        self.last_error: Optional[str] = None
-        self.closed = False
-
-    def set_servo_pulsewidth(self, gpio: int, pulsewidth: int) -> None:
-        if self.closed:
-            return
-        try:
-            self._pi.set_servo_pulsewidth(gpio, int(pulsewidth))
-            if int(pulsewidth) == 0:
-                self._active_gpios.discard(gpio)
-            else:
-                self._active_gpios.add(gpio)
-        except Exception as exc:
-            self.last_error = str(exc)
-            logger.warning("pigpio set_servo_pulsewidth(%s) failed: %s", gpio, exc)
-
-    def detach(self, gpio: int) -> None:
-        self.set_servo_pulsewidth(gpio, 0)
-
-    def close(self) -> None:
-        if self.closed:
-            return
-        for gpio in list(self._active_gpios):
-            self.set_servo_pulsewidth(gpio, 0)
-        self.closed = True
-        try:
-            self._pi.stop()
-        except Exception as exc:
-            self.last_error = str(exc)
-            logger.warning("pigpio stop failed: %s", exc)
-
-
 class _LgpioWrapper:
-    """Shared RPi 5 / kernel GPIO driver using lgpio."""
+    """The pins of the Pi through the kernel; the only way on a Pi 5. A pin becomes an output with its first pulse."""
+
+    _CHIPS = (4, 0)  # the pin header: chip 4 on a Pi 5 (newer systems keep that name as well), chip 0 on older Pis
 
     backend_name = "lgpio"
 
     def __init__(self) -> None:
+        os.environ.setdefault("LG_WD", tempfile.gettempdir())  # or it leaves its pipe file in the project
         import lgpio  # type: ignore
 
         self._lgpio = lgpio
@@ -74,7 +37,7 @@ class _LgpioWrapper:
         self._active_gpios: Set[int] = set()
         self.last_error: Optional[str] = None
         self.closed = False
-        for chip_num in (4, 0, 1):
+        for chip_num in self._CHIPS:
             try:
                 self._chip = lgpio.gpiochip_open(chip_num)
                 break
@@ -88,15 +51,14 @@ class _LgpioWrapper:
             return
         try:
             pw = int(pulsewidth)
-            duty_cycle = 0.0 if pw <= 0 else (pw / 20000.0) * 100.0
-            self._lgpio.tx_pwm(self._chip, gpio, 50, duty_cycle)
+            self._lgpio.tx_servo(self._chip, gpio, max(0, pw))  # 50 pulses a second; 0 lets the servo go
             if pw <= 0:
                 self._active_gpios.discard(gpio)
             else:
                 self._active_gpios.add(gpio)
         except Exception as exc:
             self.last_error = str(exc)
-            logger.warning("lgpio tx_pwm(gpio=%s) failed: %s", gpio, exc)
+            logger.warning("lgpio tx_servo(gpio=%s) failed: %s", gpio, exc)
 
     def detach(self, gpio: int) -> None:
         self.set_servo_pulsewidth(gpio, 0)
@@ -119,8 +81,9 @@ class _LgpioWrapper:
 class _SimGPIO:
     backend_name = "sim"
 
-    def __init__(self) -> None:
+    def __init__(self, reason: str = "") -> None:
         self.pulses: Dict[int, int] = {}
+        self.reason = reason  # why there are no real servos
         self.last_error: Optional[str] = None
         self.closed = False
 
@@ -206,14 +169,13 @@ class _ArduinoWrapper:
 
 
 def create_pi_gpio_backend() -> Any:
-    """Create one shared Pi GPIO PWM backend (pigpio -> lgpio -> simulation fallback)."""
-    for cls in (_PigpioWrapper, _LgpioWrapper):
-        try:
-            return cls()
-        except Exception as exc:
-            logger.debug("%s unavailable (%s); trying next backend", cls.backend_name, exc)
-    logger.warning("Neither pigpio nor lgpio is available; falling back to _SimGPIO")
-    return _SimGPIO()
+    """The pins of the Pi for both ears, or a stand-in that only remembers the angles."""
+    try:
+        return _LgpioWrapper()
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        logger.warning("No servo pins on this computer (%s); the ears are only simulated", reason)
+        return _SimGPIO(reason)
 
 
 class Servo:
@@ -238,6 +200,14 @@ class Servo:
     @property
     def backend_name(self) -> str:
         return str(getattr(self._io, "backend_name", self._io.__class__.__name__))
+
+    @property
+    def simulated(self) -> bool:
+        return isinstance(self._io, _SimGPIO)
+
+    @property
+    def simulated_because(self) -> str:
+        return self._io.reason if isinstance(self._io, _SimGPIO) else ""
 
     @property
     def last_error(self) -> Optional[str]:

@@ -1,4 +1,4 @@
 fastapi>=0.110
 uvicorn[standard]>=0.23
-# Optional on Raspberry Pi for real hardware control
-pigpio>=1.78; platform_system == "Linux"
+# The ear servos, on the pins of the Pi. pigpio, the older way, does not know the Pi 5.
+lgpio>=0.2.2; platform_machine == "aarch64"

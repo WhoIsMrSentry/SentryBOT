@@ -42,6 +42,15 @@ def pose_for_emotion(name: str) -> EarPose:
     return EMOTION_POSES["neutral"]
 
 
+# Semantic gestures that are simply an emotion held by the ears.
+GESTURE_EMOTIONS: Dict[str, str] = {
+    "attend": "curiosity",
+    "happy": "joy",
+    "alert": "surprise",
+    "sleep": "tired",
+}
+
+
 def gesture_wakeword() -> Tuple[float, float]:
     # quick raise both then relax
     return (60, 60)
