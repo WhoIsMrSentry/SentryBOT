@@ -190,7 +190,7 @@ def test_head_arbiter_zero_coords_and_fail_closed_plus_driver_atomic_head() -> N
         def __init__(self, boom: bool = False) -> None:
             self.boom = boom
 
-        def move(self, pan=None, tilt=None, source="autonomy", priority=30):
+        def authorize(self, pan=None, tilt=None, source="autonomy", priority=30):
             if self.boom:
                 raise ValueError("arbiter internal crash")
             seen.append({"pan": pan, "tilt": tilt, "source": source})
