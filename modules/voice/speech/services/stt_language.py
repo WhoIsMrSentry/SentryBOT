@@ -78,6 +78,15 @@ def _transcript_score(text: str, target_lang: str, *, default_lang: str = "tr") 
     return score
 
 
+def is_clearly(text: str, lang: str) -> bool:
+    """True when most words are Turkish, so no other language needs to be heard out. Only Turkish is told apart."""
+    if lang != "tr":
+        return False
+    sig = extract_language_signals(text)
+    evidence = sig["pure_tr_hits"] + sig["tr_morph"]
+    return evidence >= 1 and evidence * 2 >= len(sig["words"]) and _detect_language(text, default=lang) == lang
+
+
 def _decode_pcm(recognizer: Recognizer, pcm: bytes) -> str:
     try:
         raw = recognizer.recognize_pcm(pcm)
