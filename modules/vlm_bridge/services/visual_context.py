@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("vlm_bridge.visual_context")
@@ -37,6 +37,15 @@ class PersonContext:
     is_follow_target: bool = False
     appearance_notes: str = ""
     emotion: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PersonContext":
+        """Accept a person as the VLM describes it: `appearance`, plus keys this class does not know."""
+        known = {f.name for f in fields(cls)}
+        values = {k: v for k, v in data.items() if k in known and v is not None}
+        if data.get("appearance"):
+            values.setdefault("appearance_notes", str(data["appearance"]))
+        return cls(**values)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -84,14 +93,6 @@ class VisionFrameContext:
             if isinstance(p, PersonContext) and p.recognition_level >= 5:
                 return p
         return None
-
-    def get_highest_priority_person(self) -> Optional[PersonContext]:
-        if not self.people:
-            return None
-        valid = [p for p in self.people if isinstance(p, PersonContext)]
-        if not valid:
-            return None
-        return max(valid, key=lambda p: (p.recognition_level, p.gaze_priority))
 
 
 # ── Importance scoring ────────────────────────────────────────────────
@@ -194,44 +195,6 @@ class VisualContextCache:
         """Return the most recent context (or None)."""
         with self._lock:
             return self._latest
-
-    def get_latest_dict(self) -> Dict[str, Any]:
-        """Return the most recent context as a JSON-safe dict."""
-        with self._lock:
-            if self._latest is None:
-                return {"available": False, "context": None}
-            return {
-                "available": True,
-                "context": self._latest.to_dict(),
-                "age_s": round(time.time() - self._last_update, 2),
-                "update_count": self._update_count,
-            }
-
-    def get_system1_context(self, max_chars: int = 100) -> str:
-        """Return a compact Turkish scene hint suitable for System 1 input."""
-        latest = self.get_latest()
-        if latest is None:
-            return ""
-        parts: List[str] = []
-        if latest.people:
-            parts.append(f"{len(latest.people)} kişi")
-        parts.extend(
-            str(obj.get("label", "")).strip()
-            for obj in latest.objects[:5]
-            if isinstance(obj, dict) and str(obj.get("label", "")).strip()
-        )
-        parts.extend(
-            f"tehlike: {hazard.get('label', '')}".strip()
-            for hazard in latest.hazards[:2]
-            if isinstance(hazard, dict) and str(hazard.get("label", "")).strip()
-        )
-        summary = ", ".join(parts) or latest.summary
-        return str(summary or "")[:max(1, int(max_chars))]
-
-    def get_history(self, limit: int = 3) -> List[Dict[str, Any]]:
-        with self._lock:
-            items = list(self._history[-limit:])
-        return [c.to_dict() for c in items]
 
     @property
     def age_s(self) -> float:

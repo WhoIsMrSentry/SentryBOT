@@ -65,22 +65,5 @@ class SemanticDescriber:
         parts = [f"{c} {n}" for n, c in counts.items()]
         return "Etrafımda " + ", ".join(parts) + " görüyorum." if parts else "Etrafta belirgin bir şey yok."
 
-    def personalize(self, text: str, objects: List[Dict[str, Any]]) -> str:
-        p_cfg = self.config.get("vision", {}).get("personalization", {})
-        known_people = p_cfg.get("known_people", {})
-        greetings = []
-        for o in objects:
-            name = o.get("name")
-            if name and name in known_people:
-                g = known_people[name].get("greeting")
-                if g:
-                    greetings.append(g)
-        if greetings:
-            text = " ".join(greetings) + " " + text
-        return text
-
     def describe(self, objects: List[Dict[str, Any]]) -> str:
-        llm_text = self.llm_summarize(objects)
-        if not llm_text:
-            llm_text = self.fallback_summary(objects)
-        return self.personalize(llm_text, objects)
+        return self.llm_summarize(objects) or self.fallback_summary(objects)
