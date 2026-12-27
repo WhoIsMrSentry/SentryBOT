@@ -26,6 +26,8 @@ def test_camera_screen_and_person_queries_route_without_2step_cap():
         "ekranda hangi yazı var",
         "what is on the screen",
         "who is on camera",
+        "karşında kim var", "yanında kim var", "önünde ne var", "karşımızda ne var", "odada kaç kişi var", "üstümde ne var", "elimdeki ne", "ne giyiyorum",
+        "ne giyiyorlar", "nasıl görünüyorum", "bu ne?",
     ):
         dec = classify(prompt)
         assert dec is not None, f"expected camera decision for {prompt!r}"
@@ -46,13 +48,19 @@ def test_camera_screen_and_person_queries_route_without_2step_cap():
         System1CascadeEngine._instance = None
 
 
+def test_questions_about_other_things_do_not_go_to_the_camera():
+    for prompt in ("bugün ne giyeyim", "toplantıda kim var", "bu ne demek", "elimde değil", "arkadaşım ne dedi"):
+        dec = classify(prompt)
+        assert dec is None or dec.suggested_tool != "ask_vlm_about_scene", prompt
+
+
 def test_tri_layer_and_system_prompt_include_vision_ocr_web_workflow():
     profiles = build_subagent_profiles()
     assert {"ask_vlm_about_scene", "read_text_ocr", "web_search", "fetch_webpage"} <= set(profiles["camera"].allowed_tools)
     assert {"ask_vlm_about_scene", "read_text_ocr", "web_search", "fetch_webpage"} <= set(profiles["vlm_bridge"].allowed_tools)
 
     prompt = get_hardware_core_prompt(include_tools=True)
-    assert "ekranda ne görüyorsun" in prompt
+    assert "'ekranda'" in prompt and "ask_vlm_about_scene" in prompt
     assert "read_text_ocr" in prompt
     assert "web_search" in prompt
 
@@ -63,7 +71,6 @@ def test_native_loop_chains_camera_vlm_then_web_search_for_short_person_query(mo
     agent.is_busy = False
     agent.last_run = 0.0
     agent.cooldown = 0.0
-    agent.max_history = 10
     agent.chat_history = []
     agent._history_lock = threading.RLock()
     agent.tri_layer_enabled = False

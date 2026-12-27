@@ -53,12 +53,12 @@ def test_emotion_vocab_and_expression_arbiter_pipeline():
 
 def test_system_prompts_pipeline():
     prompt = get_default_persona_prompt()
-    assert "express_emotion" in prompt
-    assert "joy" in prompt
+    assert "TOOLS ARE ACTIONS" in prompt
+    assert "express_emotion" not in prompt  # named here, it was called for every answer
     custom_resolved = resolve_persona_prompt("Custom persona")
     assert custom_resolved.startswith("Custom persona")
     assert "EMBODIED ROBOT HARDWARE" in custom_resolved
-    assert "express_emotion" in custom_resolved
+    assert "TOOLS ARE ACTIONS" in custom_resolved
     no_tools_resolved = resolve_persona_prompt("Custom persona", include_tools=False)
     assert no_tools_resolved.startswith("Custom persona")
     assert "EMBODIED ROBOT HARDWARE" in no_tools_resolved
@@ -180,14 +180,13 @@ def test_autonomy_brain_sound_vision_and_decision_behavior():
     brain.client = fake_client
 
     # Verify real behavioral execution of sound reaction without source-string inspection
-    brain._last_sound_react_ts = 0.0
     brain._react_to_sound(22.0)
     assert any(item[0] in {"move_head", "step_event", "queue_action", "event", "speak"} for item in emitted)
 
-    # Verify forward visual events & agentic decision run cleanly without errors
+    # Verify looking at the scene & agentic decision run cleanly without errors
     try:
         emitted.clear()
-        brain._forward_visual_events_to_agent()
+        brain._take_in_scene()
         brain._make_agentic_decision(reason="boredom", context_note="unit test")
         assert brain.mood is not None
     finally:
