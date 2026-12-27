@@ -5,6 +5,9 @@ agent:
   num_ctx: 8192
   cooldown_s: 0.1
   request_timeout: 30
+  # Cevap akarken bu kadar sessizlik olursa bilgisayar yoklanir; yoksa robot bunu soyler
+  stream_quiet_s: 1.5
+  stream_checks: 2                        # Ust uste bu kadar yoklama cevapsiz kalirsa bilgisayar kapali sayilir
   status_interval_s: 1.5
   waiting_messages:
   - Beklemedeyim...
@@ -12,6 +15,59 @@ agent:
   - Hala isliyorum...
   ollama_base_url: http://whoismrsentry.local:11434
   max_steps: 4
+  # "Elimde ne var?", "sagimda ne var?": model cevaplamadan once kameraya bakilir ve gorulenler listelenir.
+  # sure_from: kaliplara uymayan cumlede anlam katmani en az bu kadar emin olmali (0-1)
+  look_first: {enabled: true, sure_from: 0.7}
+  # Dil modeli acilista yuklenir. Bilgisayari sonra acilirsa her retry_s saniyede bir bakilir; yukleme en cok load_s surer
+  warm_up: {enabled: true, retry_s: 2, load_s: 180}
+  # Bir tur kesildiginde yeni soru, eskisinin birakilmasini en fazla bu kadar bekler
+  handover_wait_s: 5.0
+  gone_s: 60                              # Bilgisayar az once kapaliysa basit komutlar bu kadar saniye sormadan yapilir
+  # Cevap duyulur, okunmaz: modelden kisa cevap istenir; dinlemezse bu kadar sozcukten sonraki ilk cumlede
+  # durup sorar (60 sozcuk yaklasik 25 sn). 0: sinir yok. long_for ile baslayan bir soz gecerse uzun olani gecerli.
+  spoken_answer:
+    sentences: 3
+    max_words: 60
+    long_max_words: 250
+    long_for: [hikaye, masal, siir, ayrinti, detay, uzun, oku, story, poem, detail, read, everything]
+    go_on: {tr: "Devam edeyim mi?", en: "Shall I go on?"}
+  # Soruyla ilgili araclar gonderilir (hepsi 45 tane); eksik kalani model find_tool ile ister
+  tool_picker:
+    enabled: true
+    max_offered: 12
+  # "Sesini kis", "daha yuksek sesle konus": sinirlar normal sese (1.0) gore, adim bir carpandir
+  volume:
+    step: 0.65
+    least: 0.1                            # Daha kisigi duyulmaz, geri acmasi istenemezdi
+    most: 1.4
+  # Hava durumu (Open-Meteo, ucretsiz, anahtarsiz). Yalniz sehrin adi ve konumu gonderilir
+  weather:
+    places_url: https://geocoding-api.open-meteo.com/v1/search
+    forecast_url: https://api.open-meteo.com/v1/forecast
+    home_path: data/home.json             # Yasadiginiz sehir; robot bir kez sorar
+    days: 7
+    timeout_s: 6
+    fresh_s: 600                          # Ayni yer icin bu kadar saniye yeniden sorulmaz
+  # Sohbetin dil modeline yeniden giden kismi
+  history:
+    chars: 8000                           # ~2700 token; dolunca eski yarisi kisaltilir
+    earlier_chars: 1500                   # Kisaltilan kisimdan kisinin soyledikleri bu kadar yer tutar
+    gap_s: 1800                           # Bu kadar sessizlikten sonra modele kac saat gectigi soylenir
+    keep_h: 12                            # Robot yeniden baslarsa bundan yeni sohbet surer
+    path: data/talk_history.json          # Bos: diske yazilmaz
+  memory:
+    quiet_s: 45                           # Kimse konusmazken LLM ile kalici bilgi cikarilir
+    recall_items: 8                       # Soruyla ilgili en fazla kac bilgi isteme eklenir
+    # Bu sozlerle baslayan bir kelime gecen notlar her soruda gider ("$": kelimenin tamami). En yenileri once
+    always: [alerji, alerjen, astim, diyabet, seker hasta, tansiyon, epilepsi, sara hasta, kalp hasta, kalp pil, colyak,
+             hamile, ilac kullan, ilac al, vejetaryen, vegan$, korkar, korkuyor, korkusu, fobi, dogum gun,
+             allerg, asthma, diabet, epilep, pregnan, vegetarian, afraid, scared of, phobia, birthday]
+    always_items: 4
+    waiting_path: data/memory_waiting.json  # Henuz islenmemis konusmalar; robot kapanirsa acilista devam eder
+    max_waiting: 200                      # Bundan fazlasi birikirse en eskiler dusurulur
+    retry_s: 120                          # LLM cevap vermezse bu kadar sonra yeniden denenir
+    sentences_at_once: 6                  # Uzun konusma, en uzun duraklamadan bolunerek en cok bu kadar cumleyle sorulur
+    answer_tokens: 1024                   # Not listesinin uzunluk siniri; bir not yaklasik 100 tutar
 llm:
   provider: ollama
   single_model_mode: false
@@ -25,8 +81,10 @@ llm:
   clm_fallback_model: nemotron-3.5-bolt:e4b
   fallback_on_missing_model: false
   fallback_on_error: false
-  think: true
+  think: true                             # Yalniz kod sorularinda; sohbette chat_think gecerli
+  chat_think: false                       # Dusunme, ilk sozden once saniyeler alir
   keep_alive: -1
+  own_wait_s: 10                          # Robotun kendi istekleri insandan sonra gelir; en cok bu kadar bekler, sonra vazgecer
 models:
   roles:
     chat: sentry:latest
@@ -48,8 +106,9 @@ ollama:
   base_url: http://whoismrsentry.local:11434
   model: sentry:latest
   request_timeout: 60
+# Kapali: model dogrudan Turkce dusunur ve konusur. Acilirsa soru ve cevap Google Ceviri'den gecer (yavas, yedek).
 translation:
-  enabled: true
+  enabled: false
   mode: online_first
   default_source_lang: tr
   bridge_lang: en
@@ -150,15 +209,19 @@ vlm_bridge:
     camera_source: '@gateway/camera/video'
     context_max_age_s: 45
     confidence_threshold: 0.5
-    face_match:
-      ratio_test: 0.78
-      min_good_matches: 5
-      min_score: 0.08
     follow:
       enabled: true
       track_interval_s: 0.12
-      pan_gain_deg: 50
-      tilt_gain_deg: 32
+      hfov_deg: 66              # camera field of view, turns pixels into degrees
+      vfov_deg: 52
+      gain: 0.6                 # share of the measured error corrected per command
+      camera_on_head: true      # false when the camera is fixed to the body
+      frame_latency_s: 0.15     # age of a frame when its result is ready
+      servo_deg_per_s: 60       # firmware servo speed, used to estimate the real head angle
+      servo_accel_deg_s2: 240   # SERVO_ACCEL_DEG_S2 of the firmware
+      invert_pan: false         # set true if the head turns away from the person
+      invert_tilt: false
+      send_fail_pause_s: 2.0
       center_pan: 90
       center_tilt: 90
       min_pan: 35
@@ -166,6 +229,35 @@ vlm_bridge:
       min_tilt: 65
       max_tilt: 125
       max_lost_frames: 18
+    gaze:                       # where the robot looks when nobody told it to
+      enabled: true
+      priority: 25                # every order and every gesture is more important
+      step_s: 0.05
+      eye_range_deg: 25           # the eyes are at the edge when somebody is this far to the side
+      mirror_eyes: false          # set true if the eyes look away from the person
+      head_from_deg: 8            # closer to the middle than this: the eyes alone
+      head_after_s: 0.35          # the head follows this much later than the eyes
+      lost_s: 2.5                 # out of sight for this long: gone
+      yield_s: 2.5                # leaves the head alone after an order or a gesture
+      fail_pause_max_s: 30        # the ESP does not answer: tries again after 2, 4, 8 ... s
+      aside_every_s: [4, 9]       # nobody stares: a short look past the person
+      aside_for_s: [0.5, 1.2]
+      about_every_s: [6, 18]      # nobody there: looks around at irregular moments
+      about_for_s: [1.5, 3.5]
+      about_pan_deg: 28
+      about_tilt_deg: 8
+    finding:                    # "where is my key?"
+      priority: 65                # an order: before the gaze, behind following somebody
+      search_max_s: 10            # no new direction after this long
+      look_pans: [90, 135, 45]    # where it looks when the thing is not in view
+      look_tilt: 90
+      arrive_max_s: 3
+      settle_s: 0.2               # a picture taken sooner after a turn is blurred
+      show_it_s: 5                # keeps looking at the thing it found
+      answer_tokens: 500
+      dark_below: 12              # average brightness 0-255; darker than this it does not ask
+      stock_every_s: 60           # writes down what lies around while nobody needs it; 0 = never
+      not_things: [masa, duvar, zemin, yer, tavan, pencere, perde, kapı, halı, insan, kişi]
     blind_mode:
       enabled: false
       interval_seconds: 5.0
@@ -181,35 +273,15 @@ vlm_bridge:
       onsensor:
         tiny_detect: true
         tiny_pose: false
+    speaks_itself: false           # true: the camera module greets and warns too, beside the brain
     alerts:
-      classes:
-      - person
       distance_threshold_m: 1.2
       announce_interval_s: 8.0
     personalization:
-      known_people:
-        Alice:
-          greeting: Hos geldin Alice, seni gordugume sevindim.
-        Bob:
-          greeting: Selam Bob, bugun nasil hissediyorsun?
       greet_cooldown_s: 30
-    liveliness:
-      heartbeat_interval_s: 30
-      idle_lookaround_s: 60
   remote:
     auth_token: ""
     accept_results: true
-  remote_multimodal:
-    enabled: true
-    endpoint: http://192.168.1.100:8091/vision/analyze
-    interval_s: 8.0
-    jpeg_quality: 75
-    auth_token: ''
-    onsensor_hints:
-      enabled: true
-    task_split:
-      enabled: true
-      skip: [people, faces]
   robot:
     host: localhost
   ollama:
@@ -236,31 +308,13 @@ google_ai_studio:
   model: gemma-4-31b-it
   base_url: http://whoismrsentry.local:11434
   request_timeout: 30.0
-  speak:
-    endpoint: http://127.0.0.1:8080/speak/say
-  translation:
-    enabled: false
-    endpoint: '@gateway/ollama/translate'
-    source_lang: auto
-    target_lang: tr
-    timeout: 1.5
-  actions:
-    endpoint: '@gateway/autonomy/apply_actions'
-    default_apply: true
-    timeout: 1.5
-  vision_llm:
-    enabled: false
-    provider: ollama
-    base_url: http://whoismrsentry.local:11434
-    model: nemotron-3.5-bolt:e4b
-    timeout_s: 18
 speak:
   server:
     host: 0.0.0.0
     port: 8080
   audio_out:
     device: null
-    samplerate: 22050
+    samplerate: 0             # 0: as the voice was made (EMA 48000, GLaDOS 22050); a number: always this
     channels: 1
     dtype: float32
   tts:
@@ -271,20 +325,18 @@ speak:
     rate: 170
     volume: 1.0
     samplerate: 22050
-    remote:
-      enabled: false
-      endpoint: http://192.168.1.100:5000/tts/synthesize
-      timeout: 120
-      auth_token: ""
     piper:
       voice: tr
       auto_language: true
       prefer_text_language: true
       lock_session_language: false
       fallback_engine: ''
-      language_voices:
-        tr: tr
+      language_voices:            # which of the voices below speaks which language; these are loaded at the start
+        tr: ema
         en: glados
+      pronunciations:            # how a voice of this language has to read a word to say it right
+        tr: {SentryBOT: Sentri bot, Sentry: Sentri, GLaDOS: Gladoz, Mycroft: Maykroft}
+        en: {SentryBOT: Sentry bot, GLaDOS: Gladdoss, Mycroft: My croft}
       model_path: data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx
       config_path: data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx.json
       samplerate: 22050
@@ -302,17 +354,17 @@ speak:
         tr-fettah:
           model_path: data/piper_models/tr_TR-fettah-medium/tr_TR-fettah-medium.onnx
           config_path: data/piper_models/tr_TR-fettah-medium/tr_TR-fettah-medium.onnx.json
+        rick:                     # trained by the owner, not in the repository; to use it: tr: rick
+          model_path: data/piper_models/rick_tr_medium_v1.onnx
+          config_path: data/piper_models/rick_tr_medium_v1.onnx.json
+        ema:                      # clear Turkish voice, no torch (scripts/setup/install_ema_model.py); without it `voice` above speaks
+          engine: ema
+          model_dir: models/ema-lightning
+          threads: 3
+          gain: 1.4               # recorded more quietly than the other voices
         glados:
           model_path: data/piper_models/en-glados-medium/glados_piper_medium.onnx
           config_path: data/piper_models/en-glados-medium/glados_piper_medium.onnx.json
-      preload_voices:
-      - tr
-      - glados
-    xtts:
-      endpoint: http://192.168.1.100:5000/tts/synthesize
-      timeout: 120
-      language: tr
-      speaker_wav: null
   liveliness:
     enabled: true
     expression_base_url: '@gateway/expression'
@@ -355,17 +407,18 @@ wakeword:
     - mycroft
     trigger_on_partial: true
     min_confidence: 0.0
-    cooldown_sec: 3.0
+    cooldown_sec: 2.0           # the model stays sure of one wake word for up to 1.3 s
   openwakeword:
     pretrained_models:
     - hey_mycroft
     inference_framework: onnx
     threshold: 0.40
     smooth_window: 3
-    input_gain: 3.0
+    input_gain: 1.0             # the model finds quiet voices as well; louder only cuts off the peaks
     input_channels: 2
-    vad_gate_enabled: true
-    vad_min_rms: 75.0
+    echo_canceller: true          # hear the wake word while the robot talks
+    vad_gate_enabled: true      # the model rests while the room is quieter than this
+    vad_min_rms: 40.0
     auto_calibration:
       enabled: true
       duration_sec: 4.0
@@ -376,6 +429,8 @@ wakeword:
       max_threshold: 0.65
 speech:
   listening: true
+  wakeword_required: true       # only what follows "Hey Mycroft" is transcribed and answered; "dur" always stops
+  listen_window_sec: 12.0       # this long after the wake word a sentence may begin
   server:
     host: 0.0.0.0
     port: 8080
@@ -386,6 +441,7 @@ speech:
     dtype: int16
     frame_ms: 30
     strict_device: true
+    echo_canceller: true        # take the robot's own voice out, so a normal voice can interrupt it
   recognition:
     source_language: tr
     language: tr
@@ -400,10 +456,41 @@ speech:
     samplerate: 16000
     input_gain: 1.2
     silence_threshold: 130.0
+    min_speech_sec: 0.15        # shorter sounds are clicks; "dur" is about 0.3 s
+    second_language_grace_s: 0.4   # how long English may still answer once the Turkish text is there
+    misheard_names:                # what the recognisers write for a name they do not know
+      Sentry: [century, centuri, centry, centri, centre, sentri, senti, santri, sentir]
+      GLaDOS: [grados, godos, gladis, gladys, gladius, gla dos, glad os, gılados]
+    misheard_beside:               # an ordinary word that is wrong only beside these (beginnings of words)
+    - {written: [kitap, kitab, itap, gitap, gitar], meant: GitHub, before: [hesab, hesaplar, profil, repo, io]}
+    - {written: [araçtır], meant: araştır, after: [internet, web, google]}
+    caller:                        # a television goes on talking: its voice must not become part of the sentence
+      louder: 1.5                  # this many times as loud as the room is the person who said "Hey Mycroft"
+      like_wakeword: 0.4           # ... and at least this loud, compared with the wake word itself
+      busy_room: 0.5               # voices during this part of the last seconds: somebody else keeps talking
+      room_memory_s: 10.0
+      longest_s: 8.0               # a sentence in a busy room is cut here if the person is not louder than the room
+    turn:                          # a sentence is over after a silence of ...
+      complete_pause_s: 0.6        # ... this long when its words sound finished ("dur" ends at once)
+      same_words_s: 1.2            # baskalari konusurken sessizlik olmaz: bu kadar ses yeni kelime getirmezse cumle bitmistir; 0: kapali
+      first_look_s: 2.5            # orada, hic duraklama yoksa kelimelere ilk bu kadar sonra bakilir
+      unfinished_pause_s: 1.4      # ... this long when they lead on ("... olursa ve")
+    local:                         # Turkish on the robot itself (scripts/setup/install_stt_model.py)
+      engine: auto                 # auto: used when package and model are there; off
+      model_dir: models/seda-v0.1  # about 170 MB of memory
+      threads: 1                   # at most one processor core, and only while somebody talks
+      sure: -0.4                   # this confident: its text counts, Google is not asked
+      usable: -0.9                 # this confident: used when Google has no text or there is no network
+      agrees: 0.8                  # its text and Google's Turkish text this alike (0 to 1): it was Turkish, whatever the English says
+      head_start_s: 0.2            # its text is waited for this long before Google is asked too
+      online_patience_s: 1.6       # Google may take this long when there is a usable text
+      online_rest_s: 20.0          # after such a timeout Google is left alone this long
     vad:
-      enabled: false
-      aggressiveness: 2
-      hangover_ms: 300
+      engine: auto                 # auto: Silero voice detector if its file is there, else energy (loudness)
+      speech_prob: 0.2             # Silero: how sure it must be; higher misses a short "dur"
+      noise_ratio: 1.7             # energy: a voice is this much louder than the room
+      max_noise_floor: 600         # energy: louder than this is never taken for room noise
+      hangover_ms: 300             # silence after which the words so far are looked up
   direction:
     enabled: true
     mic_distance_m: 0.1051
@@ -420,6 +507,14 @@ autonomy:
 actions:
   gateway_base_url: http://127.0.0.1:8080
   http_timeout_s: 2.5
+  look_around_dwell_s: 0.6
+idle:
+  enabled: false             # the resting light of the NeoPixel module breathes by itself
+  breathe_interval_s: 15.0
+
+sensor_loop:
+  battery_interval_s: 30.0     # power board state of charge
+  scene_max_age_s: 45.0        # an older scene is no longer told to the LLM as "now"
 tri_layer:
   enabled: false
   api_native_tools: true
@@ -429,8 +524,8 @@ tri_layer:
     rules:
       enabled: true                      # <1ms keyword/rule katmanı
     embed:
-      enabled: true                      # e5-small kNN (~50-100ms); model yoksa otomatik atlanır
-      model_path: models/e5-small-onnx
+      enabled: true                      # anlam benzerliği (~10 ms PC); model yoksa atlanır (scripts/setup/install_sentence_model.py)
+      model_path: models/multilingual-e5-small
       threshold_module: 0.55
       threshold_direct: 0.80
     confidence_threshold: 0.60            # Fallback / rule threshold; embed tier uses system1.embed.threshold_module
@@ -445,6 +540,7 @@ tri_layer:
       default_light_effect: BREATHE
     filler:
       enabled: true
+      after_s: 1.0                        # Soru bittikten bu kadar sonra ses cikmadiysa soylenir
       cooldown_s: 12.0
       mood_aware: true                    # Mood'a göre filler seçimi
     affective:
@@ -492,7 +588,6 @@ tri_layer:
           intense: ["#00D4FF", "#4060FF"]
     telemetry:
       log_decisions: true
-      histogram_enabled: false
       max_decision_log: 20
     urgency:
       emergency_threshold: 2.0           # Bu üstü → SpinalCord tetikle
@@ -522,45 +617,29 @@ realtime_profile:
   active: fast
   profiles:
     ultra_fast:
+      max_steps: 3            # how many tools one after another before it has to answer
       num_predict_chat: 1024
       num_predict_persona: 1024
       max_subagents: 2
       subagent_max_steps: 2
-      request_timeout_s: 28
-      ollama_num_predict: 1024
-      speak_max_chunk_chars: 220
-      vlm_ask_timeout_s: 10
-      ollama_chat_timeout_s: 25
     fast:
+      max_steps: 4
       num_predict_chat: 2048
       num_predict_persona: 2048
       max_subagents: 2
       subagent_max_steps: 3
-      request_timeout_s: 36
-      ollama_num_predict: 2048
-      speak_max_chunk_chars: 260
-      vlm_ask_timeout_s: 12
-      ollama_chat_timeout_s: 25
     normal:
+      max_steps: 6
       num_predict_chat: 4096
       num_predict_persona: 4096
       max_subagents: 3
       subagent_max_steps: 4
-      request_timeout_s: 48
-      ollama_num_predict: 4096
-      speak_max_chunk_chars: 320
-      vlm_ask_timeout_s: 16
-      ollama_chat_timeout_s: 45
     thorough:
+      max_steps: 10
       num_predict_chat: 4096
       num_predict_persona: 4096
       max_subagents: 4
       subagent_max_steps: 6
-      request_timeout_s: 70
-      ollama_num_predict: 512
-      speak_max_chunk_chars: 380
-      vlm_ask_timeout_s: 22
-      ollama_chat_timeout_s: 60
 safety:
   max_servo_angle: 180
   min_servo_angle: 0
@@ -568,7 +647,7 @@ safety:
   laser_max_duration_s: 2.0
 camera:
   enabled: true
-  backend: picamera2
+  backend: auto                # Pi: IMX500, PC: kendi web kamerasi
   resolution:
     width: 1280
     height: 720
@@ -576,11 +655,7 @@ camera:
   jpeg_quality: 80
   flip: none
   picamera2:
-    size:
-      width: 1280
-      height: 720
     format: RGB888
-    frame_rate: 30
   imx500:
     enabled: true
     model_path: /usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk
@@ -618,7 +693,6 @@ provider_truth:
   utility_model: nemotron-3.5-bolt:e4b
   ollama_base_url: http://whoismrsentry.local:11434
   vlm_provider: ollama
-  remote_multimodal_url: ''
   updated_by: 37_ssh_tunnel_ollama_profile.ps1
 environment:
   SENTRYBOT_REMOTE_OLLAMA_URL: http://whoismrsentry.local:11434
@@ -646,10 +720,7 @@ display:
     height: 0
     fit_mode: contain
     image_format: png
-  remote_image_gen:
-    enabled: false
-    endpoint: http://whoismrsentry.local:8092
-    auth_token: ""
+  remote_image_gen:              # acilmasi ve adresi: asagidaki remote_server
     timeout_s: 15.0
     poll_interval_s: 1.5
     max_wait_s: 240.0
@@ -658,3 +729,13 @@ display:
     default_megapixels: 4.0
     steps: 6
     speak_on_ready: true
+
+# Baska bir bilgisayardaki tek sunucu (services/remote_server): tek adres, tek anahtar.
+# Anahtar buraya yazilmaz, .env icinde SENTRYBOT_SERVER_TOKEN olarak durur. Adres bossa hicbir sey sorulmaz.
+remote_server:
+  url: ''             # ornek: https://robot.ornek.com ya da http://192.168.1.20:8090 (.env: SENTRYBOT_SERVER_URL)
+  brain: false        # sohbet ve kamera modeli evdeki bilgisayar yerine orada calisir
+  eyes: true          # evdeki bilgisayar cevap vermezse resimlere orasi bakar
+  eyes_model: ''      # bos: evdekiyle ayni model
+  voice: false        # cumleleri orasi seslendirir; cevap gelmezse robot kendi sesiyle soyler
+  pictures: true      # "bana ... ciz" resimleri orada yapilir
