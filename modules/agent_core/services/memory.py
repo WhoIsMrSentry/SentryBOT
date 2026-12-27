@@ -8,12 +8,16 @@ MEMORY_WORLD_BOUNDARY_REASON = 'EpisodicMemory is still imported by AgentOrchest
 import sqlite3
 import logging
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import Any, Callable, Dict, List
 import os
 
+from modules.agent_core.services.worth_recalling import question_of, says_something, subject_words
 from modules.common.persona_scope import get_active_persona
 
 logger = logging.getLogger("agent.memory")
+
+_RECENT = 300  # lines that are compared with a question
+_LEAST_ALIKE = 0.07  # cosine; below this two texts share only a word that every text has
 
 class EpisodicMemory:
     """
@@ -88,53 +92,69 @@ class EpisodicMemory:
                 conn.close()
 
     def search_memory(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """Retrieve matching memory logs scoped to the active persona.
+        """What was said about the subject of this question, in the active persona's memory.
 
-        Fast path: SQL ``LIKE`` for exact substring hits. When that is sparse we
-        fall back to TF-IDF cosine semantic ranking over recent episodes, which
-        recalls relevant memories even without a literal keyword match.
+        Lines with the very words come first, then the most alike of the recent ones. A question without a subject
+        ("what do you remember") gets the newest. Answers in which the robot knew nothing are left out.
         """
-        pid = get_active_persona()
+        rows = self._worth_reading(self._rows(f"%{query}%") + self._rows("%"))
+        words = " ".join(subject_words(query))
+        out = [
+            {"time": ts, "type": kind, "content": text}
+            for ts, kind, text, _importance in rows
+            if not words or query.casefold() in text.casefold()
+        ][:limit]
+        if words and len(out) < limit:
+            seen = {(x["time"], x["type"], x["content"]) for x in out}
+            out.extend(self._semantic_rank(query=words, rows=rows, limit=limit, seen=seen))
+        return out[:limit]
+
+    def notes(self) -> List[str]:
+        """What somebody asked the robot to keep, and what it understood to be worth keeping."""
         conn = self._get_conn()
         try:
-            cursor = conn.cursor()
-            cursor.execute(
-                '''
-                SELECT timestamp, event_type, content
-                FROM episodes
-                WHERE persona_id = ? AND content LIKE ?
-                ORDER BY timestamp DESC LIMIT ?
-                ''',
-                (pid, f"%{query}%", limit)
-            )
-            results = cursor.fetchall()
-
-            # semantic-lite fallback when LIKE results are sparse
-            if len(results) < limit:
-                cursor.execute(
-                    '''
-                    SELECT timestamp, event_type, content, importance
-                    FROM episodes
-                    WHERE persona_id = ?
-                    ORDER BY timestamp DESC
-                    LIMIT 300
-                    ''',
-                    (pid,)
-                )
-                semantic_rows = cursor.fetchall()
-            else:
-                semantic_rows = []
+            asked = "SELECT content FROM episodes WHERE persona_id = ? AND event_type = 'fact' ORDER BY id DESC"
+            return [str(row[0]) for row in conn.execute(asked, (get_active_persona(),)).fetchall()]
         finally:
             if not self._conn:
                 conn.close()
 
-        out = [{"time": r[0], "type": r[1], "content": r[2]} for r in results]
-        if len(out) >= limit:
-            return out[:limit]
+    def erase(self, meant: Callable[[str, bool], bool]) -> int:
+        """Delete every line `meant` names; it is told whether the line is a note."""
+        conn = self._get_conn()
+        try:
+            asked = "SELECT id, content, event_type FROM episodes WHERE persona_id = ?"
+            rows = conn.execute(asked, (get_active_persona(),)).fetchall()
+            gone = [(row[0],) for row in rows if meant(str(row[1] or ""), row[2] == "fact")]
+            conn.executemany("DELETE FROM episodes WHERE id = ?", gone)
+            conn.commit()
+            return len(gone)
+        finally:
+            if not self._conn:
+                conn.close()
 
-        seen = {(x["time"], x["type"], x["content"]) for x in out}
-        out.extend(self._semantic_rank(query=query, rows=semantic_rows, limit=limit, seen=seen))
-        return out[:limit]
+    def _rows(self, like: str) -> List[Any]:
+        conn = self._get_conn()
+        try:
+            return conn.execute(
+                """
+                SELECT timestamp, event_type, content, importance FROM episodes
+                WHERE persona_id = ? AND content LIKE ? ORDER BY timestamp DESC, id DESC LIMIT ?
+                """,
+                (get_active_persona(), like, _RECENT),
+            ).fetchall()
+        finally:
+            if not self._conn:
+                conn.close()
+
+    @staticmethod
+    def _worth_reading(rows: List[Any]) -> List[Any]:
+        """Newest answer to each question."""
+        newest: Dict[str, Any] = {}
+        for row in rows:
+            if says_something(row[2]):
+                newest.setdefault(question_of(row[2]), row)
+        return sorted(newest.values(), key=lambda row: str(row[0]), reverse=True)
 
     def _semantic_rank(
         self,
@@ -169,6 +189,8 @@ class EpisodicMemory:
 
         scored: List[tuple[float, Dict[str, Any]]] = []
         for doc_idx, similarity in ranked:
+            if similarity < _LEAST_ALIKE:
+                continue
             ts, ev_type, content, importance = candidates[doc_idx]
             recency = (total - doc_idx) / total  # candidates are recent-first
             try:
