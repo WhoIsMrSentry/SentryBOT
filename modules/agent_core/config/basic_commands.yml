@@ -1,0 +1,61 @@
+# What the robot still does when the computer with the language model cannot be reached.
+#   find  the sentence, read in small letters without Turkish letters and with numbers as digits; the first one that fits wins
+#   do    what happens: a function of services/basic_commands.py, or `tool` with the name and the arguments of a tool
+#   tr/en what it says when it worked; `failed` replaces the general sentence below when it did not
+# Everything else is answered with `provider_unavailable` in progress_messages.yml.
+failed: {tr: "Bunu şu an yapamadım.", en: "I could not do that right now."}
+# "Her sabah sekizde hava durumunu söyle": a kept sentence that fits here is answered when its time comes, not repeated
+asks: '\bhava\w* (?:durum|nasil)|\bhavayi (?:soyle|anlat)|\bsaat(?:i|in)? (?:soyle|kac)|\bpil\w* (?:durum|seviye)|\bweather\b|\bforecast\b|what time'
+
+months: [Ocak, Şubat, Mart, Nisan, Mayıs, Haziran, Temmuz, Ağustos, Eylül, Ekim, Kasım, Aralık]
+weekdays: [Pazartesi, Salı, Çarşamba, Perşembe, Cuma, Cumartesi, Pazar]
+colors: {red: kırmızı, green: yeşil, blue: mavi, yellow: sarı, orange: turuncu, purple: mor, pink: pembe, cyan: camgöbeği, teal: turkuaz, magenta: eflatun, white: beyaz}
+# "Ayşe gelince ışığı yak": the event in words, for the list and for the promise
+when: {comes: {tr: "{who} gelince", en: "when {who} comes"}, leaves: {tr: "{who} gidince", en: "when {who} leaves"},
+       thing_seen: {tr: "{who} görünce", en: "when I see this: {who}"}, battery_low: {tr: "pilim yüzde {percent} olunca", en: "when my battery is at {percent} percent"}}
+who: {anyone: {tr: biri, en: somebody}, stranger: {tr: tanımadığım biri, en: a stranger}, everybody: {tr: herkes, en: everybody}, me: {tr: sen}}
+
+commands:
+  - {do: tool, tool: move_body, args: {direction: stop}, find: '^(?:robot )?(?:dur|stop|halt)\b.{0,8}$', tr: "Durdum.", en: "I stopped.", failed: {tr: "Tekerlekleri durduramadım, kart cevap vermiyor!", en: "I could not stop the wheels, the board does not answer!"}}
+  - {do: reminders, find: 'hatirlatma\w* (?:neler|ne|var)|(?:hangi|kac) (?:hatirlatma|alarm)|alarm\w* var mi|what reminders|which reminders|list (?:my )?(?:reminders|alarms)', tr: "Kurulu olanlar: {list}.", en: "Set are: {list}.",
+     none: {tr: "Kurulu hatırlatma yok.", en: "No reminder is set."},
+     then_tell: {tr: "{when} haber vereceğim", en: "I tell you {when}"}, then_do: {tr: "{when} yapacağım iş: {do}", en: "what I do {when}: {do}"}}
+  - {do: stop_telling, find: '\bhaber verme(?:$| artik|y[ie] (?:birak|kes)|ne gerek yok)|\bartik (?:bana )?haber verme|\b(?:nobet|bekcilik)\w* birak|\bstop (?:telling me|watching for|warning)',
+     tr: "Tamam, artık haber vermem.", en: "Okay, I will not tell you any more.", none: {tr: "Zaten haber vereceğim bir şey yok.", en: "There is nothing I was going to tell you."}}
+  - {do: tell_when, find: '\b(?:gelirse|gelince|geldiginde|geldigi (?:zaman|an)|gelir gelmez|girerse|girince|girdiginde|giderse|gidince|gittiginde|ayrilirsa|cikarsa|cikinca|ciktiginda|gorursen|gorunce|gordugunde)\b.*\b(?:haber|soyle|uyar|seslen|bildir|(?:de|yak|yakar|sondur|kapat|kapatir|ac|acar|yap|yapar|olsun|cal|calar|dans et|et|eder|bak|cevir|kis|kisar|goster)$)|^haber ver.*\b(?:gelirse|gelince|giderse|gidince|gorursen|gorunce)\b|\b(?:pil|sarj|batarya)\w*\b.*\b(?:azal|dus|bit|altina)\w*.*\b(?:haber|soyle|uyar|(?:yak|yakar|sondur|kapat|kapatir|ac|acar|yap|yapar|olsun|cal|calar|dans et|et|eder|bak|cevir|kis|kisar|goster)$)|^(?:when|if|once|whenever|every time) .*\b(?:comes?|arrives?|leaves?)\b|\b(?:tell|let|warn|alert) me (?:know )?(?:when|if|once|as soon as|whenever|every time)\b',
+     tr: "Tamam, haber veririm.{but}", en: "Okay, I will tell you.{but}", 
+     done_then: {tr: "Tamam, {when}{every} yaparım.{but}", en: "Okay, I will do it {when}{every}.{but}"}, every: {tr: " her seferinde", en: ", every time"},
+     here_now: {tr: " Ama şimdi değil, bir dahaki gelişte.", en: " Not now, but the next time."},
+     camera_off: {tr: " Ama kameram şu an kapalı, açılınca bakmaya başlarım.", en: " But my camera is off, I start looking when it is on."},
+     no_face: {tr: "{who} diye birini yüzünden tanımıyorum, o yüzden geldiğini anlayamam. “Biri gelirse haber ver” dersen kim gelirse söylerim.", en: "I do not know the face of {who}, so I cannot notice it. Say “tell me when somebody comes” and I will do it for anybody."},
+     failed: {tr: "Bunu anlayamadım. “Biri gelirse haber ver” ya da “Ayşe gelince haber ver” diye söyler misin?", en: "I did not understand that. Say it like “tell me when somebody comes”."}}
+  - {do: remind, find: '\bhatirlat(?:ir misin|sana|iver)?\b|\buyandir(?:ir misin|sana)?\b|\bhaber ver(?:ir misin|sene)?\b|\b(?:alarm|zamanlayici|kronometre|calar saat)\w*\b.*\b(?:kur|kurar misin|ayarla|baslat)\b|remind me|wake me|\bset (?:a|an) .*(?:timer|alarm|reminder)',
+     tr: "Tamam, kurdum: {when}{what}.", en: "Okay, it is set: {when}{what}.",
+     failed: {tr: "Hatırlatmayı kuramadım. “10 dakika sonra” ya da “saat sekizde” diye söyler misin?", en: "I could not set it. Say it like “in 10 minutes” or “at 8 pm”."}}
+  - {do: weather, find: '\bhava(?:si|lar)?\b(?! kirl).*(?:nasil|durum|soguk|sicak|kac derece|yagmur|gunesli|olacak)|yagmur|semsiye|kac derece|kar yag|\bweather|\brain|umbrella|forecast',
+     tr: "{place}: şu an {now} derece, {sky}. Bugün en az {low}, en çok {high} derece{wet}.", en: "{place}: {now} degrees now, {sky}. Today {low} to {high} degrees{wet}."}
+  - {do: live_in, find: '^(?:ben )?(?P<place>.+?)[''’]?[dt][ae] yasiyorum|^i live in (?P<city>.+)',
+     tr: "Tamam, hava durumu için {place} aklımda.", en: "Okay, I will keep {place} for the weather."}
+  - {do: time, find: '\bsaat(?:in)? kac\b|saati soyle|what time|what(?:''s| is) the time', tr: "Saat {clock}.", en: "It is {clock}."}
+  - {do: date, find: 'gunlerden ne|bugun ne gun|ayin kac|bugunun tarihi|tarihi? (?:ne|kac)\b|what day|what(?:''s| is) (?:the|today''?s) date', tr: "Bugün {day} {month} {weekday}.", en: "Today is {english}."}
+
+  - {do: tool, tool: set_volume, args: {change: loudest}, find: '\bses(?:in|ini|i)?\b.*(?:sonuna kadar|en yuksek|full)|loudest|full volume', tr: "Sesimi sonuna kadar açtım.", en: "As loud as I can."}
+  - {do: percent, find: '(?:\bses(?:in|ini|i)?\b|volume).*?(?:yuzde |%)?\b(?P<number>\d{1,3})\b(?! dakika| saat| saniye)', tr: "Sesim artık yüzde {number}.", en: "My volume is at {number} percent now."}
+  - {do: tool, tool: set_volume, args: {change: quieter}, find: '\bses(?:in|ini|i)?\b.*\b(?:kis|kisar|kissana|azalt|dusur|alcalt)\b|daha (?:sessiz|kisik|alcak)(?: sesle)? (?:konus|ol)|\bquieter|volume down|turn (?:it|your voice) down', tr: "Sesimi kıstım.", en: "I turned it down."}
+  - {do: tool, tool: set_volume, args: {change: louder}, find: '\bses(?:in|ini|i)?\b.*\b(?:ac|acar|acsana|yukselt|artir|arttir)\b|daha (?:yuksek|sesli|gur)(?: sesle)? konus|\blouder|volume up|speak up|turn (?:it|your voice) up', tr: "Sesimi açtım.", en: "I turned it up."}
+  - {do: tool, tool: set_volume, args: {change: normal}, find: '\bses(?:in|ini|i)?\b.*\bnormal|normal volume', tr: "Sesim normal hâlinde.", en: "My volume is back to normal."}
+
+  - {do: lights, find: '\b(?:isik|isig|lamba|led)\w*.*\b(?:ac|acar|yak|yakar|kapat|kapatir|sondur|yap|yapar|olsun|cevir|kis|kisar)\b|\blights?\b.*\b(?:on|off|red|green|blue|yellow|orange|purple|pink|white)\b|turn (?:on|off) the lights?',
+     tr: "Işıklarım artık {color}.", en: "My lights are {color} now.", dark: {tr: "Işıklarımı kapattım.", en: "My lights are off."}}
+  - {do: tool, tool: move_head, args: {pan: 130, tilt: 90}, find: '\bsola? (?:bak|don|cevir)|\b(?:kafa|bas)\w* sola?\b|look left|head left', tr: "Sola bakıyorum.", en: "Looking left.", failed: &head {tr: "Başımı çeviremiyorum, kart cevap vermiyor.", en: "I cannot turn my head, the board does not answer."}}
+  - {do: tool, tool: move_head, args: {pan: 50, tilt: 90}, find: '\bsaga? (?:bak|don|cevir)|\b(?:kafa|bas)\w* saga?\b|look right|head right', tr: "Sağa bakıyorum.", en: "Looking right.", failed: *head}
+  - {do: tool, tool: move_head, args: {pan: 90, tilt: 115}, find: '\byukari(?:ya)? bak|\b(?:kafa|bas)\w* (?:yukari|kaldir)|look up|head up', tr: "Yukarı bakıyorum.", en: "Looking up.", failed: *head}
+  - {do: tool, tool: move_head, args: {pan: 90, tilt: 65}, find: '\basagi(?:ya)? bak|\b(?:kafa|bas)\w* (?:asagi|indir)|look down|head down', tr: "Aşağı bakıyorum.", en: "Looking down.", failed: *head}
+  - {do: tool, tool: move_head, args: {pan: 90, tilt: 90}, find: '\b(?:karsiya|one|onune|duz) bak|\b(?:kafa|bas)\w* ortala|look (?:ahead|straight|forward)', tr: "Karşıya bakıyorum.", en: "Looking ahead.", failed: *head}
+  - {do: tool, tool: play_animation, args: {name: dance}, find: '\bdans (?:et|eder|edebilir|etsene)\b|^(?:please |can you |could you )?(?:do a )?dance\b', tr: "Dans ediyorum!", en: "Here I dance!", failed: {tr: "Dans edemiyorum, başımı oynatan kart cevap vermiyor.", en: "I cannot dance, the board that moves my head does not answer."}}
+  - {do: tool, tool: play_animation, args: {name: trick}, find: '\bnumara (?:yap|yapar|goster)|marifetini goster|do a trick|show me a trick', tr: "Bak şimdi!", en: "Watch this!", failed: {tr: "Numara yapamıyorum, başımı oynatan kart cevap vermiyor.", en: "I cannot do a trick, the board that moves my head does not answer."}}
+  - {do: tool, tool: play_sound, args: {name: walle}, find: '\b(?:muzik|melodi|sarki)\w* (?:cal|calar|calsana|soyle|soyler)\b|play (?:some |a )?(?:music|song|melody)', tr: "Bildiğim melodi bu.", en: "This is the melody I know."}
+
+  - {do: battery, find: '\b(?:pil|batarya|sarj)(?:in|iniz|i)?\b.*(?:kac|ne kadar|durum|nasil|var mi|bitti|yuzde)|battery', tr: "Pilim yüzde {number}.", en: "My battery is at {number} percent."}
+  - {do: say, find: '^(?:merhaba|selam|gunaydin|iyi aksamlar|iyi geceler|hello|hi|good (?:morning|evening|night))\b.{0,12}$', tr: "Merhaba! Bilgisayarıma ulaşamıyorum, şu an yalnız basit şeyler yapabilirim.", en: "Hello! I cannot reach my computer, so I can only do simple things now."}
+  - {do: say, find: '^(?:cok )?(?:tesekkur\w*|sag ?ol|eyvallah|thanks|thank you)\b.{0,12}$', tr: "Rica ederim.", en: "You are welcome."}
