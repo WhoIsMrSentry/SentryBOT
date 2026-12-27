@@ -1,7 +1,7 @@
 """Persona manifest, Wiki/URL scraping, and SQLite+FTS5+ONNX RAG for characters.
 
 Replaces the heavy LlamaIndex + Flask server pattern from GLaDOS_Voice with a
-fast local SQLite + FTS5 + shared ONNX e5-small vector index stored inside each
+fast local SQLite + FTS5 + shared sentence model index stored inside each
 persona folder (`modules/ai_provider/config/personalities/<name>/`).
 """
 from __future__ import annotations
@@ -12,16 +12,16 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import yaml
 
-from modules.cognitive_memory.services.text_utils import _stem_tokens, _tokens
+from modules.cognitive_memory.services.text_utils import _stem_tokens, _tokens, shared_words
+from modules.cognitive_memory.services.vectors import EmbedFn, Vectors
 from modules.common.web_extractor import fetch_url_text
 
 logger = logging.getLogger("ai_provider.persona_rag")
 
-EmbedFn = Callable[[str], Any]
 _DEFAULT_PERSONA_DIR = Path("modules/ai_provider/config/personalities")
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
@@ -122,7 +122,7 @@ def _safe_url_slug(url: str, title: str = "") -> str:
 
 
 class PersonaRAG:
-    """SQLite FTS5 + ONNX e5-small knowledge index for one persona directory."""
+    """SQLite FTS5 + sentence model knowledge index for one persona directory."""
 
     def __init__(self, persona_dir: str | Path) -> None:
         self.persona_dir = Path(persona_dir)
@@ -131,9 +131,12 @@ class PersonaRAG:
         self.knowledge_dir = self.persona_dir / "knowledge"
         self.urls_path = self.persona_dir / "urls.txt"
         self._lock = threading.RLock()
-        self._embed_fn: Optional[EmbedFn] = None
         self._fts_available = False
+        self._in_step = False
         self._conn = self._open_conn()
+        self._vectors = Vectors(
+            self._conn, self._lock, "lore_chunks", lambda row: f"{row['title']} {row['text']}".strip()
+        )
         self._init_db()
         self._hook_default_embedder()
 
@@ -159,7 +162,7 @@ class PersonaRAG:
             pass
 
     def set_embedding_provider(self, fn: Optional[EmbedFn]) -> None:
-        self._embed_fn = fn
+        self._vectors.embed = fn
 
     def _init_db(self) -> None:
         with self._lock:
@@ -187,19 +190,6 @@ class PersonaRAG:
             except sqlite3.OperationalError:
                 self._fts_available = False
             con.commit()
-
-    def _compute_embedding(self, text: str) -> Tuple[Optional[bytes], int]:
-        if self._embed_fn is None:
-            return None, 0
-        try:
-            vec = self._embed_fn(f"passage: {text}")
-            if vec is not None:
-                import numpy as np
-
-                return np.asarray(vec, dtype="float32").tobytes(), 1
-        except Exception:
-            pass
-        return None, 0
 
     def read_urls(self) -> List[str]:
         if not self.urls_path.is_file():
@@ -279,13 +269,12 @@ class PersonaRAG:
                 if existing is not None:
                     kept += 1
                     continue
-                blob, est = self._compute_embedding(f"{chunk['title']} {text}".strip())
                 cur = con.execute(
                     """
                     INSERT INTO lore_chunks (chunk_hash, source, title, text, embedding, embed_state)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, NULL, 0)
                     """,
-                    (chash, chunk["source"], chunk["title"], text, blob, est),
+                    (chash, chunk["source"], chunk["title"], text),
                 )
                 row_id = int(cur.lastrowid or 0)
                 if self._fts_available and row_id > 0:
@@ -303,6 +292,7 @@ class PersonaRAG:
                         if self._fts_available:
                             con.execute("DELETE FROM lore_fts WHERE id = ?", (int(row["id"]),))
             con.commit()
+        self._vectors.fill_beside()
 
         return {
             "ok": True,
@@ -314,18 +304,14 @@ class PersonaRAG:
             **fetch_meta,
         }
 
-    def ensure_indexed(self) -> int:
+    def ensure_indexed(self) -> None:
+        """Bring the index in step with the files, once: texts that were changed or deleted do not live on in it."""
         with self._lock:
-            count = int(self._conn.execute("SELECT COUNT(*) FROM lore_chunks").fetchone()[0])
-        if count > 0:
-            return count
-        has_local = self.knowledge_dir.is_dir() and any(
-            p.suffix.lower() in {".md", ".txt"} for p in self.knowledge_dir.iterdir() if p.is_file()
-        )
-        if not has_local:
-            return 0
-        res = self.ingest(fetch_urls=False)
-        return int(res.get("chunks_total", 0))
+            if self._in_step:
+                return
+            self._in_step = True
+            if self.knowledge_dir.is_dir():
+                self.ingest(fetch_urls=False, clear_missing=True)
 
     def recall(self, query: str, *, limit: int = 3) -> List[Dict[str, Any]]:
         q = str(query or "").strip()
@@ -351,7 +337,10 @@ class PersonaRAG:
                     ).fetchall()
                 except Exception:
                     rows = []
-            if not rows or self._embed_fn is not None:
+            near = self._vectors.close_to(q)
+            if near:
+                rows = [*rows, *self._vectors.closest(near, k * 5, {row["id"] for row in rows})]
+            elif not rows or self._vectors.embed is not None:
                 extra = con.execute("SELECT * FROM lore_chunks LIMIT 120").fetchall()
                 seen = {int(r["id"]) for r in rows}
                 for r in extra:
@@ -380,51 +369,22 @@ class PersonaRAG:
                     "title": title,
                     "text": txt,
                     "score": round(min(1.0, float(overlap) + src_boost), 4),
-                    "_blob": row["embedding"],
                 }
             )
-        semantic = self._semantic_rerank(q, scored)
         for item in scored:
-            item.pop("_blob", None)
-            if semantic is not None and item["id"] in semantic:
-                sem = max(0.0, float(semantic[item["id"]]))
+            if item["id"] in near:
+                sem = near[item["id"]]
                 item["semantic"] = round(sem, 4)
                 item["score"] = round(max(0.0, min(1.0, 0.35 * item["score"] + 0.65 * sem)), 4)
         scored.sort(key=lambda x: x["score"], reverse=True)
         return [item for item in scored[:k] if item["score"] > 0.05]
 
-    def _semantic_rerank(self, query: str, scored: List[Dict[str, Any]]) -> Optional[Dict[int, float]]:
-        if self._embed_fn is None or not scored:
-            return None
-        try:
-            import numpy as np
-
-            q_vec = np.asarray(self._embed_fn(f"query: {query}"), dtype="float32")
-            q_vec = q_vec / max(1e-9, float(np.linalg.norm(q_vec)))
-            ids: List[int] = []
-            vecs: List[Any] = []
-            for item in scored:
-                blob = item.get("_blob")
-                if not blob:
-                    continue
-                v = np.frombuffer(blob, dtype="float32")
-                if v.shape != q_vec.shape:
-                    continue
-                vecs.append(v / max(1e-9, float(np.linalg.norm(v))))
-                ids.append(int(item["id"]))
-            if not vecs:
-                return None
-            sims = np.asarray(vecs, dtype="float32") @ q_vec
-            out: Dict[int, float] = {}
-            for cid, raw_s in zip(ids, sims):
-                s = float(raw_s)
-                out[cid] = max(0.0, min(1.0, (s - 0.72) / 0.18)) if s > 0.65 else max(0.0, s)
-            return out
-        except Exception:
-            return None
-
-    def build_prompt_context(self, query: str, *, limit: int = 3) -> str:
-        hits = self.recall(query, limit=limit)
+    def build_prompt_context(self, query: str, *, limit: int = 3, about: str = "") -> str:
+        """With `about` only texts in which one of these words occurs."""
+        hits = [
+            hit for hit in self.recall(query, limit=limit)
+            if not about or shared_words(about, f"{hit['page']} {hit['title']} {hit['text']}")
+        ]
         if not hits:
             return ""
         lines: List[str] = []
