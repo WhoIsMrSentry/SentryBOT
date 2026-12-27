@@ -115,7 +115,9 @@ def get_core_router(agent) -> APIRouter:
 
     @router.post("/speech/interrupt")
     def speech_interrupt() -> Dict[str, Any]:
-        return {"ok": True, "cleared": agent.speech_arbiter.interrupt_all()}
+        """Be quiet, and give up the answer that is still being thought of; else its next sentence would follow."""
+        cleared = agent.speech_arbiter.queue_size()
+        return {"ok": True, "turn_cancelled": agent.drop_answer("speech_interrupt"), "cleared": cleared}
 
     @router.post("/step")
     def step(

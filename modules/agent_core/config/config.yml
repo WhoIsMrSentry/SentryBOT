@@ -1,3 +1,4 @@
+# What agent_core works with; the same names in config/agent.yaml come before these. The speed profiles are only there.
 server:
   host: 0.0.0.0
   port: 8120
@@ -5,7 +6,7 @@ agent:
   model: sentry:latest
   temperature: 0.15
   num_ctx: 8192
-  num_predict: 4096
+  num_predict: 2048
   cooldown_s: 0.1
   request_timeout: 30
   status_interval_s: 1.0
@@ -15,9 +16,45 @@ agent:
   - Hala isliyorum...
   ollama_base_url: http://whoismrsentry.local:11434
   max_steps: 4
-  max_tool_loops: 3
+  look_first: {enabled: true, sure_from: 0.7}  # a question about what is in view: look before the model answers
+  # The model is loaded at the start. Its computer may be switched on later: asked again every retry_s seconds
+  warm_up: {enabled: true, retry_s: 2, load_s: 180}
+  # Bir tur kesildiginde yeni soru, eskisinin birakilmasini en fazla bu kadar bekler
+  handover_wait_s: 5.0
+  # Cevap duyulur, okunmaz: modelden kisa cevap istenir; dinlemezse bu kadar sozcukten sonraki ilk cumlede
+  # durup sorar (60 sozcuk yaklasik 25 sn). 0: sinir yok. long_for ile baslayan bir soz gecerse uzun olani gecerli.
+  spoken_answer:
+    sentences: 3
+    max_words: 60
+    long_max_words: 250
+    long_for: [hikaye, masal, siir, ayrinti, detay, uzun, oku, story, poem, detail, read, everything]
+    go_on: {tr: "Devam edeyim mi?", en: "Shall I go on?"}
+  # Soruyla ilgili araclar gonderilir (hepsi 45 tane); eksik kalani model find_tool ile ister
+  tool_picker:
+    enabled: true
+    max_offered: 12
+  # Sohbetin dil modeline yeniden giden kismi
+  history:
+    chars: 8000                           # ~2700 token; dolunca eski yarisi kisaltilir
+    earlier_chars: 1500                   # Kisaltilan kisimdan kisinin soyledikleri bu kadar yer tutar
+    gap_s: 1800                           # Bu kadar sessizlikten sonra modele kac saat gectigi soylenir
+    keep_h: 12                            # Robot yeniden baslarsa bundan yeni sohbet surer
+    path: data/talk_history.json          # Bos: diske yazilmaz
+  memory:
+    quiet_s: 45                           # Kimse konusmazken LLM ile kalici bilgi cikarilir
+    recall_items: 8                       # Soruyla ilgili en fazla kac bilgi isteme eklenir
+    # Bu sozlerle baslayan bir kelime gecen notlar her soruda gider ("$": kelimenin tamami). En yenileri once
+    always: [alerji, alerjen, astim, diyabet, seker hasta, tansiyon, epilepsi, sara hasta, kalp hasta, kalp pil, colyak,
+             hamile, ilac kullan, ilac al, vejetaryen, vegan$, korkar, korkuyor, korkusu, fobi, dogum gun,
+             allerg, asthma, diabet, epilep, pregnan, vegetarian, afraid, scared of, phobia, birthday]
+    always_items: 4
+    waiting_path: data/memory_waiting.json  # Henuz islenmemis konusmalar; robot kapanirsa acilista devam eder
+    max_waiting: 200                      # Bundan fazlasi birikirse en eskiler dusurulur
+    retry_s: 120                          # LLM cevap vermezse bu kadar sonra yeniden denenir
+    sentences_at_once: 6                  # Uzun konusma, en uzun duraklamadan bolunerek en cok bu kadar cumleyle sorulur
+    answer_tokens: 1024                   # Not listesinin uzunluk siniri; bir not yaklasik 100 tutar
 translation:
-  enabled: true
+  enabled: false
   mode: online_first
   default_source_lang: tr
   bridge_lang: en
@@ -27,38 +64,7 @@ translation:
   local_threads: 2
   fallback_to_ollama: false
   cache_size: 256
-llm:
-  provider: ollama
-  single_model_mode: false
-  model: sentry:latest
-  primary_model: sentry:latest
-  allowed_models:
-  - sentry:latest
-  - glados:latest
-  - nemotron-3.5-bolt:e4b
-  clm_fallback_enabled: false
-  clm_fallback_model: nemotron-3.5-bolt:e4b
-  fallback_on_missing_model: false
-  fallback_on_error: false
-  think: true
-  keep_alive: -1
-models:
-  roles:
-    chat: sentry:latest
-    companion: sentry:latest
-    persona: sentry:latest
-    followup: sentry:latest
-    vision: nemotron-3.5-bolt:e4b
-    vlm: nemotron-3.5-bolt:e4b
-    scene_description: nemotron-3.5-bolt:e4b
-    coder: nemotron-3.5-bolt:e4b
-    developer: nemotron-3.5-bolt:e4b
-    utility: nemotron-3.5-bolt:e4b
-    planner: nemotron-3.5-bolt:e4b
-    reflection: nemotron-3.5-bolt:e4b
-    memory: nemotron-3.5-bolt:e4b
-    translator: nemotron-3.5-bolt:e4b
-    subagent: nemotron-3.5-bolt:e4b
+# Which model answers stands in one place: llm and models in config/agent.yaml. Without a word there only one model is allowed.
 tri_layer:
   enabled: false
   api_native_tools: true
@@ -87,8 +93,9 @@ sensor_loop:
   poll_hz: 2.0
   enabled: true
   hardware_interval_s: 2.0
-  vision_results_interval_s: 5.0
-  visual_context_interval_s: 10.0
+  visual_context_interval_s: 10.0   # only when the camera module runs in another process
+  battery_interval_s: 30.0     # power board state of charge
+  scene_max_age_s: 45.0        # an older scene is no longer told to the LLM as "now"
   skip_hardware_on_pc: true
 action_arbiter:
   default_cooldown_s: 0.5
@@ -101,12 +108,10 @@ progress:
   persona_start_min_elapsed_s: 4.0
 tool_execution:
   timeout_s: 22.0
-  retry_on_timeout: true
   max_retries: 1
 agent_runtime:
   enabled: true
-  max_iterations: 6
-  max_tool_calls: 8
+  max_iterations: 12
   max_retries: 2
   max_replans: 2
   max_execution_time_s: 60.0
@@ -129,57 +134,8 @@ agent_runtime:
     ttl_s: 600
     resume_on_tick: true
 idle:
-  enabled: true
+  enabled: false             # the resting light of the NeoPixel module breathes by itself
   breathe_interval_s: 15.0
-memory:
-  db_name: memory.db
-  consolidation:
-    enabled: true
-    fact_importance: 8
-slam:
-  map_file: map.json
-realtime_profile:
-  active: fast
-  fast:
-    num_predict_chat: 2048
-    num_predict_persona: 2048
-    num_predict_vlm: 512
-    num_predict_vlm_bridge: 256
-    num_ctx: 8192
-    temperature: 0.1
-    request_timeout_s: 15
-    ollama_chat_timeout_s: 12
-    vlm_ask_timeout_s: 14
-    max_subagents: 1
-    subagent_workers: 1
-    subagent_max_steps: 2
-  normal:
-    num_predict_chat: 4096
-    num_predict_persona: 4096
-    num_predict_vlm: 512
-    num_predict_vlm_bridge: 256
-    num_ctx: 8192
-    temperature: 0.15
-    request_timeout_s: 25
-    ollama_chat_timeout_s: 20
-    vlm_ask_timeout_s: 20
-    max_subagents: 2
-    subagent_workers: 2
-    subagent_max_steps: 3
-  rich:
-    num_predict_chat: 4096
-    num_predict_persona: 4096
-    num_predict_vlm: 512
-    num_predict_vlm_bridge: 220
-    num_ctx: 8192
-    temperature: 0.2
-    request_timeout_s: 35
-    ollama_chat_timeout_s: 28
-    vlm_ask_timeout_s: 24
-    max_subagents: 4
-    subagent_workers: 3
-    subagent_max_steps: 4
-
 expression_lease:
   priorities:
     default: 10
