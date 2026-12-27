@@ -35,6 +35,8 @@ from .vision_context_needs_bridge import VisionContextNeedsBridge
 from modules.cognitive_memory.services.world_memory_autowriter import WorldMemoryAutoWriter
 from modules.cognitive_memory.services.world_memory_rag import WorldMemoryRAG as WorldMemory
 from .behavior_composer import BehaviorComposer
+from .brain_lanes import BrainLanes, SenseLoop
+from .brain_pulse import BrainPulse
 from .scene_register import SceneRegister
 
 logger = logging.getLogger("autonomy.brain_init")
@@ -47,6 +49,15 @@ class BrainInitMixin:
         self.config = config
         self.running = False
         self.thread: Optional[threading.Thread] = None
+        lanes_cfg = config.get("lanes", {}) if isinstance(config.get("lanes"), dict) else {}
+        self.lanes = BrainLanes(max_waiting=int(lanes_cfg.get("max_waiting", 24)))
+        self.pulse = BrainPulse()
+        self.speech_is_pushed = False  # True once the speech module hands transcripts over directly
+        self._senses: dict[str, SenseLoop] = {}
+        self._woken = threading.Event()
+        self._think_interval_s = 0.5
+        self._last_think_at = self._next_think_at = 0.0
+        self._known_mode = ""
         self._agentic_decision_in_progress: bool = False
         self._agentic_decision_started_at: float = 0.0
         self._agentic_decision_lock = threading.Lock()
@@ -70,6 +81,7 @@ class BrainInitMixin:
             logger.info("AutonomyBrain: System1Engine not available: %s", exc)
         self.appraisal = AffectiveAppraisal(config)
         self.client = ServiceClient(config.get("endpoints", {}), config=config)
+        self.client.lanes = self.lanes
         self.expression = ExpressionDirector(self.client)
         self.memory = ShortTermMemory(max_items=20)
         companion_cfg = config.get("companion", {}) if isinstance(config.get("companion", {}), dict) else {}
@@ -254,6 +266,7 @@ class BrainInitMixin:
         scene_cfg = self.config.get("scene_register", {}) if isinstance(self.config.get("scene_register"), dict) else {}
         self.scene_register = SceneRegister(window_s=float(scene_cfg.get("window_s", 5.0)))
         self.behavior_composer = BehaviorComposer(brain=self, client=self.client)
+        self.gaze: Any = None  # owner of the look; the gateway connects it
 
         self._init_agent_core()
         self._init_state()
@@ -268,6 +281,8 @@ class BrainInitMixin:
             self.agent = AgentOrchestrator(agent_cfg, autonomy_client=self.client)
             # Agent streaming shares the local mood snapshot without an HTTP round trip.
             self.agent.mood_manager = self.mood
+            if self.agent.memory_consolidator is not None:
+                self.agent.memory_consolidator.world_memory = self.world_memory
             if hasattr(self, "goal_executor") and hasattr(self.goal_executor, "set_decision_traces"):
                 traces = getattr(self.agent, "decision_traces", None)
                 if traces is not None:
@@ -298,7 +313,7 @@ class BrainInitMixin:
             "last_vision_poll": 0.0,
             "owner_last_seen": 0.0,
             "owner_lockout_until": 0.0,
-            "owner_last_greet": 0.0,
+            "quiet_until": 0.0,
             "rfid_authorized_until": 0.0,
             "last_speaker": None,
             "persona_mode": None,
@@ -320,15 +335,17 @@ class BrainInitMixin:
             "sound_interrupt": {},
             "sound_interrupt_history": [],
         }
-        self._people_last_seen = {}
+        self._people_last_seen = {}  # last time a sighting was processed
+        self._people_noted_at = {}  # last time they were seen or heard; a visit begins after a long absence
+        self._people_distance = {}  # metres, when they were last in view
+        self._people_in_view_at = {}  # last time any frame showed them
+        self._init_initiative()
+        self._init_shutdown()
         self._last_emotion_sent = None
         self._current_people = {}
         self._attempt_log = []
         self._owner_report_pending = False
         self._llm_rate_limit_until = 0.0
-        self._last_owner_scan = 0.0
-        self._last_idle_action = 0.0
-        self._last_agentic_ts = 0.0
         self._last_alone_appraisal_ts = 0.0
         self._last_darkness_appraisal_ts = 0.0
         self._last_owner_left_appraisal_ts = 0.0
@@ -339,6 +356,7 @@ class BrainInitMixin:
         self._speech_dedup_lock = threading.RLock()
         self._active_speech_req_id: str = ""
         self._speech_busy: bool = False
+        self._audio_speech_busy: bool = False
         self._speech_min_interval_s = float(
             self.config.get("request_timeouts", {}).get("speech_min_interval_s", 2.0)
         )
