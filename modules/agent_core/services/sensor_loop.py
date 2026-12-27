@@ -20,6 +20,10 @@ import threading
 import time
 from typing import Optional
 
+from modules.arduino_serial.services.power_state import UNKNOWN, power_summary
+from modules.common.failure_log import note_failure
+from modules.common.runtime_target import read_cpu_temp_c
+
 logger = logging.getLogger("agent.sensors")
 
 
@@ -48,8 +52,8 @@ class SensorFeedbackLoop:
         poll_hz: float = 2.0,
         enabled: bool = True,
         hardware_interval_s: float = 2.0,
-        vision_results_interval_s: float = 5.0,
         visual_context_interval_s: float = 10.0,
+        battery_interval_s: float = 30.0,
         skip_hardware_on_pc: bool = True,
         system1_engine=None,
     ):
@@ -58,8 +62,8 @@ class SensorFeedbackLoop:
         self.enabled = bool(enabled)
         self.loop_interval = 1.0 / max(0.1, _safe_float(poll_hz, 2.0, 0.1))
         self.hardware_interval_s = _safe_float(hardware_interval_s, 2.0, 0.2)
-        self.vision_results_interval_s = _safe_float(vision_results_interval_s, 5.0, 0.5)
         self.visual_context_interval_s = _safe_float(visual_context_interval_s, 10.0, 1.0)
+        self.battery_interval_s = _safe_float(battery_interval_s, 30.0, 1.0)
         self.skip_hardware_on_pc = bool(skip_hardware_on_pc)
         self.system1_engine = system1_engine
         self.running = False
@@ -81,10 +85,9 @@ class SensorFeedbackLoop:
         self.thread = threading.Thread(target=self._poll_loop, daemon=True)
         self.thread.start()
         logger.info(
-            "Sensor feedback loop started (tick=%.2fs hardware=%.1fs vision_results=%.1fs context=%.1fs pc_test=%s).",
+            "Sensor feedback loop started (tick=%.2fs hardware=%.1fs context=%.1fs pc_test=%s).",
             self.loop_interval,
             self.hardware_interval_s,
-            self.vision_results_interval_s,
             self.visual_context_interval_s,
             self.pc_test,
         )
@@ -151,31 +154,37 @@ class SensorFeedbackLoop:
                 uid = rfid.get("uid")
                 if uid:
                     updates["last_rfid"] = str(uid)
-        except Exception:
+        except Exception as exc:
+            note_failure("sensor reading", exc, logger)
             self._last["hardware"] = time.time() + 10.0
         return updates
 
-    def _read_vision_results(self) -> dict:
-        updates = {}
-        try:
-            vision = self.client.get_latest_vision_results(limit=1)
-            if vision and isinstance(vision, list) and len(vision) > 0:
-                latest = vision[0]
-                updates["person_detected"] = bool(latest.get("name") or latest.get("label"))
-                updates["person_name"] = str(latest.get("name", "")) if latest.get("name") else None
-            else:
-                updates["person_detected"] = False
-        except Exception:
-            pass
-        return updates
+    def _read_battery(self) -> dict:
+        """What changes slowly: the battery and the temperatures; None where nobody measured it."""
+        if self.pc_test and self.skip_hardware_on_pc:
+            return {}
+        said = power_summary(self.client.read_sensor("power_status")) or UNKNOWN
+        return {
+            "battery_percent": said["battery_percent"], "power_source": said["power_source"],
+            "body_temp_c": self._warmest_place(), "cpu_temp_c": read_cpu_temp_c(),
+        }
+
+    def _warmest_place(self) -> Optional[float]:
+        """Of the sensors inside the body; the board answers with one number or null for each."""
+        reply = self.client.read_sensor("temp_read")
+        measured = [float(one) for one in (reply.get("temps") if isinstance(reply, dict) else None) or [] if isinstance(one, (int, float))]
+        return max(measured, default=None)
 
     def _read_visual_context(self) -> None:
+        """Only when the camera runs in another process; here the world state asks it directly."""
+        if getattr(self.world_state, "look", None) is not None:
+            return
         try:
-            ctx = self.client.get_visual_context()
-            if isinstance(ctx, dict) and ctx.get("available") and ctx.get("context"):
-                self.world_state.update_scene(ctx)
-        except Exception:
-            pass
+            view = self.client.get_visual_context()
+            if isinstance(view, dict):
+                self.world_state.update_scene(view)
+        except Exception as exc:
+            note_failure("scene reading", exc, logger)
 
     def _poll_loop(self):
         try:
@@ -195,8 +204,8 @@ class SensorFeedbackLoop:
                 if self.client:
                     if self._due("hardware", self.hardware_interval_s, now):
                         updates.update(self._read_hardware())
-                    if self._due("vision_results", self.vision_results_interval_s, now):
-                        updates.update(self._read_vision_results())
+                    if self._due("battery", self.battery_interval_s, now):
+                        updates.update(self._read_battery())
                     if self._due("visual_context", self.visual_context_interval_s, now):
                         self._read_visual_context()
 
