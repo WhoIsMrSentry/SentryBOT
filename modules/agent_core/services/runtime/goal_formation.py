@@ -39,8 +39,18 @@ def normalize_need_scores(scores: Dict[str, Any]) -> Dict[str, float]:
     return {key: max(0.0, min(1.0, value / scale)) for key, value in parsed.items()}
 
 
-def needs_from_snapshot(snapshot: Dict[str, Any]) -> List[NeedSignal]:
+def need_strengths(snapshot: Dict[str, Any]) -> Dict[str, float]:
+    """Scores as 0..1 need strengths. `safety` becomes risk: one engine reports 100 = safe, the other 1 = hazard."""
+    from modules.autonomy.services.needs_engine import extract_risk_and_safety
+
     scores = normalize_need_scores(snapshot.get("scores") or {})
+    if "safety" in scores:
+        scores["safety"] = extract_risk_and_safety(snapshot)[0]
+    return scores
+
+
+def needs_from_snapshot(snapshot: Dict[str, Any]) -> List[NeedSignal]:
+    scores = need_strengths(snapshot)
     signals: List[NeedSignal] = []
     for kind, strength in scores.items():
         if kind in {"owner_proximity"}:
@@ -270,7 +280,6 @@ class GoalFormationService:
                 metadata={"goal_plan": active.goal_plan},
             )
             self._trace("goal_selected", decision, note="resume")
-            self.evaluator.record_selection(decision.selected_intent or "resume_existing_goal", now=ts)
             self._last_decision = decision
             return decision
 
@@ -300,7 +309,6 @@ class GoalFormationService:
             timestamp=ts,
         )
         self._trace("goal_selected", decision)
-        self.evaluator.record_selection(selected.intent, now=ts)
         self._last_decision = decision
         return decision
 
@@ -312,7 +320,7 @@ class GoalFormationService:
         now: float,
         previous_plan: Optional[Dict[str, Any]] = None,
     ) -> GoalFormationContext:
-        scores = normalize_need_scores(snapshot.get("scores") or {})
+        scores = need_strengths(snapshot)
         perception = dict(snapshot.get("perception") or {})
         if snapshot.get("scene") and isinstance(snapshot.get("scene"), dict):
             perception.setdefault("hazards", snapshot["scene"].get("hazards"))

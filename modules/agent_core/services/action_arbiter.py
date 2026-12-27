@@ -1,6 +1,6 @@
 """Central action arbitration for SentryBOT.
 
-Every physical or behavioural action (head move, speak, lights, VLM call, â€¦)
+Every physical or behavioural action (head move, speak, lights, VLM call, ...)
 is submitted here as an ``ActionRequest``.  The arbiter enforces:
 
 * strict priority ordering
@@ -27,7 +27,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, List
 
 logger = logging.getLogger("agent.action_arbiter")
 
@@ -63,7 +63,7 @@ VALID_ACTION_TYPES = frozenset({
     "laser", "buzzer", "legs_posture", "legs_move", "ears",
 })
 
-# Exclusive resource groups â€“ at most one active action per group.
+# Exclusive resource groups: at most one active action per group.
 _EXCLUSIVE_GROUPS: Dict[str, str] = {
     "speak": "tts",
     "vision_vlm_call": "vlm",
@@ -73,6 +73,7 @@ _EXCLUSIVE_GROUPS: Dict[str, str] = {
     "face_focus": "head",
     "follow_owner": "head",
     "stop_follow": "head",
+    "animation": "head",
 }
 
 
@@ -133,6 +134,11 @@ class ActionArbiter:
         self, action_type: str, handler: Callable[[ActionRequest], Any]
     ) -> None:
         self._dispatch_handlers[action_type] = handler
+
+    @property
+    def action_types(self) -> List[str]:
+        """What somebody carries out; anything else would only be promised."""
+        return sorted(self._dispatch_handlers)
 
     # â”€â”€ Submit â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def submit(self, request: ActionRequest) -> Dict[str, Any]:
@@ -318,11 +324,6 @@ class ActionArbiter:
             "_dispatch": True,
             "_handler": handler,
         }
-
-    def release_exclusive(self, group: str) -> None:
-        """Manually release an exclusive resource lock."""
-        with self._lock:
-            self._exclusive_locks.pop(group, None)
 
     @staticmethod
     def _source_base_priority(source: str) -> int:

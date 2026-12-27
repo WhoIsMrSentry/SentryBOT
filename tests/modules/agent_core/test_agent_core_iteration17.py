@@ -271,7 +271,6 @@ def test_memory_consolidator_semantic_dry_and_shared_step_core(monkeypatch):
     agent.is_busy = False
     agent.last_run = 0.0
     agent.cooldown = 0.0
-    agent.max_history = 10
     agent.chat_history = []
     agent._history_lock = threading.RLock()
     agent.tri_layer_enabled = True
@@ -310,7 +309,7 @@ def test_memory_consolidator_semantic_dry_and_shared_step_core(monkeypatch):
     assert ev_res and ev_res["text"] == "Tri Layer Cevabı"
     assert agent.world_state.get_state()["speaker"] == "Emre"
     # chat_history stores clean user + assistant pairs without [World State] / SECRET_WM_BLOB
-    assert agent.chat_history[-2] == {"role": "user", "content": "Kullanıcıyı nazikçe selamla lütfen"}
+    assert agent.chat_history[-2] == {"role": "user", "content": "Kullanıcıyı nazikçe selamla lütfen", "event": True}
     assert agent.chat_history[-1] == {"role": "assistant", "content": "Tri Layer Cevabı"}
 
     # Detect text language called at most once across 3 streamed sentences
@@ -328,7 +327,7 @@ def test_memory_consolidator_semantic_dry_and_shared_step_core(monkeypatch):
     cb("İkinci cümle.", 1)
     cb("Üçüncü cümle.", 2)
     assert len(enqueued) == 3
-    assert lang_calls["n"] == 1
+    assert lang_calls["n"] == 1  # only a sentence of three words or more can change the voice
 
     # /step uses tri_layer when tri_layer_enabled=True and native_tools is omitted
     from fastapi import FastAPI

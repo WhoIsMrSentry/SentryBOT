@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .capability_index import CapabilityIndex
@@ -41,12 +40,6 @@ def looks_like_tool_error(result: Any) -> bool:
         or text.startswith("traceback")
         or text.startswith("görüş verisi şu an kullanılamıyor")
     )
-
-
-def format_tool_content(payload: Any) -> str:
-    if isinstance(payload, (dict, list)):
-        return json.dumps(payload, ensure_ascii=False)
-    return str(payload)
 
 
 class NativeToolRecovery:

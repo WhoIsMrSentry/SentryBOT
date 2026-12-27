@@ -30,19 +30,23 @@ class IdleBehaviorSystem:
     and without conflicting with AutonomyBrain's idle planner.
     """
 
-    def __init__(self, agent_orchestrator, client=None):
+    def __init__(self, agent_orchestrator, client=None, enabled=True, breathe_interval_s=15.0):
         """
         Args:
             agent_orchestrator: The Agent (to check if busy).
             client: ServiceClient for direct NeoPixel/OLED calls.
+            enabled: Off where the resting light of the NeoPixel module already breathes by itself.
+            breathe_interval_s: Seconds between two breaths.
         """
+        self.enabled = enabled
+        self.breathe_interval_s = breathe_interval_s
         self.agent = agent_orchestrator
         self.client = client
         self.running = False
         self.thread: Optional[threading.Thread] = None
 
     def start(self):
-        if self.running:
+        if self.running or not self.enabled:
             return
         self.running = True
         self.thread = threading.Thread(target=self._idle_loop, daemon=True)
@@ -64,8 +68,8 @@ class IdleBehaviorSystem:
                     self.client
                     and not self.agent.is_busy
                 ):
-                    # Gentle breathing lights every 15s via expression / lease manager
-                    if now - last_breathe > 15.0:
+                    # Gentle breathing lights via expression / lease manager
+                    if now - last_breathe > self.breathe_interval_s:
                         try:
                             if hasattr(self.client, "express_emotion"):
                                 self.client.express_emotion("neutral", modalities=["leds"], duration_s=3.0)

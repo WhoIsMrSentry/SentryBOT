@@ -280,7 +280,7 @@ def test_life_loop_soft_interrupt_still_supersedes_waiting():
             "dominant_need": "social",
             "recommended_goal": "engage_owner",
             "confidence": 0.8,
-            "scores": {"social": 85, "curiosity": 20, "safety": 5, "rest": 10, "energy": 70},
+            "scores": {"social": 85, "curiosity": 20, "safety": 95, "rest": 10, "energy": 70},
             "perception": {"novelty": 0.1},
             "preferences": {},
             "routines": {},

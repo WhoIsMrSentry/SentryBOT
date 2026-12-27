@@ -29,7 +29,6 @@ from .schemas import (
     Plan,
     PlanStep,
     PolicyConstraints,
-    ReplanContext,
     RuntimeBudgetUsage,
     RuntimeState,
     StepStatus,
@@ -667,28 +666,6 @@ class CompanionExecutionLoop:
             {"strategy": "fallback_observe_wait", "failure_class": failure.value}
         )
         return True
-
-    def _build_replan_context(
-        self,
-        *,
-        goal: Goal,
-        plan: Plan,
-        failed_step: PlanStep,
-        observation: Observation,
-        evaluation: Evaluation,
-    ) -> ReplanContext:
-        return build_replan_context(
-            goal=goal,
-            plan=plan,
-            failed_step=failed_step,
-            observation=observation,
-            evaluation=evaluation,
-            capabilities=self.capabilities,
-            policy_constraints=self.policy_constraints,
-            budget=self.budget,
-            usage=self.usage,
-            recovery_history=self._recovery_history,
-        )
 
     def _persist_snapshot(
         self,

@@ -334,9 +334,6 @@ class RuntimeBudgetUsage:
             return float(self.active_elapsed_s)
         return max(0.0, ts - float(self.started_at))
 
-    def can_retry(self, budget: Budget) -> bool:
-        return self.retries < max(0, int(budget.max_retries))
-
     def can_replan(self, budget: Budget) -> bool:
         return self.replans < max(0, int(budget.max_replans))
 
