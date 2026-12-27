@@ -5,10 +5,12 @@ import re
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from modules.agent_core.services.seeing_question import asks_about_the_picture
 from modules.agent_core.services.system1_engine import System1Decision
 from modules.agent_core.services.system1_action_contract import (
     build_system1_action_proposal,
 )
+from modules.agent_core.services.tool_picker import sounds_like_a_search
 
 logger = logging.getLogger("agent.system1_rules")
 
@@ -101,19 +103,6 @@ _CAMERA_DIRECT_PATTERNS: Tuple[str, ...] = (
     r"\btake\s+(?:a\s+)?(?:photo|picture|photo)\b",
 )
 
-_CAMERA_SOFT_PATTERNS: Tuple[str, ...] = (
-    r"\bne\s+(?:görüyorsun|görüyor|bakıyorsun)\b",
-    r"\bet(?:afa|rafa)\s+bak\b",
-    r"\b(?:yüz(?:ler)?|faces?|nesneler?)\s+(?:var\s+|gör|ara|tanı)\b",
-    r"\bwhat(?:'s|\s+is|\s+do\s+you)\s+(?:see|on\s+(?:the\s+)?(?:screen|camera))\b",
-    r"\bwho\s+is\s+(?:that|this|on\s+(?:the\s+)?camera)\b",
-    r"\bkamera(?:daki|da|ya)?\s+(?:kişi|kim|ne)\b",
-    r"\bekranda\s+(?:ne|kim|hangi\s+yazı)\b",
-    r"\b(?:bu|şu|karşındaki|oradaki)\s+(?:kişi\s+)?kim\b",
-    r"\bkişi\s+kim\b",
-    r"\bkamera\s+(?:görüntüsü|bakış)\b",
-)
-
 _SPEAK_DIRECT_PATTERNS: Tuple[str, ...] = (
     r"\b(?:şarkı|müzik|melodi)\s+(?:söyle|çal|başla|koy)\b",
     r"\bsing\s+(?:a\s+)?(?:song|music)\b",
@@ -169,7 +158,6 @@ _HEAD_RE = tuple(re.compile(p, re.IGNORECASE) for p in _HEAD_PATTERNS)
 _MOTION_RE = tuple(re.compile(p, re.IGNORECASE) for p in _MOTION_PATTERNS)
 _FOLLOW_STOP_RE = tuple(re.compile(p, re.IGNORECASE) for p in _FOLLOW_STOP_PATTERNS)
 _CAMERA_DIRECT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _CAMERA_DIRECT_PATTERNS)
-_CAMERA_SOFT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _CAMERA_SOFT_PATTERNS)
 _SPEAK_DIRECT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _SPEAK_DIRECT_PATTERNS)
 _SPEAK_SOFT_RE = tuple(re.compile(p, re.IGNORECASE) for p in _SPEAK_SOFT_PATTERNS)
 _DISPLAY_GENERATE_RE = tuple(re.compile(p, re.IGNORECASE) for p in _DISPLAY_GENERATE_PATTERNS)
@@ -186,8 +174,23 @@ _SELF_INTRO_OR_GREETING_RE = re.compile(
 _AFFECT_RE = {k: tuple(re.compile(p, re.IGNORECASE) for p in v) for k, v in _AFFECT_PATTERNS.items()}
 
 
+_ANSWER_WORDS = frozenset(
+    "evet hayır hayir yok olur olmaz tamam peki tabii tabi elbette aynen kesinlikle lütfen lutfen teşekkürler sağol eyvallah "
+    "yes yeah yep no nope nah ok okay sure right exactly fine good please thanks thank you".split()
+)
+
+
 def _norm_text(text: str) -> str:
     return str(text or "").strip().casefold().replace("\u0307", "")
+
+
+def is_bare_answer(text: str) -> bool:
+    """"evet", "tamam olur", "yes please": belongs to the question before it and is no order of its own.
+
+    The embedding layer took a lone "yes" for "turn light red" (0.83).
+    """
+    words = re.findall(r"\w+", _norm_text(text))
+    return bool(words) and all(word in _ANSWER_WORDS for word in words)
 
 
 def _search(text: str, patterns: Tuple[re.Pattern[str], ...]) -> Optional[re.Pattern[str]]:
@@ -478,7 +481,21 @@ def classify(
             affect_confidence=affect_conf,
         )
 
-    if _search(cleaned, _CAMERA_SOFT_RE):
+    if sounds_like_a_search(text):
+        return _build_decision(
+            rule="missing_thing_conversation",
+            text=text,
+            target_module="camera",
+            target_confidence=0.78,
+            direct=False,
+            direct_confidence=0.80,
+            urgency=urgency,
+            urgency_confidence=0.70,
+            t0=t0,
+            suggested_tool="find_object",
+        )
+
+    if asks_about_the_picture(text):
         return _build_decision(
             rule="camera_query_conversation",
             text=text,

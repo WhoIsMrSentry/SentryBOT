@@ -221,6 +221,7 @@ class System1Engine:
         filler_cfg = _cfg.get("filler", {}) if isinstance(_cfg.get("filler"), dict) else {}
         self.filler_enabled = bool(filler_cfg.get("enabled", True))
         self.filler_cooldown_s = float(filler_cfg.get("cooldown_s", 12.0))
+        self.filler_after_s = float(filler_cfg.get("after_s", 1.0))
         self.filler_mood_aware = bool(filler_cfg.get("mood_aware", True))
         self._last_filler_ts = 0.0
 
@@ -361,17 +362,12 @@ class System1Engine:
         self,
         user_prompt: str,
         world_state: Optional[Dict[str, Any]] = None,
-        visual_context: Optional[str] = None,
     ) -> Tuple[bool, Optional["System1Decision"]]:
         """Determine if the prompt qualifies for instant hardware fast-path execution."""
         if not self.fast_path_enabled:
             return False, None
 
-        decision = self.decide_with_context(
-            user_prompt,
-            world_state=world_state,
-            visual_context=visual_context,
-        )
+        decision = self.decide_with_context(user_prompt, world_state=world_state)
         if decision is None:
             return False, None
 
@@ -392,18 +388,9 @@ class System1Engine:
         self,
         text: str,
         world_state: Optional[Dict[str, Any]] = None,
-        visual_context: Optional[str] = None,
     ) -> Optional["System1Decision"]:
-        """Context-enriched System 1 decision adjusted by world state."""
-        enriched = str(text or "").strip()
-        if not enriched:
-            return None
-
-        if visual_context:
-            scene_hint = str(visual_context)[:100]
-            enriched = f"{enriched} [Sahne: {scene_hint}]"
-
-        decision = self.decide(enriched)
+        """System 1 decision adjusted by world state."""
+        decision = self.decide(str(text or "").strip())
         if decision is None:
             return None
 

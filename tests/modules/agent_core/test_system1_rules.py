@@ -1,5 +1,7 @@
+import pytest
+
 from modules.agent_core.services.system1_engine import System1Engine
-from modules.agent_core.services.system1_rules import classify
+from modules.agent_core.services.system1_rules import classify, is_bare_answer
 
 CASES = [
     ("hemen dur", "emergency_stop", True),
@@ -115,3 +117,11 @@ def test_disgust_and_anger_affect_rules():
     assert anger_dec.affective_event == "anger"
     assert anger_dec.is_direct_command is False
 
+
+@pytest.mark.parametrize("text, bare", [
+    ("yes", True), ("Evet", True), ("Tamam, olur.", True), ("HAYIR", True), ("okay thanks", True),
+    ("evet ışıkları aç", False), ("dur", False), ("stop", False), ("yes turn on the lights", False), ("", False),
+])
+def test_a_bare_answer_is_no_command(text, bare):
+    """The embedding layer took a lone "yes" for "turn light red"."""
+    assert is_bare_answer(text) is bare

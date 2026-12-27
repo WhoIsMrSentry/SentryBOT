@@ -97,8 +97,8 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
             module="animate",
             role="Animation specialist",
             goal="Control expressive movement and animation cues.",
-            allowed_tools=("interaction_event", "set_lights", "oled_face"),
-            keywords=("animation", "animate", "gesture", "move style"),
+            allowed_tools=("play_animation", "interaction_event", "set_lights", "oled_face"),
+            keywords=("animation", "animate", "gesture", "move style", "dance", "dans", "trick", "numara"),
         ),
         "arduino_serial": SubAgentProfile(
             module="arduino_serial",
@@ -114,7 +114,7 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
             allowed_tools=(
                 "search_memory", "remember_fact", "search_social_memory", "interaction_event",
                 "set_emotion", "get_sensor_data", "set_lights", "oled_face",
-                "move_head", "play_sound", "speak", "queue_action",
+                "move_head", "play_animation", "play_sound", "speak", "queue_action",
             ),
             keywords=("autonomy", "idle", "bored", "follow", "behavior", "sinirlen", "mutlu", "duygu", "ifade", "companion", "hatırla", "unutma"),
         ),
@@ -131,7 +131,7 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
             goal="Interpret camera view via VLM/OCR, identify visible people or screens, and research entities online when needed.",
             allowed_tools=(
                 "get_vision", "get_visual_context", "describe_scene",
-                "ask_vlm_about_scene", "read_text_ocr",
+                "ask_vlm_about_scene", "find_object", "read_text_ocr",
                 "web_search", "fetch_webpage", "get_sensor_data",
             ),
             keywords=(
@@ -234,15 +234,15 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
             module="scheduler",
             role="Scheduling specialist",
             goal="Plan timed or recurring actions.",
-            allowed_tools=("search_memory",),
-            keywords=("schedule", "timer", "cron", "later", "remind"),
+            allowed_tools=("set_reminder", "list_reminders", "cancel_reminder", "tell_when", "stop_telling", "search_memory"),
+            keywords=("schedule", "timer", "cron", "later", "remind", "hatırlat", "alarm", "zamanlayıcı", "uyandır", "haber ver"),
         ),
         "speak": SubAgentProfile(
             module="speak",
             role="Speech output specialist",
             goal="Shape voice output and response tone.",
-            allowed_tools=("speak", "play_sound", "set_emotion"),
-            keywords=("speak", "say", "voice", "tts", "reply", "söyle", "soyle", "seslendir", "konuş", "konus"),
+            allowed_tools=("speak", "set_volume", "play_sound", "set_emotion"),
+            keywords=("speak", "say", "voice", "volume", "tts", "reply", "söyle", "soyle", "seslendir", "sesini", "konuş", "konus"),
         ),
         "speech": SubAgentProfile(
             module="speech",
@@ -272,7 +272,7 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
             allowed_tools=(
                 "get_vision", "get_visual_context", "describe_scene",
                 "search_memory", "focus_person", "remember_person",
-                "update_person_relationship", "ask_vlm_about_scene",
+                "update_person_relationship", "ask_vlm_about_scene", "find_object",
                 "read_text_ocr", "web_search", "fetch_webpage",
                 "get_sensor_data", "start_owner_follow", "stop_follow",
             ),
@@ -283,6 +283,7 @@ def build_subagent_profiles(overrides: Dict[str, dict] | None = None) -> Dict[st
                 "tehlike", "bak", "kamera", "sahne", "kişi", "tanı",
                 "ekran", "ekranda", "ocr", "oku", "yazı", "araştır",
                 "see", "look", "person", "face", "scene", "who", "screen",
+                "nerede", "bulam", "kayb", "where", "lost", "find",
             ),
         ),
         "wakeword": SubAgentProfile(
@@ -392,7 +393,7 @@ class TriLayerRouter:
         _PRIORS = [
             ({"navigate", "navigation", "route", "where", "location", "path"}, {"agent_core": 1.2, "autonomy": 0.8}),
             ({"health", "fault", "diagnostic", "error", "status"}, {"diagnostics": 1.2}),
-            ({"schedule", "timer", "later", "remind", "periodic"}, {"scheduler": 1.1}),
+            ({"schedule", "timer", "later", "remind", "periodic", "hatırlat", "alarm"}, {"scheduler": 1.1}),
             (
                 {
                     "görsel", "görseli", "resim", "resmi", "çiz", "çizer", "çizim",

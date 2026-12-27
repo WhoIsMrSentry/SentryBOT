@@ -208,7 +208,7 @@ def test_system1_engine_decide_and_fast_path():
     assert dec is not None
 
 
-def test_should_fast_path_uses_world_and_visual_context(monkeypatch):
+def test_should_fast_path_uses_the_world_state(monkeypatch):
     seen = []
     _stub_rules(monkeypatch, _make_decision(), seen=seen)
     engine = _fresh_engine()
@@ -216,13 +216,12 @@ def test_should_fast_path_uses_world_and_visual_context(monkeypatch):
     is_fast, decision = engine.should_fast_path(
         "ışığı değiştir",
         world_state={"battery_percent": 12},
-        visual_context="masa üzerinde laptop",
     )
 
     assert is_fast is True
     assert decision is not None
     assert decision.urgency_score >= engine.high_urgency_threshold
-    assert seen and "Sahne: masa üzerinde laptop" in seen[-1]
+    assert seen[-1] == "ışığı değiştir"
 
 
 def test_emergency_decision_qualifies_for_fast_path():
@@ -276,19 +275,6 @@ def test_decide_with_context_adjusts_urgency(monkeypatch):
     )
     assert decision is not None
     assert decision.urgency_score >= engine.high_urgency_threshold
-
-
-def test_decide_with_context_visual_enrichment(monkeypatch):
-    seen = []
-    _stub_rules(monkeypatch, _make_decision(), seen=seen)
-    engine = _fresh_engine()
-
-    decision = engine.decide_with_context(
-        "ışıkları değiştir",
-        visual_context="2 kişi, masa, laptop",
-    )
-    assert decision is not None
-    assert seen and "Sahne:" in seen[-1]
 
 
 def test_decide_with_context_follow_active_boosts_camera(monkeypatch):
