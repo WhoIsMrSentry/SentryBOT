@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Dict, Optional
+from urllib.parse import urlencode
 
 from modules.arduino_serial.contract import (
     build_buzzer_cmd,
@@ -10,7 +12,9 @@ from modules.arduino_serial.contract import (
     build_drive_cmd,
     build_laser_cmd,
     build_simple_cmd,
-    build_stepper_cmd,
+    build_sound_play_cmd,
+    build_turn_cmd,
+    drive_ttl_ms,
 )
 
 logger = logging.getLogger("agent.handlers")
@@ -73,14 +77,17 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         except Exception as exc:
             return {"ok": False, "reason": "http_exception", "error": str(exc)}
 
+    def _turn_head(pan: Any, tilt: Any) -> Dict[str, Any]:
+        clamp = orchestrator.safety_filter.clamp_servo
+        query = urlencode({"head_pan": clamp(int(pan)), "head_tilt": clamp(int(tilt))})
+        result = _http_post(f"/vlm/track?{query}")
+        data = result.get("data")
+        if isinstance(data, dict) and data.get("ok") is False:
+            return {"ok": False, "reason": str(data.get("error") or "head_move_rejected")}
+        return result
+
     def _handle_head(req):
-        pan = orchestrator.safety_filter.clamp_servo(int(req.payload.get("pan", 90)))
-        tilt = orchestrator.safety_filter.clamp_servo(int(req.payload.get("tilt", 90)))
-        drive = int(req.payload.get("drive", 0) or 0)
-        return _http_post(
-            "/vlm/track",
-            {"head_pan": pan, "head_tilt": tilt, "drive": drive},
-        )
+        return _turn_head(req.payload.get("pan", 90), req.payload.get("tilt", 90))
 
     def _handle_lights(req):
         if not orchestrator.autonomy_client:
@@ -103,6 +110,7 @@ def register_default_action_handlers(orchestrator: Any) -> None:
             effect,
             color=color if isinstance(color, list) else None,
             lease_source=req.source,
+            **({"order": True} if req.payload.get("order") else {}),
         )
 
     def _handle_vision_query(req):
@@ -122,7 +130,9 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         if not isinstance(steps, list) or not steps:
             steps = [(60, 90), (90, 90), (120, 90), (90, 90)]
         last: Dict[str, Any] = {}
-        for entry in steps:
+        for index, entry in enumerate(steps):
+            if index:
+                time.sleep(orchestrator._look_around_dwell_s)  # let the head get there
             if isinstance(entry, dict):
                 pan = entry.get("pan", 90)
                 tilt = entry.get("tilt", 90)
@@ -131,13 +141,7 @@ def register_default_action_handlers(orchestrator: Any) -> None:
                     pan, tilt = entry
                 except Exception:
                     continue
-            last = _http_post(
-                "/vlm/track",
-                {
-                    "head_pan": orchestrator.safety_filter.clamp_servo(int(pan or 90)),
-                    "head_tilt": orchestrator.safety_filter.clamp_servo(int(tilt or 90)),
-                },
-            )
+            last = _turn_head(pan or 90, tilt or 90)
         return last
 
     def _handle_face_focus(req):
@@ -303,21 +307,18 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         payload = req.payload if isinstance(req.payload, dict) else {}
         direction = str(payload.get("direction") or "stop").strip().lower()
         if direction == "stop":
-            return _arduino_exec(build_simple_cmd("estop"), timeout_s=1.0)
+            return _arduino_exec(build_drive_cmd(0), timeout_s=1.0)  # ramped stop, not a latched e-stop
         raw_speed = int(payload.get("speed", 60) or 60)
         safe_speed = abs(int(orchestrator.safety_filter.clamp_stepper(raw_speed)))
         if safe_speed == 0:
             return _arduino_exec(build_drive_cmd(0), timeout_s=1.0)
-        if direction == "forward":
-            return _arduino_exec(build_drive_cmd(safe_speed), timeout_s=1.2)
-        if direction == "backward":
-            return _arduino_exec(build_drive_cmd(-safe_speed), timeout_s=1.2)
+        steps = max(20, min(2000, int(payload.get("steps", 200) or 200)))
+        if direction in {"forward", "backward"}:
+            value = safe_speed if direction == "forward" else -safe_speed
+            return _arduino_exec(build_drive_cmd(value, ttl_ms=drive_ttl_ms(steps / safe_speed)), timeout_s=1.2)
         if direction in {"left", "right"}:
             sign = 1 if direction == "right" else -1
-            steps = max(20, min(2000, int(payload.get("steps", 200) or 200)))
-            r0 = _arduino_exec(build_stepper_cmd(0, "pos", sign * steps, drive=safe_speed), timeout_s=1.2)
-            r1 = _arduino_exec(build_stepper_cmd(1, "pos", -sign * steps, drive=safe_speed), timeout_s=1.2)
-            return {"ok": bool(r0.get("ok") and r1.get("ok")), "left": r0, "right": r1}
+            return _arduino_exec(build_turn_cmd(sign * steps, speed=safe_speed), timeout_s=1.2)  # relative
         return {"ok": False, "reason": "invalid_direction"}
 
     def _handle_laser(req):
@@ -382,7 +383,19 @@ def register_default_action_handlers(orchestrator: Any) -> None:
         ms = max(10, min(2000, int(payload.get("duration_ms", 80) or 80)))
         return _arduino_exec(build_buzzer_cmd(freq=freq, ms=ms), timeout_s=1.0)
 
+    def _handle_sound(req):
+        return _arduino_exec(build_sound_play_cmd(str(req.payload.get("name") or "")))
+
+    def _handle_animation(req):
+        name = str(req.payload.get("name") or "").strip()
+        cli = getattr(orchestrator, "autonomy_client", None)
+        if not name or not hasattr(cli, "run_animation"):
+            return {"ok": False, "reason": "no_name" if not name else "no_animation_service"}
+        return cli.run_animation(name) or {"ok": False, "reason": "the animation service does not answer"}
+
     orchestrator.action_arbiter.register_handler("speak", _handle_speak)
+    orchestrator.action_arbiter.register_handler("sound", _handle_sound)
+    orchestrator.action_arbiter.register_handler("animation", _handle_animation)
     orchestrator.action_arbiter.register_handler("express", _handle_express)
     orchestrator.action_arbiter.register_handler("head_move", _handle_head)
     orchestrator.action_arbiter.register_handler("lights", _handle_lights)

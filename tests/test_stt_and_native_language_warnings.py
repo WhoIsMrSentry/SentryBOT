@@ -86,7 +86,6 @@ def test_agent_core_respects_effective_language_for_warnings_and_stop_fallback(t
     ag.tri_layer_enabled = False
     ag.persona_system_prompt = "Bot"
     ag.chat_history = []
-    ag.max_history = 10
     ag._history_lock = threading.RLock()
     ag._turn_state_lock = threading.RLock()
     ag.last_routed_subagents = []
@@ -142,7 +141,7 @@ def test_agent_core_respects_effective_language_for_warnings_and_stop_fallback(t
     ag._probe_ollama_connectivity = lambda: "timeout"
     unavail = ag._check_provider_availability()
     assert unavail is not None
-    assert unavail["text"] == "LLM provider is currently unreachable."
+    assert unavail["text"].startswith("I can't reach my computer")
 
     # _run_turn_core passes effective persona language (en) to ProgressManager and System 1 filler even if input language is tr
     captured_langs: dict[str, str] = {}
@@ -233,6 +232,7 @@ def test_agent_notification_and_autonomy_warnings_respect_active_language() -> N
         assert "is away" in spoken[-1]["text"]
 
         # Offline reply ignores TR-only config pool when EN is active
+        brain.agent = None  # with the agent the simple things still work
         assert brain._handle_offline_mode("what is happening?", "en") is True
         assert "unavailable" in spoken[-1]["text"].lower() or "unreachable" in spoken[-1]["text"].lower()
 
@@ -240,10 +240,8 @@ def test_agent_notification_and_autonomy_warnings_respect_active_language() -> N
         gen = CompanionLineGenerator(None, {"use_llm": False, "default_language": "en"})
         assert "good morning" in (gen.generate("ritual_morning") or "").lower()
         assert "Speak ONLY in Turkish." in CompanionLineGenerator._build_prompt("proactive", {"language": "tr"})
-        planner = ProactivePlanner({"cooldown_s": 0.0, "min_idle_s": 0.0, "max_per_hour": 100})
+        planner = ProactivePlanner({})
         plan = planner.propose(
-            now_ts=100.0,
-            idle_s=60.0,
             dominant_emotion="neutral",
             last_speaker="",
             owner_present=False,

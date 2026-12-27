@@ -1,6 +1,7 @@
 """Tests for PersonaRAG, two-layer prompts, model switching, voice commands, and TTS voice override."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -112,8 +113,7 @@ def test_real_glados_and_sentry_personas_and_rag_recall(tmp_path: Path, monkeypa
             lore_context="[PERSONA LORE] Aperture Science",
         )
         assert "EMBODIED ROBOT HARDWARE" in prompt
-        assert "express_emotion" in prompt
-        assert "control_laser" in prompt
+        assert "TOOLS ARE ACTIONS" in prompt
         assert "GLaDOS" in prompt
     finally:
         mgr.close()
@@ -160,7 +160,6 @@ def test_agent_orchestrator_persona_switch_model_history_and_tools(tmp_path: Pat
     agent = AgentOrchestrator.__new__(AgentOrchestrator)
     agent.config = cfg
     agent.model = "sentry:latest"
-    agent.max_history = 10
     agent.chat_history = []
     agent.tool_registry = MagicMock()
     agent._init_persona_runtime(cfg)
@@ -192,7 +191,7 @@ def test_agent_orchestrator_persona_switch_model_history_and_tools(tmp_path: Pat
 
         agent._append_history("user", "What is Wheatley?")
         msgs = agent._native_loop_messages("en")
-        assert "Wheatley" in msgs[0]["content"]
+        assert "Wheatley" in msgs[-1]["content"].split("What is Wheatley?")[0]  # lore stands next to the question
         assert "GLaDOS" in msgs[0]["content"]
         assert "EMBODIED ROBOT HARDWARE" in msgs[0]["content"]
 
@@ -300,6 +299,12 @@ def test_voice_command_persona_switch_and_tts_glados_voice(tmp_path: Path) -> No
         def _run_scene(self, *a, **kw):
             pass
 
+        def _handle_quiet_request(self, *_a) -> bool:
+            return False
+
+        def _handle_shutdown_request(self, *_a) -> bool:
+            return False
+
     brain = _DummyBrain()
     try:
         # Normal question must NOT falsely switch persona
@@ -324,6 +329,21 @@ def test_voice_command_persona_switch_and_tts_glados_voice(tmp_path: Path) -> No
         # Return to Sentry when GLaDOS active
         assert brain._handle_speech_command_shortcuts("normale dön", "tr", "r1") is True
         assert brain.state["active_persona"] == "sentry"
+
+        # "persona değiştir" used to be answered with the word "glados" only
+        assert brain._handle_speech_command_shortcuts("persona değiştir", "tr", "r1") is True
+        assert brain.state["active_persona"] == "glados"
+        assert brain._handle_speech_command_shortcuts("change your personality", "en", "r1") is True
+        assert brain.state["active_persona"] == "sentry"
+        assert not brain._wants_another_persona("kişiliğini anlat") and not brain._wants_another_persona("değiştir")
+        shutil.copytree(personas_copy / "glados", personas_copy / "hal")
+        (personas_copy / "hal" / "persona.yml").write_text("{id: hal, display_name: HAL, aliases: [hal]}", encoding="utf-8")
+        assert brain._handle_speech_command_shortcuts("Kişilik değiştir", "tr", "r1") is True
+        assert brain.spoken[-1]["text"] == "Şunlar olabilirim: GLaDOS, HAL. Hangisi?" and brain.state["active_persona"] == "sentry"
+        assert brain._handle_speech_command_shortcuts("hal", "tr", "r1") is True
+        assert brain.state["active_persona"] == "hal"
+        assert brain._handle_persona_command("glados", "tr", "r1") is False  # nobody asked this time
+        assert brain._handle_speech_command_shortcuts("normale dön", "tr", "r1") is True
 
         # Now when already Sentry, 'normale dön' reverts to neutral emotion shortcut
         assert SpeechReactMixin._parse_persona_voice_command("normale dön") is None
@@ -365,3 +385,50 @@ def test_build_persona_rag_cli_script_and_tts_emoji_strip(tmp_path: Path, monkey
     # GLaDOS signature emojis are stripped cleanly before Piper TTS while Turkish letters stay intact
     cleaned = SpeakService._clean_text_for_speech("🍰Buy some neurotoxin. Merhaba Türkçe🤞")
     assert cleaned == "Buy some neurotoxin. Merhaba Türkçe"
+
+
+@pytest.fixture
+def rag(tmp_path):
+    (tmp_path / "sentry" / "knowledge").mkdir(parents=True)
+    rag = PersonaRAG(tmp_path / "sentry")
+    yield rag
+    rag.close()
+
+
+def test_the_index_follows_the_files(rag, tmp_path):
+    (rag.knowledge_dir / "old.md").write_text("# Beden\n\nBacakları Arduino Mega yönetir.\n", encoding="utf-8")
+    rag.ingest(fetch_urls=False)
+    (rag.knowledge_dir / "old.md").write_text("# Beden\n\nBacakları ESP32-S3 yönetir.\n", encoding="utf-8")
+    again = PersonaRAG(tmp_path / "sentry")
+    assert [hit["text"] for hit in again.recall("bacakları kim yönetir")] == ["# Beden\n\nBacakları ESP32-S3 yönetir."]
+    again.close()
+
+
+def test_nobody_waits_until_the_meaning_of_new_lore_is_worked_out(rag):
+    may_go = threading.Event()
+    rag.set_embedding_provider(lambda text: [1.0, 0.0] if may_go.wait(5) else None)
+    (rag.knowledge_dir / "a.md").write_text("# Sentry\n\nSentry küçük bir robottur.\n", encoding="utf-8")
+    rag.ingest(fetch_urls=False)  # would hang here
+    assert rag.stats()["embedded"] == 0
+    may_go.set()
+    rag._vectors._filling.join(5)
+    assert rag.stats()["embedded"] == 1
+
+
+def test_lore_comes_only_with_a_question_that_is_about_it(rag):
+    (rag.knowledge_dir / "a.md").write_text("# Sentry\n\nSentry küçük bir robottur, Wheatley onun arkadaşı.\n", encoding="utf-8")
+    rag.set_embedding_provider(lambda text: [1.0, 0.0])  # to the model everything is close to everything
+    rag.ensure_indexed()
+    rag._vectors._filling.join(5)
+    agent = AgentOrchestrator.__new__(AgentOrchestrator)
+    agent.active_persona_rag = rag
+    for fits in ("Kendini tanıt", "Sen kimsin", "Wheatley kimdi?", "Who made you?"):
+        assert "Wheatley" in agent._get_persona_lore_context(fits), fits
+    for other in ("Teşekkürler, çok yardımcı oldun", "Sence nasıl başlamalıyım?", "Sunum saat üçte", "Bana bak"):
+        assert not agent._get_persona_lore_context(other), other
+
+
+def test_what_sentry_knows_of_itself_is_true():
+    folder = Path(__file__).resolve().parents[3] / "modules/ai_provider/config/personalities/sentry"
+    known = "".join(path.read_text(encoding="utf-8") for path in (*folder.glob("knowledge/*.md"), *folder.glob("modelfile*")))
+    assert "ESP32-S3" in known and "Arduino Mega" not in known

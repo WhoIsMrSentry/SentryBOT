@@ -32,12 +32,19 @@ def _sentrybot_normalize_agent_turn_model(model) -> str:
 import json
 import logging
 import re
-import time
+import threading
+from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .look_first import ASK_TOOL, LOOKING_TOOLS, SEEN_ALREADY
 from .agent_streaming import AgentStreamingMixin
 from .agent_subagents import AgentSubagentsMixin
-from modules.common.latency_trace import latency_trace
+from .empty_promises import correction, empty_promise
+from .introductions import may_introduce_somebody
+from .tool_picker import FIND_TOOL, NOTHING_TO_ADD, schema_name
+from .turn_speech import TurnSpeech
+from .written_calls import FEELING_TOOL, only_feelings, read_answer
+from modules.common.abortable import Abandoned, call as call_abortable
 from modules.common.ollama_compat import call_ollama_chat
 
 logger = logging.getLogger("agent.orchestrator")
@@ -179,22 +186,7 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                 logger.warning("Primary provider %s failed (%s), falling back to Ollama", self.llm_provider, exc)
 
         runtime_model = self._pick_runtime_model(model)
-        kwargs: Dict[str, Any] = {
-            "model": runtime_model,
-            "messages": messages,
-        }
-        if tools:
-            kwargs["tools"] = tools
-        if options:
-            kwargs["options"] = options
-        ollama_think = getattr(self, "ollama_think", None)
-        if ollama_think is not None:
-            kwargs["think"] = ollama_think
-        ollama_keep_alive = getattr(self, "ollama_keep_alive", None)
-        if ollama_keep_alive is not None:
-            kwargs["keep_alive"] = ollama_keep_alive
-        if self._chat_accepts_priority(self.ollama_client):
-            kwargs["priority"] = 0  # Interactive user turn preempts background tasks
+        kwargs = self._request(runtime_model, messages, tools, options)
         try:
             return call_ollama_chat(self.ollama_client, **kwargs)
         except Exception as exc:
@@ -209,6 +201,66 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                 kwargs["model"] = fallback
                 return call_ollama_chat(self.ollama_client, **kwargs)
             raise
+
+    def _look_before_answering(
+        self, messages: List[Dict[str, Any]], executed: List[Dict[str, Any]], asked: bool,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        """Somebody asks what is in view: look now, the model then answers from what is there."""
+        eyes = getattr(self, "look_first", None)
+        if eyes is None:
+            return
+        eyes.looked = False
+        words = getattr(self, "_turn_words", ("", ""))[0]
+        if not asked or not eyes.is_wanted(words, getattr(self, "_last_system1_fast_path_decision", None)):
+            return
+        turn_thread = threading.get_ident()
+        try:
+            seen, _, _ = call_abortable(partial(self._use_tool, ASK_TOOL, {"question": words}, None, [], 0), cancel_check)
+        except Abandoned:
+            return
+        finally:
+            if cancel_check is not None:
+                self._active_turn_thread_id = turn_thread
+        eyes.looked = True
+        messages += eyes.as_called(words, str(seen))
+        executed.append({"tool": ASK_TOOL, "args": {"question": words}, "result": seen})
+
+    def _offer_tools(self, every_tool: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        eyes = getattr(self, "look_first", None)
+        has_looked = eyes is not None and eyes.looked
+        if has_looked:
+            every_tool = eyes.without_looking(every_tool)
+        picker = getattr(self, "tool_picker", None)
+        if picker is None:
+            return every_tool
+        words, translation = getattr(self, "_turn_words", ("", ""))
+        hint = getattr(getattr(self, "_last_system1_fast_path_decision", None), "suggested_tool", None)
+        hints = [str(hint)] if hint and not has_looked else []
+        if may_introduce_somebody(words, getattr(self.tool_registry, "heard_before", "")):
+            hints.append("remember_person")
+        return picker.pick(words, every_tool, hints=hints, translation=translation)
+
+    def _use_tool(
+        self, name: str, args: Dict[str, Any], recovery: Any, tool_names: List[str], step: int
+    ) -> Tuple[Any, Dict[str, Any], bool]:
+        """Run one tool: (result, recovery details, stop the turn). The thread it runs in belongs to the turn."""
+        if getattr(self, "_active_turn_token", ""):
+            self._active_turn_thread_id = threading.get_ident()
+        if name in LOOKING_TOOLS and getattr(getattr(self, "look_first", None), "looked", False):
+            return SEEN_ALREADY, {}, False
+        decision = getattr(self, "_last_system1_fast_path_decision", None)
+        out = self.tool_registry.execute(name, args, system1_hint=getattr(decision, "suggested_tool", None))
+        if recovery is None:
+            return out, {}, False
+        try:
+            out, meta, stop = recovery.handle(
+                name, args, out, execute_fn=self.tool_registry.execute, available_tools=tool_names, iteration=step
+            )
+            return out, meta or {}, stop
+        except Exception as exc:
+            logger.debug("native tool recovery skipped: %s", exc)
+            return out, {}, False
 
     def _run_native_history_loop(
         self,
@@ -273,7 +325,8 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                 normalized.append({"function": {"name": name, "arguments": args}})
             return normalized
 
-        tools = self.tool_registry.get_tool_schema()
+        every_tool = self.tool_registry.get_tool_schema()
+        tools = self._offer_tools(every_tool)
         options: Dict[str, Any] = {
             "temperature": self.temperature,
             "num_predict": num_predict or self.chat_num_predict,
@@ -297,26 +350,13 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
             self.tool_registry.get_tool_names() if hasattr(self.tool_registry, "get_tool_names") else []
         )
 
-        streamed_sentence_count = 0
-
-        def _make_step_on_sentence() -> Optional[Callable[[str, int], None]]:
-            if on_sentence is None or streamed_sentence_count > 0:
-                return None
-            if hasattr(self, "_actions_handled_speech") and self._actions_handled_speech(executed):
-                return None
-
-            def _tracked(sentence: str, idx: int) -> None:
-                nonlocal streamed_sentence_count
-                streamed_sentence_count += 1
-                on_sentence(sentence, idx)
-
-            return _tracked
+        speech = self._turn_speech(on_sentence, executed)
 
         while step_count < max_steps:
             if callable(cancel_check) and cancel_check():
                 return "", step_count
             step_count += 1
-            step_on_sentence = _make_step_on_sentence()
+            step_on_sentence = speech.for_step()
             try:
                 res = self._chat_maybe_stream(
                     active_model,
@@ -343,9 +383,17 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
             last_res_dict = res_dict
             last_msg = msg
             content = str(msg.get("content", "") or "")
+            tool_calls = _normalize_tool_calls(msg.get("tool_calls", []))
+            # a streamed answer has nothing left to find
+            content, written = read_answer(content, tools, only_feelings(tool_calls), available_tool_names)
+            tool_calls += written.calls
+            if written.feeling:
+                self._show_feeling(written.feeling)
+            feeling = str(msg.get("feeling") or written.feeling)
+            if feeling:
+                executed.append({"tool": FEELING_TOOL, "args": {"emotion": feeling}, "result": "shown"})
             if _extract_usable_reply(content):
                 last_nonempty_content = content
-            tool_calls = _normalize_tool_calls(msg.get("tool_calls", []))
 
             assistant_msg: Dict[str, Any] = {"role": "assistant", "content": content}
             if tool_calls:
@@ -354,7 +402,15 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
 
             if not tool_calls:
                 final_content = content if _extract_usable_reply(content) else last_nonempty_content
-                break
+                promise = empty_promise(final_content, executed, speech.asked) if speech.checks else ""
+                if not promise:
+                    break
+                logger.info("The model said it did something without doing it, asking again: %s", promise)
+                speech.checks = False
+                max_steps += 1
+                last_nonempty_content = ""
+                messages.append({"role": "user", "content": correction(promise, executed, speech.asked)})
+                continue
 
             stop_loop = False
             for call in tool_calls:
@@ -366,32 +422,34 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                 if not name:
                     continue
 
-                system1_decision = getattr(self, "_last_system1_fast_path_decision", None)
-                system1_hint = getattr(system1_decision, "suggested_tool", None)
-                out = self.tool_registry.execute(name, args, system1_hint=system1_hint)
-                recovery_meta = None
-                if recovery_handler is not None:
-                    try:
-                        out, recovery_meta, stop_loop = recovery_handler.handle(
-                            name,
-                            args,
-                            out,
-                            execute_fn=self.tool_registry.execute,
-                            available_tools=available_tool_names,
-                            iteration=step_count,
-                        )
-                    except Exception as exc:
-                        logger.debug("native tool recovery skipped: %s", exc)
-                        recovery_meta = None
-                        stop_loop = False
+                if name == FIND_TOOL:
+                    known = {schema_name(schema) for schema in tools}
+                    tools = self.tool_picker.find(str(args.get("need") or ""), tools, every_tool)
+                    added = [tool for tool in map(schema_name, tools) if tool not in known]
+                    max_steps += bool(added)  # finding a tool is not one of the steps, asking in vain is
+                    found = f"You can now also call: {', '.join(added)}" if added else NOTHING_TO_ADD
+                    messages.append({"role": "tool", "name": name, "content": found})
+                    continue
+
+                turn_thread = threading.get_ident()
+                try:
+                    out, recovery_meta, stop_loop = call_abortable(
+                        partial(self._use_tool, name, args, recovery_handler, available_tool_names, step_count),
+                        cancel_check,
+                    )
+                except Abandoned:
+                    return "", step_count
+                finally:
+                    if cancel_check is not None:
+                        self._active_turn_thread_id = turn_thread
 
                 executed.append(
                     {
                         "tool": name,
                         "args": args,
                         "result": out,
-                        "recovery": (recovery_meta or {}).get("recovery") if recovery_meta else None,
-                        "failure": (recovery_meta or {}).get("failure") if recovery_meta else None,
+                        "recovery": recovery_meta.get("recovery"),
+                        "failure": recovery_meta.get("failure"),
                     }
                 )
 
@@ -403,6 +461,7 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                 if stop_loop:
                     break
 
+            speech.tools_have_run()
             if stop_loop:
                 # Do not issue another LLM turn after progress/abort stop.
                 if not final_content:
@@ -424,7 +483,7 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
         if not _extract_usable_reply(final_content) and last_nonempty_content:
             final_content = last_nonempty_content
 
-        speech_done = hasattr(self, "_actions_handled_speech") and self._actions_handled_speech(executed)
+        speech_done = self._speech_was_a_tool(executed)
         model_produced_empty = (
             bool(executed)
             or bool(last_res_dict.get("eval_count"))
@@ -442,7 +501,10 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
             recovery_messages = list(messages) + [
                 {
                     "role": "user",
-                    "content": "Reply directly to the user in plain natural text now. Do not output tool calls.",
+                    "content": (
+                        "Reply directly to the user in plain natural text now. Do not output tool calls, "
+                        "and do not claim to have done anything you did not do."
+                    ),
                 }
             ]
             try:
@@ -451,7 +513,7 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                     recovery_messages,
                     None,
                     recovery_options,
-                    on_sentence=_make_step_on_sentence(),
+                    on_sentence=speech.for_step(),
                     cancel_check=cancel_check,
                 )
             except TypeError:
@@ -460,65 +522,31 @@ class AgentTurnMixin(AgentStreamingMixin, AgentSubagentsMixin):
                     recovery_messages,
                     None,
                     recovery_options,
-                    on_sentence=_make_step_on_sentence(),
+                    on_sentence=speech.for_step(),
                 )
             rec_dict = _as_dict(rec_res)
             rec_msg = _as_dict(rec_dict.get("message", {}))
             if not rec_msg and hasattr(rec_res, "message"):
                 rec_msg = _as_dict(getattr(rec_res, "message"))
-            rec_content = str(rec_msg.get("content", "") or "")
+            rec_content, _written = read_answer(str(rec_msg.get("content", "") or ""), None, other_names=available_tool_names)
             if _extract_usable_reply(rec_content):
                 final_content = rec_content
 
-        return final_content, step_count
+        return f"{final_content} {speech.offered}".strip(), step_count
 
-    def _step_internal(
-        self,
-        user_prompt: str,
-        system_override: Optional[str] = None,
-        max_steps: Optional[int] = None,
-        on_sentence: Optional[Callable[[str], None]] = None,
-    ) -> Dict[str, Any]:
-        t0 = time.time()
-        latency_trace.reset()
-        limit = max_steps or self.max_steps
-        executed_actions: List[Dict[str, Any]] = []
-
-        if self.router.is_tri_layer_enabled():
-            final_text, steps, sub_results = self._run_tri_layer(
-                user_prompt, "", None, self.model, "en", "", None, on_sentence=on_sentence
-            )
-            return {
-                "ok": True,
-                "text": final_text,
-                "actions": [],
-                "steps": steps,
-                "mode": "tri_layer",
-                "subagents": [r.get("name") for r in sub_results],
-            }
-
-        messages = self.build_context(user_prompt, system_override=system_override)
-        final_content, step_count = self._run_native_history_loop(
-            self.model,
-            messages,
-            actions_out=executed_actions,
-            max_steps=limit,
-            on_sentence=on_sentence,
+    def _turn_speech(self, on_sentence: Optional[Callable[[str, int], None]], executed: List[Dict[str, Any]]) -> TurnSpeech:
+        answer = getattr(self, "spoken_answer", None)
+        question, language = getattr(self, "_turn_words", ("", ""))[0], getattr(self, "_active_response_language", "tr")
+        if answer is None:
+            return TurnSpeech(on_sentence, executed, asked=question, spoke_itself=self._speech_was_a_tool)
+        return TurnSpeech(
+            on_sentence,
+            executed,
+            asked=question,
+            spoke_itself=self._speech_was_a_tool,
+            most_words=answer.most_words(question),
+            offer=lambda sentence: answer.offer(self._sentence_language(sentence, 0, language)),
         )
 
-        duration_ms = int((time.time() - t0) * 1000)
-        append_fn = getattr(self, "_append_history", None)
-        if callable(append_fn):
-            append_fn("user", user_prompt)
-            append_fn("assistant", final_content)
-        else:
-            self.chat_history.append({"role": "user", "content": user_prompt})
-            self.chat_history.append({"role": "assistant", "content": final_content})
-
-        return {
-            "ok": True,
-            "text": final_content,
-            "actions": executed_actions,
-            "steps": step_count,
-            "duration_ms": duration_ms,
-        }
+    def _speech_was_a_tool(self, executed: List[Dict[str, Any]]) -> bool:
+        return hasattr(self, "_actions_handled_speech") and self._actions_handled_speech(executed)
