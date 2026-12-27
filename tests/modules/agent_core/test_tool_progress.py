@@ -50,3 +50,10 @@ def test_progress_speaks_tool_done_after_success() -> None:
     token = pm.new_request(language="tr")
     pm.emit_tool_done(token, "get_vision", "Vision: table")
     assert spoken == ["Görüntüyü aldım."]
+
+
+def test_a_finished_look_is_not_announced() -> None:
+    """ "Sahne analizi tamamlandı." said nothing to somebody who waits for the answer."""
+    from modules.agent_core.services.progress import _msg_map, supported_progress_languages
+
+    assert all("ask_vlm_about_scene" not in _msg_map(lang, "tool_done") for lang in supported_progress_languages())

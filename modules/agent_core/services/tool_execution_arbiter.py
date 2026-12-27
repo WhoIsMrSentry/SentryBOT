@@ -27,6 +27,7 @@ logger = logging.getLogger("agent.tool_arbiter")
 _TOOL_GROUPS: Dict[str, str] = {
     "get_visual_context": "vlm",
     "ask_vlm_about_scene": "vlm",
+    "find_object": "vlm",
     "describe_scene": "vlm",
     "get_vision": "vlm",
     "read_text_ocr": "vlm",

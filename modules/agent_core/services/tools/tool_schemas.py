@@ -2,19 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .daily_schemas import get_daily_tool_definitions
 from .display_schemas import get_display_tool_definitions
 from .hardware_schemas import get_hardware_tool_definitions
 from .perception_schemas import get_perception_tool_definitions
 from .persona_schemas import get_persona_tool_definitions
+from .reminder_schemas import get_reminder_tool_definitions
 from .web_schemas import get_web_tool_definitions
-
-
-
-def _by_name(items: List[Dict[str, Any]], name: str) -> Dict[str, Any]:
-    for item in items:
-        if item.get("function", {}).get("name") == name:
-            return item
-    raise KeyError(f"tool schema not found: {name}")
 
 
 def get_all_tool_definitions() -> List[Dict[str, Any]]:
@@ -27,6 +21,8 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
     perception = get_perception_tool_definitions()
     web = get_web_tool_definitions()
     persona = get_persona_tool_definitions()
+    reminders = get_reminder_tool_definitions()
+    daily = get_daily_tool_definitions()
     ordered_names = [
         "move_head",
         "robot_posture",
@@ -40,10 +36,19 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
         "generate_display_image",
         "get_display_status",
         "set_emotion",
+        "play_animation",
         "interaction_event",
         "search_memory",
         "remember_fact",
+        "forget_fact",
         "search_social_memory",
+        "set_reminder",
+        "list_reminders",
+        "cancel_reminder",
+        "tell_when",
+        "stop_telling",
+        "get_weather",
+        "set_volume",
         "get_vision",
         "get_sensor_data",
         "get_location",
@@ -55,6 +60,7 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
         "describe_scene",
         "remember_person",
         "update_person_relationship",
+        "find_object",
         "ask_vlm_about_scene",
         "focus_person",
         "start_owner_follow",
@@ -75,7 +81,7 @@ def get_all_tool_definitions() -> List[Dict[str, Any]]:
         "search_persona_knowledge",
     ]
     lookup: Dict[str, Dict[str, Any]] = {}
-    for item in hw + display + perception + web + persona:
+    for item in hw + display + perception + web + persona + reminders + daily:
         name = item.get("function", {}).get("name")
         if name:
             lookup[name] = item

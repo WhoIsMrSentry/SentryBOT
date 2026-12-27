@@ -5,8 +5,6 @@ VISION_TOOLS = frozenset({
     "get_visual_context",
     "describe_scene",
     "ask_vlm_about_scene",
-    "focus_person",
-    "remember_person",
 })
 
 _FAILURE_MARKERS = (
@@ -25,10 +23,12 @@ _FAILURE_MARKERS = (
     "vision results unavailable",
     "no known locations",
     "görüntü işleme gecikti",
+    "kamera kapalı",
 )
 
 _VISION_SUCCESS_MARKERS = (
     "camera sees:",
+    "kamerada",
     "vision:",
     "scene:",
     "people:",
