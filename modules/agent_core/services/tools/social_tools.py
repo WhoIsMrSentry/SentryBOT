@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+
+from modules.agent_core.services.worth_recalling import subject_words
+from modules.cognitive_memory.services.text_utils import shared_words
+from modules.cognitive_memory.services.world_memory_rag import told_on
 
 if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger("agent.tools.social")
+
+_MOST_NOTES = 8
+_MOST_FOUND = 14
+_MOST_SAID = 3
+_LOOK_OUTSIDE = (
+    "(If this does not answer the question and it is about something public, such as a person's work, a book or a place, "
+    "call web_search now; do not offer to do it.)"
+)
 
 
 def _get_world_rag() -> Any:
@@ -16,6 +28,29 @@ def _get_world_rag() -> Any:
         return _get_default_wm()
     except Exception:
         return None
+
+
+def _least_score(rag: Any) -> float:
+    return float((getattr(rag, "cfg", None) or {}).get("recall_min_score", 0.5))
+
+
+def _notes_about(about: str) -> List[Dict[str, Any]]:
+    """What the robot was told and noticed about this. Every note about a person counts, not only the best one."""
+    rag = _get_world_rag()
+    if rag is None:
+        return []
+    try:
+        found = rag.recall(about, limit=_MOST_NOTES).get("items") or []
+        least = _least_score(rag) if about else 0.0
+        return [item for item in found if float(item.get("rank_score", 0.0)) >= least]
+    except Exception as exc:
+        logger.debug("the notes could not be read: %s", exc)
+        return []
+
+
+def _note_line(item: Dict[str, Any]) -> str:
+    day = told_on(item)
+    return f"[{item.get('kind', 'fact')}:{item.get('name', '')}{f', told {day}' if day else ''}] {item.get('summary', '')}"
 
 
 def _format_expression_summary(
@@ -38,8 +73,18 @@ def _format_expression_summary(
     )
 
 
+def _said_about(about: str, lines: List[str]) -> List[str]:
+    """The lines of this talk that share the most words with the question; the newest ones when there are many."""
+    counted = [(shared_words(about, line), line) for line in lines]
+    most = max((count for count, _ in counted), default=0)
+    return [line for count, line in counted if most and count == most][-_MOST_SAID:]
+
+
 class SocialToolsMixin:
     """Social and Interaction tools for ToolRegistry."""
+
+    heard: str = ""  # the sentence that is being answered
+    said_in_this_talk: Optional[Callable[[], List[str]]] = None
 
     def _localize_speech(self, text: str, language: str = "", default_lang: str = "") -> Tuple[str, str]:
         cleaned = str(text or "").strip()
@@ -188,34 +233,27 @@ class SocialToolsMixin:
         if not self.client:
             return "Error: Hardware client disconnected."
         self.client.push_interaction_event(event)
-        return f"Triggered complex interaction event: {event}"
+        return f"The lights and eyes show {event}; the body does not move with this."
 
     def search_memory(self, query: str) -> str:
         q = str(query or "").strip()
         if not q:
             return "No matching memories found."
-        results: List[str] = []
+        about = " ".join(subject_words(q))  # empty: "what do you have in your memory", then everything counts
+        results = [f"[said in this talk] {line}" for line in self._said_before(q)]
+        notes = _notes_about(about)
+        results.extend(map(_note_line, notes))
+        known = tuple(str(note["summary"]) for note in notes if note.get("summary"))
 
-        # 1. Episodic memory
+        # 2. Episodic memory
         if getattr(self, "memory", None) is not None and hasattr(self.memory, "search_memory"):
             try:
                 episodic = self.memory.search_memory(q, limit=5) or []
                 for item in episodic:
-                    if isinstance(item, dict):
-                        results.append(f"[episodic:{item.get('type', 'log')}] {item.get('content', '')}")
-                    else:
+                    if not isinstance(item, dict):
                         results.append(str(item))
-            except Exception:
-                pass
-
-        # 2. WorldMemoryRAG (process-wide lazy singleton)
-        wm = _get_world_rag()
-        if wm is not None:
-            try:
-                wm_res = wm.recall(q, limit=4)
-                for item in (wm_res.get("items") or []) if isinstance(wm_res, dict) else []:
-                    if float(item.get("rank_score", 0.0)) >= 0.20:
-                        results.append(f"[world:{item.get('kind', 'fact')}:{item.get('name', '')}] {item.get('summary', '')}")
+                    elif not (known and str(item.get("content", "")).endswith(known)):  # else it stands above already
+                        results.append(f"[episodic:{item.get('type', 'log')}] {item.get('content', '')}")
             except Exception:
                 pass
 
@@ -224,15 +262,23 @@ class SocialToolsMixin:
             from modules.cognitive_memory.services.chat_rag import get_default as _get_chat_rag
 
             rag = _get_chat_rag()
-            for item in rag.recall(q, limit=4):
-                if float(item.get("score", 0.0)) >= 0.25:
+            for item in rag.recall(about, limit=4):
+                if not about or float(item.get("score", 0.0)) >= _least_score(rag):
                     results.append(f"[chat_rag:{item.get('role', 'chat')}] {item.get('text', '')}")
         except Exception:
             pass
 
         if not results:
-            return "No matching memories found."
-        return "\n".join(results[:10])
+            return f"No matching memories found. {_LOOK_OUTSIDE}"
+        return "\n".join([*results[:_MOST_FOUND], _LOOK_OUTSIDE])
+
+    def _said_before(self, query: str) -> List[str]:
+        """A small model searches here for what stands a few lines above; "Hocamın adı neydi" in its own words is
+        "hocanın adı", so the sentence that was heard counts too."""
+        lines = self.said_in_this_talk() if self.said_in_this_talk else []
+        about = " ".join(subject_words(f"{query} {self.heard}"))
+        asked = " ".join(self.heard.split())
+        return _said_about(about, [line for line in lines if not (asked and asked.startswith(line))])
 
     def remember_fact(self, fact: str, category: str = "observation", subject: str = "") -> str:
         """Save a durable fact, preference, or object location into long-term & semantic RAG memory."""
@@ -258,6 +304,7 @@ class SocialToolsMixin:
                         "kind": cat,
                         "name": subj,
                         "summary": cleaned_fact,
+                        "told": True,
                         "confidence": 0.90,
                         "salience": 0.85,
                     },
