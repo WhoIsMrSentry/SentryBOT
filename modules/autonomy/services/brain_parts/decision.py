@@ -4,11 +4,25 @@ from contextlib import nullcontext
 import datetime
 import logging
 import random
+import re
 import threading
 import time
 from typing import Any, Dict, Optional
 
+from modules.common.failure_log import note_failure
+
+from ..brain_lanes import offload
+
 logger = logging.getLogger("autonomy")
+
+# A looser question made it write "the user goes to sleep at 06:00 every day" after one late night.
+_DREAM_PROMPT = (
+    "Aşağıda bir robotun son olayları var. İnsanların kendileri hakkında söylediği ya da istediği, ileride "
+    "hatırlamaya değer şeyleri 1-2 cümleyle yaz. Yalnızca orada yazanı yaz: tek bir olaydan alışkanlık çıkarma, "
+    "tahmin yürütme, robotun kendi durumunu (uyku, enerji, duyduğu sesler) yazma. Böyle bir şey yoksa yalnızca "
+    "YOK yaz."
+)
+_NOTHING_LEARNT = re.compile(r"\W*yok\b", re.IGNORECASE)
 
 
 class DecisionMixin:
@@ -22,94 +36,59 @@ class DecisionMixin:
     agent: Any
     relationship_memory: Any
     world_memory: Any
-    _last_idle_action: float
-    _last_agentic_ts: float
     _last_alone_appraisal_ts: float
     _last_darkness_appraisal_ts: float
     _agentic_decision_in_progress: bool
     _agentic_decision_lock: Any
     _worker_executor: Any
+    _system1_lock = threading.Lock()
 
     def _think(self) -> None:
         now = time.time()
         self._ensure_timeline_day()
         self._refresh_rfid_authorization()
 
-        if self._companion_paused() and not self.state.get("is_sleeping"):
-            try:
-                op = self.client.get_operational_mode()
-                from ..brain import _PAUSED_OPERATIONAL
-                if str(op).strip().lower() in _PAUSED_OPERATIONAL:
-                    self.state["is_sleeping"] = str(op).strip().lower() == "sleep"
-            except Exception:
-                pass
-
-        self._check_sleep_cycle()
+        paused_mode = self._paused_mode()
+        self._check_sleep_cycle(forced=paused_mode == "sleep")
         if self.state["is_sleeping"]:
-            if random.random() < 0.1:
-                self.client.set_neopixel("breathe", emotions=["neutral"], duration=2.0)
-
-            self._check_dream_cycle(now)
+            offload(self, "memory", self._check_dream_cycle, now, key="dream")
+            return
+        if paused_mode:
             return
 
-        self.mood.update()
+        self.mood.update(company=self._somebody_here(now))
         self._sync_emotion()
         self._liveliness_tick(now)
 
         # ── System 1 reflexes ─────────────────────────────────────────
         self._think_system1_reflexes()
 
-        self._update_companion_needs(now)
-        self._maybe_tick_companion_life_loop(now)
-
+        offload(self, "deeds", self._update_companion_needs, now, key="companion")
         if random.random() < 0.4:
-            self._perform_micro_movement()
+            offload(self, "body", self._perform_micro_movement, key="micro", max_age_s=1.0)
+        offload(self, "chores", self._check_owner_presence_appraisal, now, key="owner_presence")
 
-        self._maybe_scan_for_owner()
-        self._check_owner_presence_appraisal(now)
-        self._forward_visual_events_to_agent()
+        self._notice_idleness(now)
+        self._decide_what_to_do(now)
 
-        agentic_busy = bool(getattr(self, "_agentic_decision_in_progress", False))
-        conversation_active = bool(getattr(self, "_speech_busy", False)) or (
-            not agentic_busy
-            and (
-                bool(hasattr(self, "_robot_is_speaking") and self._robot_is_speaking())
-                or bool(getattr(getattr(self, "agent", None), "is_busy", False))
-            )
-        )
-        if conversation_active:
+    def _notice_idleness(self, now: float) -> None:
+        """Keep track of how long nothing has happened: that makes the robot bored, and later lonely."""
+        if self._conversation_active():
             self.state["last_interaction"] = max(float(self.state.get("last_interaction", 0.0) or 0.0), now)
-            self.state["is_bored"] = False
-            time_since_interaction = 0.0
-        else:
-            boredom_threshold = self.config.get("defaults", {}).get("boredom_threshold_s", 20)
-            time_since_interaction = now - self.state["last_interaction"]
-            if time_since_interaction > boredom_threshold:
-                if not self.state["is_bored"]:
-                    logger.info("Robot is bored.")
-                    self.state["is_bored"] = True
-                    self.mood.modify("curiosity", 10)
-                    self.memory.add_event("I became bored because nothing happened for a while.")
-                idle_cfg = self.config.get("behaviors", {}).get("idle_tree", {})
-                idle_interval = float(idle_cfg.get("interval_s", 6.0))
-                if now - self._last_idle_action >= idle_interval:
-                    agentic_enabled = bool(idle_cfg.get("fallback_to_llm", True)) or bool(
-                        self.config.get("agentic", {}).get("enabled", True)
-                    )
-                    if agentic_enabled and self._should_agentic_decision(now):
-                        if self._submit_agentic_decision("boredom"):
-                            self._last_agentic_ts = now
-                            self._last_idle_action = now
-            else:
-                self.state["is_bored"] = False
+        defaults = self.config.get("defaults", {})
+        idle_s = now - float(self.state["last_interaction"])
+        bored = idle_s > float(defaults.get("boredom_threshold_s", 300))
+        if bored and not self.state["is_bored"]:
+            logger.info("Robot is bored.")
+            self.mood.modify("curiosity", 10)
+            self.memory.add_event("I became bored because nothing happened for a while.")
+        self.state["is_bored"] = bored
 
-        alone_threshold = float(self.config.get("defaults", {}).get("alone_threshold_s", 120))
-        if time_since_interaction > alone_threshold and (now - self._last_alone_appraisal_ts) > alone_threshold:
+        alone_s = min(idle_s, now - max(self._people_in_view_at.values(), default=0.0))
+        threshold = float(defaults.get("alone_threshold_s", 900))
+        if alone_s > threshold and now - self._last_alone_appraisal_ts > threshold:
             if self.appraise_event("alone_too_long", emit=True):
                 self._last_alone_appraisal_ts = now
-
-        self._run_companion_rituals(now)
-        self._run_companion_proactive(now)
 
     def _think_system1_reflexes(self) -> None:
         """Process the latest speech/input through System 1 for reflexive actions."""
@@ -123,23 +102,16 @@ class DecisionMixin:
         if not last_speech:
             return
 
-        # Prevent re-processing the same utterance
-        processed_marker = self.state.get("_system1_last_processed", "")
-        if processed_marker == last_speech:
-            return
-        self.state["_system1_last_processed"] = last_speech
+        # Prevent re-processing the same utterance (the loop and the talking thread both come here)
+        marker = (last_speech, self.state.get("last_speech_time", 0.0))
+        with self._system1_lock:
+            if self.state.get("_system1_last_processed") == marker:
+                return
+            self.state["_system1_last_processed"] = marker
 
         try:
-            # Get visual context if available
-            visual_ctx = None
-            if hasattr(self, "scene_register") and self.scene_register is not None:
-                try:
-                    visual_ctx = self.scene_register.get_scene_summary()
-                except Exception:
-                    pass
-
             t0 = time.monotonic()
-            decision = s1_engine.decide_with_context(last_speech, visual_context=visual_ctx)
+            decision = s1_engine.decide_with_context(last_speech)
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             if decision is None:
                 return
@@ -154,16 +126,7 @@ class DecisionMixin:
                     pass
 
             # 1. Emergency → SpinalCord reflex
-            if s1_engine.is_emergency_decision(decision):
-                spinal = getattr(self, "spinal_cord", None)
-                if spinal and hasattr(spinal, "observe_voice_emergency"):
-                    spinal.observe_voice_emergency(decision)
-                else:
-                    # Fallback: direct emergency stop via client
-                    try:
-                        self.client.push_interaction_event("motor.stop", {"priority": "emergency", "source": "system1"})
-                    except Exception:
-                        pass
+            self._halt_on_emergency(decision)
 
             # 2. Affective event → mood deltas (config-scaled)
             deltas = s1_engine.get_mood_deltas(decision)
@@ -196,7 +159,20 @@ class DecisionMixin:
             self.state["system1_last_affect"] = decision.affective_event
 
         except Exception as exc:
-            logger.debug("System 1 reflex processing failed: %s", exc)
+            note_failure("system 1 reflex", exc, logger)
+
+    def _halt_on_emergency(self, decision: Any) -> None:
+        s1_engine = getattr(self, "system1_engine", None)
+        if decision is None or s1_engine is None or not s1_engine.is_emergency_decision(decision):
+            return
+        drop_planned_motion = getattr(self, "_drop_planned_motion", None)
+        if callable(drop_planned_motion):
+            drop_planned_motion()
+        spinal = getattr(self, "spinal_cord", None)
+        if spinal and hasattr(spinal, "observe_voice_emergency"):
+            spinal.observe_voice_emergency(decision)
+        else:
+            self.client.stop_motion()
 
     def handle_system1_vision_event(self, event_type: str, payload: Dict[str, Any]) -> bool:
         """Use confident face-emotion events as bounded System 1 affect inputs."""
@@ -244,12 +220,7 @@ class DecisionMixin:
 
         text = self._system1_vision_event_text(event_name, payload, emotion)
         try:
-            visual_context = payload.get("context")
-            if isinstance(visual_context, dict):
-                visual_context = visual_context.get("summary", "")
-            if not visual_context:
-                visual_context = f"yüz ifadesi: {emotion}" if is_face_event else text
-            decision = s1_engine.decide_with_context(text, visual_context=str(visual_context))
+            decision = s1_engine.decide_with_context(text)
             if decision is None:
                 return False
             self.state["system1_last_vision_decision"] = {
@@ -312,24 +283,19 @@ class DecisionMixin:
         if self.appraise_event("darkness", emit=False):
             self._last_darkness_appraisal_ts = now
 
-    def _should_agentic_decision(self, now: float) -> bool:
+    def _needs_an_idea(self) -> bool:
+        """Is some need so strong that thinking about it with the language model is worth it?"""
         cfg = self.config.get("agentic", {}) if isinstance(self.config.get("agentic"), dict) else {}
-        if not cfg.get("enabled", True):
-            return False
-        min_interval = float(cfg.get("min_interval_s", 45.0))
-        if now - self._last_agentic_ts < min_interval:
+        if not cfg.get("enabled", False):
             return False
         triggers = cfg.get("triggers", {}) if isinstance(cfg.get("triggers"), dict) else {}
-        needs = self.mood.get_needs() if hasattr(self.mood, "get_needs") else {}
-        if float(needs.get("social", 0)) >= float(triggers.get("social_need", 72)):
-            return True
-        if float(needs.get("stimulation", 0)) >= float(triggers.get("stimulation_need", 68)):
-            return True
-        if float(self.mood.state.get("energy", 100) or 100) <= float(triggers.get("low_energy", 25)):
-            return True
-        if float(needs.get("rest", 100)) <= float(triggers.get("low_rest", 22)):
-            return True
-        return random.random() < float(cfg.get("fallback_random_chance", 0.12))
+        needs = self.mood.get_needs()
+        return (
+            needs["social"] >= float(triggers.get("social_need", 72))
+            or needs["stimulation"] >= float(triggers.get("stimulation_need", 68))
+            or needs["rest"] <= float(triggers.get("low_rest", 22))
+            or float(self.mood["energy"]) <= float(triggers.get("low_energy", 25))
+        )
 
     def _resolve_social_db(self):
         if hasattr(self, "_social_db") and callable(self._social_db):
@@ -405,8 +371,14 @@ class DecisionMixin:
         if agent_svc is None or not hasattr(agent_svc, "step_event"):
             return
 
+        cfg = self.config.get("agentic", {}) if isinstance(self.config.get("agentic"), dict) else {}
+        queued_at, max_wait_s = time.monotonic(), float(cfg.get("event_max_wait_s", 8.0))
+
         def _run() -> None:
             t0 = time.monotonic()
+            if t0 - queued_at > max_wait_s:
+                logger.info("Skipped stale %s event after %.0f s", event_type, t0 - queued_at)
+                return
             try:
                 if trace_id:
                     agent_svc.step_event(event_type, prompt, trace_id=trace_id)
@@ -416,14 +388,7 @@ class DecisionMixin:
             except Exception as exc:
                 logger.debug("Agent step_event (%s) failed: %s", event_type, exc)
 
-        executor = getattr(self, "_worker_executor", None)
-        if executor is not None:
-            try:
-                executor.submit(_run)
-                return
-            except Exception:
-                pass
-        _run()
+        offload(self, "thoughts", _run, key=event_type)
 
     def _submit_agentic_decision(self, reason: str = "boredom", context_note: str = "") -> bool:
         """Start one agentic decision if none is already running."""
@@ -439,6 +404,13 @@ class DecisionMixin:
         except Exception:
             self._finish_agentic_decision()
             raise
+
+    def _what_is_around(self) -> str:
+        """The same text the chat model gets about the camera, with what the brain hears and feels moving."""
+        view = self._get_cached_visual_context()
+        seen = str(view.get("text") or "") if isinstance(view, dict) else ""
+        register = getattr(self, "scene_register", None)
+        return " ".join(filter(None, (seen, register.get_scene_summary() if register is not None else "")))
 
     def _make_agentic_decision(self, reason: str = "boredom", context_note: str = "") -> None:
         try:
@@ -456,14 +428,6 @@ class DecisionMixin:
             mood_trend = self._mood_trend_summary()
             sighting = self._last_sighting_summary(str(self.state.get("last_speaker") or ""))
 
-            # Peripheral Vision Scene Summary
-            scene_summary = ""
-            if hasattr(self, "scene_register") and self.scene_register is not None:
-                try:
-                    scene_summary = self.scene_register.get_scene_summary()
-                except Exception as s_exc:
-                    logger.debug("Failed getting scene summary: %s", s_exc)
-
             situation = "You are currently IDLE with unmet needs."
             if reason == "vision":
                 situation = f"You just noticed something visually: {context_note}"
@@ -474,7 +438,8 @@ class DecisionMixin:
             elif reason == "memory":
                 situation = f"You just remembered something: {context_note}"
 
-            env_text = f"Environment (Peripheral Vision):\n{scene_summary}\n\n" if scene_summary else ""
+            around = self._what_is_around()
+            env_text = f"Environment:\n{around}\n\n" if around else ""
             pref_text = f"Preferences: {pref_summary}\n" if pref_summary else ""
             habits_text = f"Habits & Patterns: {habits_summary}\n" if habits_summary else ""
             act_text = f"Recent activity: {activity}\n" if activity else ""
@@ -632,12 +597,7 @@ class DecisionMixin:
         if agent_svc is not None and recent_events:
             try:
                 events_text = "\n".join(f"- {ev}" for ev in recent_events[-6:])
-                prompt = (
-                    "Sen SentryBOT robotunun bilişsel hafızasısın. Robot şu an gece uyku modunda "
-                    "ve günün olaylarını sindiriyor (Episodic Reflection). Aşağıdaki son etkileşim "
-                    "ve olayları inceleyerek kullanıcı alışkanlıkları, ilgi alanları ve robotun öğrendiği "
-                    f"dersler hakkında 1-2 cümlelik kalıcı bir hafıza özeti yaz:\n\n{events_text}"
-                )
+                prompt = f"{_DREAM_PROMPT}\n\n{events_text}"
                 if hasattr(agent_svc, "generate_reflection"):
                     llm_reflection = agent_svc.generate_reflection(prompt)
                 elif hasattr(agent_svc, "client") and hasattr(agent_svc.client, "generate_text"):
@@ -646,6 +606,9 @@ class DecisionMixin:
                 logger.debug("LLM dream reflection synthesis skipped: %s", exc)
                 llm_reflection = None
 
+        worth_keeping = not _NOTHING_LEARNT.match(str(llm_reflection or ""))
+        if not worth_keeping:
+            llm_reflection = None
         if llm_reflection and str(llm_reflection).strip():
             summary = (
                 f"Dream reflection (LLM): {str(llm_reflection).strip()} "
@@ -668,20 +631,23 @@ class DecisionMixin:
             "llm_synthesized": bool(llm_reflection),
         }
         self.state["last_dream_reflection"] = record
+        if not worth_keeping:
+            return record
 
         # Persist reflection to SocialDB moments if available
         social_db = getattr(self, "social_db", None)
         if social_db is not None and hasattr(social_db, "moments"):
             try:
-                owner_id = getattr(self, "owner_id", "owner") or "owner"
-                social_db.moments.add_or_boost(
-                    person_id=str(owner_id),
-                    text=summary[:210],
-                    salience=0.85,
-                    kind="dream_reflection",
-                )
+                owner = social_db.persons.get_owner()
+                if owner is not None:  # a moment belongs to a person, and nobody may be known yet
+                    social_db.moments.add_or_boost(
+                        person_id=str(owner["id"]),
+                        text=summary[:210],
+                        salience=0.85,
+                        kind="dream_reflection",
+                    )
             except Exception as exc:
-                logger.debug("SocialDB dream reflection moment save skipped: %s", exc)
+                logger.warning("the dream reflection was not saved: %s", exc)
 
         wm = getattr(self, "world_memory", None)
         if wm is not None and hasattr(wm, "observe"):
@@ -710,9 +676,10 @@ class DecisionMixin:
 
     run_dream_reflection = _run_dream_reflection
 
-    def _check_sleep_cycle(self) -> None:
+    def _check_sleep_cycle(self, forced: bool = False) -> None:
+        """Fall asleep or wake up; `forced` is the explicit sleep mode, which outranks the clock."""
         sleep_cfg = self.config.get("behaviors", {}).get("sleep", {})
-        if not sleep_cfg.get("enabled", False):
+        if not (forced or self.state["is_sleeping"] or sleep_cfg.get("enabled", False)):
             return
 
         hour = datetime.datetime.now().hour
@@ -723,22 +690,14 @@ class DecisionMixin:
             should_sleep = hour >= start or hour < end
         else:
             should_sleep = start <= hour < end
+        should_sleep = forced or (should_sleep and bool(sleep_cfg.get("enabled", False)))
 
         if should_sleep and not self.state["is_sleeping"]:
             logger.info("Going to sleep...")
             self._check_darkness_appraisal(time.time())
-            self._deliver_timeline_summary()
             self.state["is_sleeping"] = True
             self.memory.add_event("Going to sleep now.")
-            self.client.push_interaction_event("autonomy.sleep")
-            ran = self._run_scene("sleepy_entry", context={"hour": hour})
-            if not ran:
-                from .vocal_prosody import resolve_autonomy_language
-
-                is_en = resolve_autonomy_language(self).startswith("en")
-                self.client.queue_action("head_move", priority=70, payload={"pan": 90, "tilt": 120})
-                self._speak_with_mood("Good night." if is_en else "İyi geceler.", emotion="tired")
-            self.client.set_speech_tracking(False)
+            offload(self, "body", self._show_falling_asleep, hour)
 
         elif not should_sleep and self.state["is_sleeping"]:
             logger.info("Waking up!")
@@ -755,10 +714,24 @@ class DecisionMixin:
                 )
                 self.mood.satisfy_need("rest", rest_fill)
             self.mood.modify("energy", 100)
-            self.client.push_interaction_event("autonomy.wake")
-            if not self._run_scene("wake_entry", context={"hour": hour}):
-                from .vocal_prosody import resolve_autonomy_language
+            offload(self, "body", self._show_waking_up, hour)
 
-                is_en = resolve_autonomy_language(self).startswith("en")
-                self._speak_with_mood("Good morning." if is_en else "Günaydın.", emotion="joy")
-            self.client.set_speech_tracking(True)
+    def _show_falling_asleep(self, hour: int) -> None:
+        # Tracking is switched on "chores": an emergency clears this lane, and the ears must not stay off.
+        self._deliver_timeline_summary()
+        self.client.push_interaction_event("autonomy.sleep")
+        if not self._run_scene("sleepy_entry", context={"hour": hour}):
+            self.client.queue_action("head_move", priority=70, payload={"pan": 90, "tilt": 120})
+            self._speak_in_own_language("Good night.", "İyi geceler.", emotion="tired")
+        offload(self, "chores", self.client.set_speech_tracking, False)
+
+    def _show_waking_up(self, hour: int) -> None:
+        self.client.push_interaction_event("autonomy.wake")
+        if not self._run_scene("wake_entry", context={"hour": hour}):
+            self._speak_in_own_language("Good morning.", "Günaydın.", emotion="joy")
+        offload(self, "chores", self.client.set_speech_tracking, True)
+
+    def _speak_in_own_language(self, english: str, turkish: str, emotion: str) -> None:
+        from .vocal_prosody import resolve_autonomy_language
+
+        self._speak_with_mood(english if resolve_autonomy_language(self).startswith("en") else turkish, emotion=emotion)

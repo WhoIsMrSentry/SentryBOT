@@ -15,6 +15,24 @@ PET_COMPANION_GOAL_SELECTOR_INTEGRATION_CONTRACT = True
 PET_COMPANION_GOAL_SELECTOR_INTEGRATION_ROLE = "pet_core_side_channel_for_goal_selector"
 
 
+def _without_removed_actions(typed_plan: Any, allowed_actions: list) -> Any:
+    """The typed plan is what gets executed: skip each step whose action type a policy took out."""
+    if not isinstance(typed_plan, dict):
+        return typed_plan
+    allowed = {str(a.get("type") or "") for a in allowed_actions if isinstance(a, dict)}
+    steps = []
+    for step in typed_plan.get("steps") or []:
+        kind = str(_as_dict(_as_dict(step.get("metadata")).get("action")).get("type") or "")
+        steps.append(step if not kind or kind in allowed else {**step, "status": "skipped"})
+    return {**typed_plan, "steps": steps}
+
+
+def without_action_types(plan: Dict[str, Any], kinds: set) -> Dict[str, Any]:
+    """The same plan with every action of these types left out."""
+    actions = [a for a in plan.get("actions") or [] if str(_as_dict(a).get("type") or "") not in kinds]
+    return {**plan, "actions": actions, "typed_plan": _without_removed_actions(plan.get("typed_plan"), actions)}
+
+
 class CompanionGoalSelector(CompanionGoalPoliciesMixin, CompanionGoalPlansMixin):
     """Turn companion needs into a semantic goal plan.
 
@@ -225,6 +243,7 @@ class CompanionGoalSelector(CompanionGoalPoliciesMixin, CompanionGoalPlansMixin)
             out = self._apply_capability_health_policy(out, snapshot=snap)
             out = self._apply_outcome_learning_policy(out, snapshot=snap)
             out = self._apply_social_policy(out, snapshot=snap, owner_present=owner_present)
+            out["typed_plan"] = _without_removed_actions(out["typed_plan"], out["actions"])
         out["config_source"] = {
             "root": "companion_goals",
             "policies": {
