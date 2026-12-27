@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
-import heapq
-import itertools
 import json
 import logging
 import os
 import threading
 import time
+from functools import partial
 from typing import Any, Dict, Iterator, List, Optional, Protocol, Tuple
 
 import requests
 
 from .google_ai_client import GoogleAIStudioClient
+from modules.common.model_queue import MODEL_QUEUE, OWN, until_a_person_asks
 from modules.common.ollama_url import normalize_ollama_url
+from modules.common.remote_server import with_key
 
 logger = logging.getLogger("ollama.clients")
 
@@ -84,44 +84,6 @@ def _sanitize_google_api_key(raw_value: Any) -> str:
     return value
 
 
-class PriorityInferenceLock:
-    """Öncelikli çıkarım kuyruğu: Kullanıcı sesli komutları (0) arka plan düşüncelerinin (2) önüne geçer."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._active = False
-        self._counter = itertools.count()
-        self._queue: List[Tuple[int, int, threading.Event]] = []
-
-    @contextmanager
-    def acquire(self, priority: int = 1):
-        evt = threading.Event()
-        with self._lock:
-            if not self._active and not self._queue:
-                self._active = True
-                got_lock = True
-            else:
-                heapq.heappush(self._queue, (int(priority), next(self._counter), evt))
-                got_lock = False
-
-        if not got_lock:
-            evt.wait()
-
-        try:
-            yield
-        finally:
-            with self._lock:
-                if self._queue:
-                    _, _, next_evt = heapq.heappop(self._queue)
-                    self._active = True
-                    next_evt.set()
-                else:
-                    self._active = False
-
-
-_INFERENCE_SCHEDULER = PriorityInferenceLock()
-
-
 class OllamaClient:
     def __init__(
         self,
@@ -142,12 +104,14 @@ class OllamaClient:
         )
 
     def _http_post(self, url: str, **kwargs: Any) -> requests.Response:
+        kwargs = {**with_key(url), **kwargs}
         post_fn = getattr(requests, "post", None)
         if getattr(post_fn, "__module__", "") == "requests.api":
             return self._session.post(url, **kwargs)
         return requests.post(url, **kwargs)
 
     def _http_get(self, url: str, **kwargs: Any) -> requests.Response:
+        kwargs = {**with_key(url), **kwargs}
         get_fn = getattr(requests, "get", None)
         if getattr(get_fn, "__module__", "") == "requests.api":
             return self._session.get(url, **kwargs)
@@ -242,7 +206,13 @@ class OllamaClient:
         options: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
         priority: int = 1,
+        wait_s: Optional[float] = None,
     ) -> Dict[str, Any]:
+        if priority >= OWN:
+            request = partial(self._pieces, messages, format, options=options, model=model)
+            with MODEL_QUEUE.acquire(priority, wait_s):
+                text = "".join(piece["delta"] for piece in until_a_person_asks(request))
+            return self._normalize_chat_response({"message": {"content": text}})
         if not self._breaker.allow_request():
             raise CircuitOpenError("Ollama circuit breaker is open")
 
@@ -262,7 +232,7 @@ class OllamaClient:
             "options": merged_options,
         }
 
-        with _INFERENCE_SCHEDULER.acquire(priority=priority):
+        with MODEL_QUEUE.acquire(priority, wait_s):
             last_err: Optional[Exception] = None
             for attempt in range(2):
                 try:
@@ -297,6 +267,13 @@ class OllamaClient:
         priority: int = 1,
     ) -> Iterator[Dict[str, Any]]:
         """Stream NDJSON response tokens from Ollama /api/chat under priority lock."""
+        with MODEL_QUEUE.acquire(priority):
+            yield from self._pieces(messages, format, options=options, model=model)
+
+    def _pieces(
+        self, messages: List[Dict[str, str]], format: Optional[Any], *,
+        options: Optional[Dict[str, Any]], model: Optional[str],
+    ) -> Iterator[Dict[str, Any]]:
         if not self._breaker.allow_request():
             raise CircuitOpenError("Ollama circuit breaker is open")
 
@@ -316,32 +293,36 @@ class OllamaClient:
             "options": merged_options,
         }
 
-        with _INFERENCE_SCHEDULER.acquire(priority=priority):
-            try:
-                resp = self._http_post(url, json=payload, timeout=float(self.timeout), stream=True)
-                resp.raise_for_status()
-                for raw_line in resp.iter_lines(decode_unicode=True):
-                    if not raw_line:
-                        continue
-                    line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        yield {"delta": line, "done": False, "raw": line}
-                        continue
-                    msg = chunk.get("message") if isinstance(chunk, dict) else None
-                    delta = str(msg.get("content", "") if isinstance(msg, dict) else chunk.get("response", ""))
-                    done = bool(chunk.get("done", False)) if isinstance(chunk, dict) else False
-                    yield {"delta": delta, "done": done, "raw": chunk}
-                self._breaker.record_success()
-            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+        resp: Any = None
+        try:
+            resp = self._http_post(url, json=payload, timeout=float(self.timeout), stream=True)
+            resp.raise_for_status()
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+                line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    yield {"delta": line, "done": False, "raw": line}
+                    continue
+                msg = chunk.get("message") if isinstance(chunk, dict) else None
+                delta = str(msg.get("content", "") if isinstance(msg, dict) else chunk.get("response", ""))
+                done = bool(chunk.get("done", False)) if isinstance(chunk, dict) else False
+                yield {"delta": delta, "done": done, "raw": chunk}
+            self._breaker.record_success()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            self._breaker.record_failure()
+            raise
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status is not None and int(status) >= 500:
                 self._breaker.record_failure()
-                raise
-            except requests.HTTPError as exc:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                if status is not None and int(status) >= 500:
-                    self._breaker.record_failure()
-                raise
+            raise
+        finally:
+            hang_up = getattr(resp, "close", None)
+            if callable(hang_up):
+                hang_up()  # not read to the end: the server stops writing
 
 
 class LLMClientProtocol(Protocol):

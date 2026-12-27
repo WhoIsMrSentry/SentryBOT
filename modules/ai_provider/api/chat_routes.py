@@ -11,6 +11,7 @@ import requests
 from modules.ai_provider.models.sentry_schema import SentryResponse
 from modules.ai_provider.services.clients import CircuitOpenError
 from modules.ai_provider.services.google_ai_client import ProviderDisabledError
+from modules.common.model_queue import ModelBusy
 from modules.common.url_utils import resolve_config_url
 
 logger = logging.getLogger("ollama.api")
@@ -276,6 +277,7 @@ def get_chat_router(
         structured: bool = False,
         role: Optional[str] = None,
         model: Optional[str] = None,
+        own_wait_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         active_chat, cur_model, cur_persona = _active_context()
         override_model = _resolve_requested_model(role, model, cur_model)
@@ -289,7 +291,17 @@ def get_chat_router(
                 chat_kwargs["response_format"] = response_format
             if override_model:
                 chat_kwargs["model"] = override_model
+            if own_wait_s is not None:
+                chat_kwargs["own_wait_s"] = own_wait_s
             result = active_chat.chat(query_en, **chat_kwargs)
+        except ModelBusy as exc:
+            return _llm_unavailable_payload(
+                provider_name=provider_name,
+                model=cur_model,
+                active_persona=cur_persona,
+                detail=str(exc),
+                reason="model_busy",
+            )
         except ProviderDisabledError as exc:
             return _llm_unavailable_payload(
                 provider_name=provider_name,
@@ -359,6 +371,7 @@ def get_chat_router(
         response_lang: Optional[str] = None,
         role: Optional[str] = None,
         model: Optional[str] = None,
+        own_wait_s: Optional[float] = None,
     ):
         if stream:
             return _chat_stream_response(
@@ -378,6 +391,7 @@ def get_chat_router(
             structured=structured,
             role=role,
             model=model,
+            own_wait_s=own_wait_s,
         )
 
     @r.post("/chat")
@@ -390,6 +404,7 @@ def get_chat_router(
         response_lang: Optional[str] = None,
         role: Optional[str] = None,
         model: Optional[str] = None,
+        own_wait_s: Optional[float] = None,
     ):
         if stream:
             return _chat_stream_response(
@@ -409,6 +424,7 @@ def get_chat_router(
             structured=structured,
             role=role,
             model=model,
+            own_wait_s=own_wait_s,
         )
 
     @r.post("/translate")
