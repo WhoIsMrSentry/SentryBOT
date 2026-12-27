@@ -24,7 +24,7 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "remember_fact",
-                "description": "Store a durable fact, user preference, reminder, or object location in long-term semantic memory (WorldMemoryRAG + ChatRAG + Episodic).",
+                "description": "Store a durable fact, user preference, or object location in long-term memory. It only keeps it; to be reminded of something at a time, call `set_reminder`.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -67,7 +67,7 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "get_vision",
-                "description": "Look through the camera and return recently detected objects/people.",
+                "description": "Who and what the camera shows right now, in one text. Instant.",
                 "parameters": {"type": "object", "properties": {}},
             },
         },
@@ -146,7 +146,7 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "get_visual_context",
-                "description": "Get the latest visual scene context: people, objects, hazards, and importance score. Returns cached result instantly.",
+                "description": "Who and what the camera shows right now, in one text. Instant.",
                 "parameters": {"type": "object", "properties": {}},
             },
         },
@@ -154,7 +154,7 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "describe_scene",
-                "description": "Get a natural language description of what the camera currently sees.",
+                "description": "Look again through the camera now and describe the whole scene.",
                 "parameters": {"type": "object", "properties": {}},
             },
         },
@@ -162,18 +162,15 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "remember_person",
-                "description": "Save or update a person in long-term memory with their relationship and recognition level (0=unknown, 1=seen, 2=familiar, 3=friend, 4=family, 5=owner).",
+                "description": "Save who somebody is ('bu Ayşe', 'ben Ayşe', 'beni hatırla', 'Ali benim kardeşim'). If they stand in front of the camera their face is learned too. Ask for the name when nobody has said it. Give the relationship only when somebody said it.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "Person's name"},
                         "relationship": {
                             "type": "string",
-                            "description": "Relationship: owner|family|friend|known|stranger",
-                        },
-                        "recognition_level": {
-                            "type": "integer",
-                            "description": "Recognition level 0-5",
+                            "enum": ["family", "friend", "known", "stranger"],
+                            "description": "What this person is to the speaker; a sister or a father is 'family'",
                         },
                     },
                     "required": ["name"],
@@ -208,6 +205,23 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "find_object",
+                "description": "Find a thing somebody misses or asks about ('anahtarım nerede', 'gözlüğümü gördün mü', 'where is my phone'). Looks around with the camera and tells where and when the thing was seen last. Always use it before you say where a thing is. Not for rooms or people.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Only the thing, as a plain Turkish noun without an ending: 'anahtar', 'gözlük', 'araba anahtarı'",
+                        }
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "ask_vlm_about_scene",
                 "description": "Ask the vision-language model a specific question about the current camera view (or visible screen/objects/people in front of the camera). Use for detailed scene or person identification before web search.",
                 "parameters": {
@@ -215,10 +229,10 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
                     "properties": {
                         "question": {
                             "type": "string",
-                            "description": "Clear, concise question about what is visible in the scene or on camera",
+                            "description": "What somebody wants to know about the scene; leave it out to use their own words",
                         }
                     },
-                    "required": ["question"],
+                    "required": [],
                 },
             },
         },
@@ -243,7 +257,7 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "start_owner_follow",
-                "description": "Start special owner-follow mode. Higher priority than regular follow mode. Robot will track the owner.",
+                "description": "Keep looking at the owner: the head turns after them ('beni takip et'). The wheels stay still.",
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
         },
@@ -267,7 +281,7 @@ def get_perception_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "register_face",
-                "description": "Register the face currently visible in front of the camera under a person's name.",
+                "description": "Learn the face in front of the camera under this name ('yüzümü kaydet', 'learn my face').",
                 "parameters": {
                     "type": "object",
                     "properties": {

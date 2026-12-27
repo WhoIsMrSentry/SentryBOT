@@ -27,7 +27,6 @@ class _World:
 class _Client:
     def __init__(self):
         self.sensors = []
-        self.vision_calls = 0
         self.context_calls = 0
 
     def read_sensor(self, name):
@@ -39,10 +38,6 @@ class _Client:
         if name == "rfid_last":
             return {"uid": "rfid-151"}
         return {}
-
-    def get_latest_vision_results(self, limit=1):
-        self.vision_calls += 1
-        return [{"name": "Emir", "label": "person"}]
 
     def get_visual_context(self):
         self.context_calls += 1
@@ -93,7 +88,6 @@ def test_sensor_feedback_loop_contract_for_pc_and_vision(monkeypatch):
         enabled=True,
         poll_hz=2.0,
         hardware_interval_s=2.0,
-        vision_results_interval_s=5.0,
         visual_context_interval_s=10.0,
         skip_hardware_on_pc=True,
     )
@@ -102,13 +96,12 @@ def test_sensor_feedback_loop_contract_for_pc_and_vision(monkeypatch):
     assert loop._read_hardware() == {}
     assert client.sensors == []
 
-    vision_updates = loop._read_vision_results()
-    assert vision_updates["person_detected"] is True
-    assert vision_updates["person_name"] == "Emir"
-
     loop._read_visual_context()
     assert world.scenes
     assert world.scenes[-1]["context"]["summary"] == "desk"
+    world.look = lambda: {}  # the camera module of the same process is asked directly instead
+    loop._read_visual_context()
+    assert client.context_calls == 1
 
 
 def test_sensor_feedback_loop_contract_for_hardware_when_not_pc(monkeypatch):
