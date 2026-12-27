@@ -3,6 +3,8 @@ import threading
 import time
 from typing import Any, Dict
 
+from modules.common.failure_log import note_failure
+
 logger = logging.getLogger("autonomy.spinal_cord")
 
 
@@ -42,6 +44,43 @@ class SpinalCordReflexEngine:
         self._last_reflex_ts = 0.0
         self._lock = threading.RLock()
 
+    def _halt_wheels(self) -> None:
+        """Stop the wheels now, whatever the reflex cooldown says.
+
+        Runs on its own thread: hardware events arrive on the ESP reader thread, which must stay
+        free to read the acknowledgement of this very command.
+        """
+        threading.Thread(target=self._send_halt, name="reflex-halt", daemon=True).start()
+
+    def _send_halt(self) -> None:
+        try:
+            if self.client.stop_motion():
+                return
+            note_failure("reflex stop", "not acknowledged by the ESP", logger, repeat_s=0.0)
+        except Exception as exc:
+            note_failure("reflex stop", exc, logger, repeat_s=0.0)
+
+    def _claim_reaction(self) -> bool:
+        """True when the visible reaction (expression, memory) is not on cooldown."""
+        now = time.time()
+        with self._lock:
+            if now - self._last_reflex_ts < self.reflex_cooldown_s:
+                return False
+            self._last_reflex_ts = now
+            return True
+
+    @staticmethod
+    def _halt_reason(event_type: str, payload: Dict[str, Any]) -> str:
+        if event_type in {"cliff", "cliff_detected"}:
+            return "emergency stop due to cliff"
+        if event_type in {"impact", "bump"}:
+            return "emergency stop due to impact"
+        if event_type in {"obstacle_imminent", "ultra_dist"}:
+            # Some firmware sends distance in 'cm', others in 'distance_cm'
+            if float(payload.get("distance_cm", payload.get("cm", 999))) < 10:
+                return "emergency stop due to close obstacle"
+        return ""
+
     def _notify_higher_brain(self, event_message: str) -> None:
         """Notify higher cognitive layers (memory + expression) after a spinal reflex."""
         try:
@@ -62,63 +101,27 @@ class SpinalCordReflexEngine:
         """
         if not self.enabled:
             return False
-
-        now = time.time()
-        if now - self._last_reflex_ts < self.reflex_cooldown_s:
-            # Prevent spamming reflexes
-            return False
-
-        event_type = str(event_type).strip().lower()
-        reflex_triggered = False
-        action_taken = ""
-
         try:
-            if event_type == "cliff_detected" or event_type == "cliff":
-                logger.warning("SPINAL CORD REFLEX: Cliff detected! Halting and reversing.")
-                self.client.push_interaction_event("motor.stop", {"priority": "emergency"})
-                self.client.push_interaction_event("motor.move", {"direction": "backward", "speed": 100, "duration": 0.5})
-                action_taken = "emergency stop and reverse due to cliff"
-                reflex_triggered = True
-
-            elif event_type == "impact" or event_type == "bump":
-                logger.warning("SPINAL CORD REFLEX: Impact detected! Halting.")
-                self.client.push_interaction_event("motor.stop", {"priority": "emergency"})
-                action_taken = "emergency stop due to impact"
-                reflex_triggered = True
-
-            elif event_type == "obstacle_imminent" or event_type == "ultra_dist":
-                # Some firmware sends distance in 'cm', others in 'distance_cm'
-                distance = payload.get("distance_cm", payload.get("cm", 999))
-                if distance < 10:
-                    logger.warning(f"SPINAL CORD REFLEX: Obstacle too close ({distance}cm)! Halting.")
-                    self.client.push_interaction_event("motor.stop", {"priority": "emergency"})
-                    action_taken = "emergency stop due to close obstacle"
-                    reflex_triggered = True
-            
-            if reflex_triggered:
-                with self._lock:
-                    self._last_reflex_ts = now
-                self._notify_higher_brain(
-                    f"I performed a reflex action: {action_taken}. I should express surprise or explain why I stopped."
-                )
-                return True
-
-        except Exception as exc:
-            logger.error(f"Error executing spinal cord reflex: {exc}")
-
-        return False
+            action_taken = self._halt_reason(str(event_type).strip().lower(), payload)
+        except (TypeError, ValueError):
+            logger.warning("Unreadable hardware event %s: %s", event_type, payload)
+            return False
+        if not action_taken:
+            return False
+        logger.warning("SPINAL CORD REFLEX: %s", action_taken)
+        self._halt_wheels()
+        if self._claim_reaction():
+            self._notify_higher_brain(
+                f"I performed a reflex action: {action_taken}. I should express surprise or explain why I stopped."
+            )
+        return True
 
     def observe_voice_emergency(self, system1_decision: Any) -> bool:
         """Trigger spinal cord reflex from a System 1 emergency voice decision."""
         if not self.enabled or not _extract_voice_emergency_flag(system1_decision):
             return False
 
-        now = time.time()
-        with self._lock:
-            if now - self._last_reflex_ts < self.reflex_cooldown_s:
-                return False
-            self._last_reflex_ts = now
-
+        self._halt_wheels()
         urgency = float(
             system1_decision.get("urgency_score", 0.0)
             if isinstance(system1_decision, dict)
@@ -134,13 +137,9 @@ class SpinalCordReflexEngine:
             target, urgency,
         )
 
-        try:
-            self.client.push_interaction_event("motor.stop", {"priority": "emergency", "source": "system1_voice"})
-        except Exception as exc:
-            logger.error("Failed to send emergency stop from voice: %s", exc)
-
-        self._notify_higher_brain(
-            f"Voice emergency detected: urgency={urgency:.1f}, target={target}. "
-            "Motor stopped via spinal cord reflex."
-        )
+        if self._claim_reaction():
+            self._notify_higher_brain(
+                f"Voice emergency detected: urgency={urgency:.1f}, target={target}. "
+                "Motor stopped via spinal cord reflex."
+            )
         return True
