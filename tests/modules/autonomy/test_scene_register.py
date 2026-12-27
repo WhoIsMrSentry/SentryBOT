@@ -25,9 +25,7 @@ def test_scene_register_people_tracking():
     assert p["region"] == "bottom_right"
     assert p["distance_m"] == 1.8
 
-    summary = reg.get_scene_summary()
-    assert "person_1" in summary
-    assert "sağ-alt (arka)" in summary
+    assert reg.get_scene_summary() == ""  # who is there is told by the camera module
 
 
 def test_scene_register_motion_and_sound():
@@ -56,4 +54,3 @@ def test_scene_register_decay_and_pruning():
     state = reg.get_scene_state()
     assert len(state["people"]) == 0
     assert reg.is_region_clear("mid_left")
-    assert "boş" in reg.get_scene_summary().lower()

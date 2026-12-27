@@ -5,6 +5,9 @@ import logging
 import time
 from typing import Any, Dict
 
+from ..brain_lanes import offload
+from .animations import head_pose
+
 logger = logging.getLogger("autonomy.scenes")
 
 
@@ -21,6 +24,7 @@ class SceneMixin:
         return None
 
     def _run_scene(self, scene_name: str, context: Dict[str, Any] | None = None) -> bool:
+        """Start a scene; True when it exists. A living brain plays its scenes one after another."""
         scene = self._get_scene_def(scene_name)
         if not scene:
             return False
@@ -29,7 +33,12 @@ class SceneMixin:
         if not isinstance(steps, list) or not steps:
             return False
 
-        ctx = dict(context or {})
+        lanes_cfg = self.config.get("lanes", {}) if isinstance(self.config.get("lanes"), dict) else {}
+        max_age_s = float(lanes_cfg.get("scene_max_age_s", 6.0))
+        offload(self, "body", self._play_scene, steps, dict(context or {}), key=f"scene:{scene_name}", max_age_s=max_age_s)
+        return True
+
+    def _play_scene(self, steps: list, ctx: Dict[str, Any]) -> None:
         for step in steps:
             if not isinstance(step, dict):
                 continue
@@ -40,7 +49,6 @@ class SceneMixin:
                 self._run_scene_step(typ, step, ctx)
             except Exception as exc:  # pragma: no cover - best effort scene
                 logger.debug("Scene step failed (%s): %s", typ, exc)
-        return True
 
     def _scene_event(self, step, context):
         event_type = str(step.get("name", "")).strip()
@@ -105,12 +113,15 @@ class SceneMixin:
             self._trigger_animation(name, speed=speed, loop=loop)
 
     def _scene_head(self, step, context):
-        pan = step.get("pan")
-        tilt = step.get("tilt")
+        if step.get("unless_watching") and getattr(getattr(self, "gaze", None), "looking_at", ""):
+            return
+        pan, tilt = (
+            self._render_scene_text(step[axis], context) if isinstance(step.get(axis), str) else step.get(axis)
+            for axis in ("pan", "tilt")
+        )
         if pan is None and tilt is None:
             return
-        cur_pan = int(self.state.get("current_pan", 90))
-        cur_tilt = int(self.state.get("current_tilt", 90))
+        cur_pan, cur_tilt = head_pose(self)
         target_pan = max(0, min(180, int(float(pan)))) if pan is not None else cur_pan
         target_tilt = max(0, min(180, int(float(tilt)))) if tilt is not None else cur_tilt
         self.state["current_pan"] = target_pan

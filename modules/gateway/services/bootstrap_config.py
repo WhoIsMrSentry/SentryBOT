@@ -253,29 +253,16 @@ def _register_agent_keys(registry: Any, agent: Any) -> None:
     if agent is None:
         return
 
-    def _apply_agent_profile(value: Any) -> Optional[Dict[str, Any]]:
-        mode = str(value or "").strip().lower()
-        rt_cfg = agent.config.get("realtime_profile", {}) if isinstance(agent.config, dict) else {}
-        if not isinstance(rt_cfg, dict):
-            return {"ok": False, "error": "invalid_config"}
-        profiles_map = rt_cfg.get("profiles", {}) if isinstance(rt_cfg.get("profiles", {}), dict) else {}
-        profile = profiles_map.get(mode, {}) if mode else {}
-        if not isinstance(profile, dict) or not profile:
-            profile = rt_cfg.get(mode, {})
-        if not isinstance(profile, dict) or not profile:
-            return {"ok": False, "error": "unknown_profile"}
-        rt_cfg["active"] = mode
-        applied = agent.apply_realtime_profile(profile) if hasattr(agent, "apply_realtime_profile") else {}
-        return {"ok": True, "applied": applied}
+    from modules.agent_core.services.realtime_profile import active, switch
 
     registry.register(
         "agent_core",
         "realtime_profile",
         type="choice",
-        default="normal",
+        default=active(agent.config),
         choices=None,
         description="Named Agent Core realtime profile (matches realtime_profile.profiles keys).",
-        apply_fn=_apply_agent_profile,
+        apply_fn=lambda name: switch(agent, name),
     )
 
     def _apply_max_subagents(value: Any) -> Optional[Dict[str, Any]]:

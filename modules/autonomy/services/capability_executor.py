@@ -64,7 +64,7 @@ class CapabilityExecutor:
         if handler == "animate":
             name = str(params.get("name") or capability.get("default_name") or "idle")
             speed = float(params.get("speed", 1.0))
-            return self.client._post("animate", "/run", params={"name": name, "speed": speed, "loop": False}, timeout_s=4.0)
+            return self.client.run_animation(name, speed=speed)
         if handler == "stop_motion":
             animation = self.client._post("animate", "/stop", timeout_s=1.0)
             liveliness = self.client.set_liveliness(False)

@@ -32,12 +32,6 @@ class ClientVisionMixin:
             return None
         return self._get_vlm("/memory/person", params={"person": person})
 
-    def list_people_memory(self) -> List[Any]:
-        data = self._get_vlm("/memory/people")
-        if not data:
-            return []
-        return data.get("people", [])
-
     def append_person_chat(self, person: str, text: str, role: str = "assistant") -> Any:
         if not person or not text:
             return None
@@ -55,9 +49,6 @@ class ClientVisionMixin:
     def stop_face_follow(self) -> Any:
         return self._post("vlm", "/follow/stop")
 
-    def get_face_follow_status(self) -> Any:
-        return self._get_vlm("/follow/status")
-
     def get_visual_context(self) -> Any:
         return self._get_vlm("/context/latest")
 
@@ -67,7 +58,7 @@ class ClientVisionMixin:
     def focus_person(self, person: str) -> Any:
         if not person:
             return None
-        return self._post("vlm", "/focus/person", params={"person": str(person)})
+        return self._post("vlm", "/focus/person", json={"name": str(person)})
 
     def start_owner_follow(self) -> Any:
         return self._post("vlm", "/follow/owner/start")
@@ -85,7 +76,7 @@ class ClientVisionMixin:
     async def async_focus_person(self, name: str) -> dict:
         if not name:
             return {"ok": False, "error": "name is empty"}
-        return await self._async_post("vlm", "/focus/person", params={"person": str(name)})
+        return await self._async_post("vlm", "/focus/person", json={"name": str(name)})
 
     async def async_remember_person(
         self, name: str, relationship: str = "known", recognition_level: int = 2

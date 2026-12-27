@@ -1,3 +1,4 @@
+import threading
 from types import SimpleNamespace
 
 from modules.autonomy.services.brain_parts.decision import DecisionMixin
@@ -7,6 +8,11 @@ from modules.autonomy.services.spinal_cord_reflex import SpinalCordReflexEngine
 class _Client:
     def __init__(self):
         self.events = []
+        self.stopped = threading.Event()
+
+    def stop_motion(self):
+        self.stopped.set()
+        return True
 
     def push_interaction_event(self, event, payload=None):
         self.events.append((event, payload or {}))
@@ -69,7 +75,7 @@ def test_system1_emergency_reaches_spinal_cord_motor_stop():
 
     brain._think_system1_reflexes()
 
-    assert ("motor.stop", {"priority": "emergency", "source": "system1_voice"}) in client.events
+    assert client.stopped.wait(1.0)
     assert brain.state["system1_last_high_urgency"] is True
     assert brain.state["system1_last_decision_ts"] > 0
 
@@ -95,5 +101,5 @@ def test_non_emergency_system1_decision_does_not_stop_motor():
 
     brain._think_system1_reflexes()
 
-    assert not any(event == "motor.stop" for event, _payload in client.events)
+    assert not client.stopped.wait(0.1)
     assert brain.state["system1_last_high_urgency"] is False

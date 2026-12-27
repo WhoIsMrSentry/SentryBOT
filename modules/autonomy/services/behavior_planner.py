@@ -8,8 +8,9 @@ except ImportError:
     ollama = None
 
 from modules.common.model_roles import DEFAULT_UTILITY_MODEL, resolve_role_model
-from modules.common.ollama_compat import call_ollama_chat
+from modules.common.model_queue import ModelBusy, ask_for_itself
 from modules.common.ollama_url import default_ollama_base_url, normalize_ollama_url
+from modules.common.remote_server import with_key
 
 logger = logging.getLogger("autonomy.planner")
 
@@ -122,8 +123,8 @@ class BehaviorPlanner:
                 # Fallback format if no tools provided
                 kwargs["format"] = "json"
 
-            client = ollama.Client(host=self.ollama_host)
-            response = call_ollama_chat(client, **kwargs)
+            client = ollama.Client(host=self.ollama_host, **with_key(self.ollama_host))
+            response = ask_for_itself(client, **kwargs)
             
             self._last_plan_time = time.time()
             message = response.get("message", {})
@@ -157,6 +158,9 @@ class BehaviorPlanner:
                 logger.info(f"Generated new goal queue with {len(plan)} actions.")
                 self.goal_queue.extend(plan)
                 return plan
+            return None
+        except ModelBusy as e:
+            logger.info("No behavior plan now: %s", e)
             return None
         except Exception as e:
             logger.error(f"Failed to generate LLM behavior plan: {e}")

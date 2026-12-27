@@ -4,6 +4,9 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from modules.common.failure_log import note_failure
+from modules.common.runtime_target import read_cpu_temp_c
+
 from .scenario_rituals import ScenarioRitualsMixin
 
 logger = logging.getLogger("autonomy.scenario")
@@ -85,6 +88,9 @@ class CompanionScenarioMixin(ScenarioRitualsMixin):
                 try:
                     audio_bridge_ctx = self.audio_event_needs_bridge.context(now=now)
                     self.state["audio_event_needs"] = audio_bridge_ctx.get("status", audio_bridge_ctx)
+                    self._audio_speech_busy = bool(
+                        audio_bridge_ctx.get("available") and audio_bridge_ctx.get("speech_busy")
+                    )
                     if audio_bridge_ctx.get("available"):
                         scene_ctx["audio_context"] = audio_bridge_ctx.get("audio_context") or {}
                         if audio_bridge_ctx.get("owner_present"):
@@ -92,8 +98,6 @@ class CompanionScenarioMixin(ScenarioRitualsMixin):
                         audio_owner_ts = audio_bridge_ctx.get("owner_last_heard_ts")
                         if audio_owner_ts:
                             owner_last_seen = max(float(owner_last_seen or 0.0), float(audio_owner_ts))
-                        if audio_bridge_ctx.get("speech_busy"):
-                            setattr(self, "_speech_busy", True)
                         mood_state.update(audio_bridge_ctx.get("mood_overrides") or {})
                         needs_state.update(audio_bridge_ctx.get("needs_overrides") or {})
                 except Exception as exc:
@@ -106,10 +110,11 @@ class CompanionScenarioMixin(ScenarioRitualsMixin):
                 owner_present=owner_present,
                 owner_last_seen_ts=owner_last_seen or None,
                 is_sleeping=bool(self.state.get("is_sleeping", False)),
-                speech_busy=bool(getattr(self, "_speech_busy", False)),
+                speech_busy=self._person_is_talking(),
                 scene=scene_ctx,
                 pc_test=pc_test,
             )
+            snapshot["scene"] = scene_ctx  # the goal rules look here for hazards, sounds and an empty room
             snapshot = self._apply_memory_bias_to_needs(snapshot, now)
             try:
                 people = self.relationship_memory.top_people(limit=5)
@@ -155,10 +160,10 @@ class CompanionScenarioMixin(ScenarioRitualsMixin):
                         try:
                             person["person_type"] = self.relationship_memory.classify_person(
                                 name,
-                                rules=social_cfg.get("person_rules"),
+                                known_guest_min_seen_count=int(social_cfg.get("known_guest_min_seen_count", 1)),
                             )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            note_failure("classifying a person", exc, logger)
             try:
                 plan = self.goal_selector.select(snapshot, owner_present=owner_present, now=now)
                 self.state["companion_goal"] = plan
@@ -368,6 +373,7 @@ class CompanionScenarioMixin(ScenarioRitualsMixin):
             now = time.time()
             vision = self._current_vision_snapshot() if hasattr(self, "_current_vision_snapshot") else {}
             audio = self.state.get("audio_event_needs") if isinstance(self.state.get("audio_event_needs"), dict) else {}
+            self.state["cpu_temp_c"] = read_cpu_temp_c()
             snapshot = self.living_needs.tick(now=now, state=self.state, mood=self.mood, vision=vision, audio=audio)
             snapshot = self._apply_memory_bias_to_needs(snapshot, now=now)
             self.state["living_needs"] = snapshot

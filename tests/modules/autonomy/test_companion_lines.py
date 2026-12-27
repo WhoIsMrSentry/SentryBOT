@@ -13,10 +13,10 @@ def test_ritual_morning_needs_fallback():
 def test_homeostatic_fatigue_lines():
     gen = CompanionLineGenerator(None, {"use_llm": False})
     # Low battery line
-    line_bat = gen._needs_line("idle", {"battery_pct": 10.0})
+    line_bat = gen._needs_line("idle", {"battery_low": True})
     assert "pilim" in line_bat.lower() or "şarja" in line_bat.lower()
 
     # High cpu temp line
-    line_cpu = gen._needs_line("idle", {"cpu_temp": 80.0})
+    line_cpu = gen._needs_line("idle", {"cpu_temp_c": 80.0})
     assert "işlemcim" in line_cpu.lower() or "soğumaya" in line_cpu.lower()
 

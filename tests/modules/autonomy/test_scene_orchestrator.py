@@ -79,3 +79,23 @@ def test_scene_runs_all_core_steps():
 def test_scene_missing_returns_false():
     b = _FakeBrain()
     assert b._run_scene("does_not_exist", {}) is False
+
+
+def test_curious_scan_turns_to_the_sound_and_greetings_keep_the_person_in_view():
+    """The scenes of the real configuration, not made-up ones."""
+    from types import SimpleNamespace
+
+    from modules.autonomy.config_loader import load_config
+
+    b = _FakeBrain()
+    b.config = load_config()
+    heads = lambda: [call[1:] for call in b.client.calls if call[0] == "head"]  # noqa: E731
+    b._run_scene("curious_scan", {"angle": 40, "target_pan": 130})
+    assert heads() == [(130, 88)]
+    b.gaze = SimpleNamespace(looking_at="Emir")
+    b._run_scene("vision_greeting_unknown_close", {"greeting": "Merhaba"})
+    b._run_scene("wakeword_reaction", {})
+    assert heads() == [(130, 88)]
+    b.gaze.looking_at = ""
+    b._run_scene("wakeword_reaction", {})
+    assert heads() == [(130, 88), (90, 88)]

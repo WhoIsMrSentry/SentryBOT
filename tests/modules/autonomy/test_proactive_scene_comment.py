@@ -6,14 +6,12 @@ from modules.autonomy.services.proactive_planner import ProactivePlanner
 
 
 def _planner():
-    return ProactivePlanner({"cooldown_s": 0.0, "min_idle_s": 0.0, "max_per_hour": 100})
+    return ProactivePlanner({})
 
 
 def test_unspoken_important_scene_is_narrated_first():
     p = _planner()
     plan = p.propose(
-        now_ts=1000.0,
-        idle_s=60.0,
         dominant_emotion="neutral",
         last_speaker="",
         owner_present=False,
@@ -28,8 +26,6 @@ def test_unspoken_important_scene_is_narrated_first():
 def test_low_importance_scene_is_not_narrated():
     p = _planner()
     plan = p.propose(
-        now_ts=1000.0,
-        idle_s=60.0,
         dominant_emotion="neutral",
         last_speaker="",
         owner_present=False,
@@ -43,8 +39,6 @@ def test_low_importance_scene_is_not_narrated():
 def test_already_spoken_scene_is_skipped():
     p = _planner()
     plan = p.propose(
-        now_ts=1000.0,
-        idle_s=60.0,
         dominant_emotion="neutral",
         last_speaker="",
         owner_present=False,

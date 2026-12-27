@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 
@@ -10,9 +11,19 @@ try:
 except ImportError:
     detect_text_language = None
 
+from modules.common.latency_trace import latency_trace
+
+from ..brain_pulse import begin_turn, turn_stages_ms
 from .vocal_prosody import VocalProsodyMixin
 
 logger = logging.getLogger("autonomy.vocal")
+_PERSONA_ANSWER_WITHIN_S = 45.0
+_DO_NOT_FOLLOW = re.compile(
+    r"takibi (?:b[ıi]rak|durdur)|takipten [çc][ıi]k|beni (?:takip etme|izleme)(?:yi b[ıi]rak|ni istemiyorum|\b)"
+    r"|stop (?:following|tracking)|unfollow me|(?:don't|do not) follow me"
+)
+_FOLLOW_ME = re.compile(r"beni takip et|beni izle|y[üu]z[üu]m[üu] takip et|follow me|track me|follow my face")
+_MODEL_IS_GONE = frozenset({"ollama_unavailable", "provider_unavailable"})
 
 
 class VocalMixin(VocalProsodyMixin):
@@ -53,15 +64,12 @@ class VocalMixin(VocalProsodyMixin):
                 self.client.start_speech_listening()
             except Exception:
                 pass
-            with self._speech_req_lock:
-                if self._active_speech_req_id == request_id:
-                    self._speech_busy = False
             return True
         return False
 
     def _handle_persona_command(self, text: str, lang: str, request_id: str) -> bool:
         try:
-            from modules.common.persona_scope import set_active_persona
+            from modules.common.persona_scope import get_active_persona, set_active_persona
             from modules.ai_provider.services.persona_rag import PersonaManager
         except Exception:
             return False
@@ -82,7 +90,13 @@ class VocalMixin(VocalProsodyMixin):
         else:
             personas = mgr.list_personas()
 
-        parsed = self._parse_persona_voice_command(text, personas=personas)
+        parsed = self._parse_persona_voice_command(text, personas=personas) or self._answer_to_which_persona(text, personas)
+        if parsed is None and self._wants_another_persona(text):
+            others = [item for item in personas if item.get("id") != get_active_persona()]
+            if len(others) > 1:
+                self._ask_which_persona(others, lang)
+                return True
+            parsed = (str(others[0]["id"]), "") if others else None
         if parsed is None:
             return False
         target_pid, req_lang = parsed
@@ -125,25 +139,34 @@ class VocalMixin(VocalProsodyMixin):
         logger.info("Persona switched via voice command -> %s (lang=%s, voice=%s)", target_pid, speak_lang, voice_hint)
         return True
 
+    def _ask_which_persona(self, others: list, lang: str) -> None:
+        names = ", ".join(str(item.get("display_name") or item["id"]) for item in others)
+        self.state["persona_asked_at"] = time.time()
+        english = str(lang).startswith("en")
+        question = f"I can be {names}. Which one?" if english else f"Şunlar olabilirim: {names}. Hangisi?"
+        self._speak_with_mood(question, emotion="curiosity", language="en" if english else "tr")
+
+    def _answer_to_which_persona(self, text: str, personas: list) -> tuple[str, str] | None:
+        """After the question the name alone is enough."""
+        asked_at = float(self.state.pop("persona_asked_at", 0.0) or 0.0)
+        if time.time() - asked_at > _PERSONA_ANSWER_WITHIN_S or len(text.split()) > 4:
+            return None
+        return self._parse_persona_voice_command(f"{text} persona", personas=personas)
+
     def _handle_speech_command_shortcuts(self, text: str, lang: str, request_id: str) -> bool:
+        if self._handle_shutdown_request(text, lang) or self._handle_quiet_request(text, lang):
+            return True
         if self._handle_persona_command(text, lang, request_id):
-            with self._speech_req_lock:
-                if self._active_speech_req_id == request_id:
-                    self._speech_busy = False
             return True
         companion_cfg = self.config.get("companion", {}) if isinstance(self.config.get("companion"), dict) else {}
         if companion_cfg.get("emotion_command_shortcut", True):
             if self._handle_emotion_command(text, lang):
-                with self._speech_req_lock:
-                    if self._active_speech_req_id == request_id:
-                        self._speech_busy = False
                 return True
-        if companion_cfg.get("voice_ai_tools", True) and getattr(self, "agent", None):
-            return False
         return False
 
     def _process_speech_social_context(self, text: str, voice_speaker: str | None = None) -> str | None:
         self.mood.modify("happiness", 5)
+        self.mood.talked_with_somebody()
         sentiment_event = self._sentiment_event_for_text(text)
         if sentiment_event:
             self.appraise_event(sentiment_event)
@@ -177,12 +200,15 @@ class VocalMixin(VocalProsodyMixin):
         return False
 
     def _handle_offline_mode(self, text: str, lang: str) -> bool:
+        if getattr(self, "agent", None):
+            return False  # it finds out by itself and does the simple things without the model
         offline_cfg = self.config.get("offline_mode", {})
         if not bool(offline_cfg.get("enabled", False)):
             return False
         target_service = "ollama"
         if not self.client.is_service_available(target_service):
             eff_lang = self._resolve_autonomy_language(lang) if hasattr(self, "_resolve_autonomy_language") else lang
+            logger.warning("No answer from the model, giving an offline reply.")
             fallback = self._offline_reply(text, target_service, language=eff_lang)
             self.client.push_interaction_event("autonomy.offline", {"service": target_service})
             self._speak_with_mood(fallback, emotion="neutral", language=eff_lang)
@@ -228,6 +254,9 @@ class VocalMixin(VocalProsodyMixin):
                 return True
             if not self._is_active_request(request_id):
                 return True
+            if isinstance(agent_result, dict) and agent_result.get("error") in _MODEL_IS_GONE:
+                self._say_model_is_gone(str(agent_result.get("text") or ""), lang, request_id)
+                return True
             if isinstance(agent_result, dict) and agent_result.get("ok", True) is not False and (
                 agent_result.get("text")
                 or agent_result.get("speech_handled")
@@ -247,21 +276,13 @@ class VocalMixin(VocalProsodyMixin):
                     if detect_text_language:
                         final_lang = detect_text_language(reply_text, default=lang)
                     logger.info("🤖 SentryBOT Reply [%s]: %s", final_lang, reply_text)
-                    print(f"\n========================================\n🤖 [SentryBOT ({final_lang})]:\n{reply_text}\n========================================\n", flush=True)
-                    self.memory.add_event(f"Agent replied: {reply_text}")
-                    self._remember_person_chat(speaker, reply_text, role="assistant")
+                    if agent_result.get("forgot"):  # the answer names what is forgotten
+                        self._forget_recent_talk()
+                    else:
+                        self.memory.add_event(f"Agent replied: {reply_text}")
+                        self._remember_person_chat(speaker, reply_text, role="assistant")
                     if not agent_result.get("speech_handled"):
-                        tone = self._tone_profile(self.state.get("last_emotion") or self.mood.get_dominant_emotion())
-                        voice_fn = getattr(self.agent, "effective_tts_voice", None)
-                        voice_hint = voice_fn(final_lang) if callable(voice_fn) else None
-                        extra_kw = {"voice": voice_hint} if voice_hint else {}
-                        self.agent.speech_arbiter.enqueue_final(
-                            reply_text,
-                            language=final_lang,
-                            tone=tone,
-                            trace_id=request_id,
-                            **extra_kw,
-                        )
+                        self._enqueue_agent_reply(reply_text, final_lang, request_id)
                     return True
                 if agent_result.get("speech_handled"):
                     return True
@@ -273,6 +294,20 @@ class VocalMixin(VocalProsodyMixin):
         except Exception as exc:
             logger.warning("Agent Core step failed, falling back to direct LLM: %s", exc)
         return False
+
+    def _say_model_is_gone(self, text: str, lang: str, request_id: str) -> None:
+        """Say it at once; the other way to the model leads to the same computer."""
+        logger.warning("No answer from the model, telling the person.")
+        self.client.push_interaction_event("autonomy.offline", {"service": "ollama"})
+        if text:
+            self._enqueue_agent_reply(text, lang, request_id)
+
+    def _enqueue_agent_reply(self, text: str, lang: str, request_id: str) -> None:
+        tone = self._tone_profile(self.state.get("last_emotion") or self.mood.get_dominant_emotion())
+        voice_fn = getattr(self.agent, "effective_tts_voice", None)
+        voice_hint = voice_fn(lang) if callable(voice_fn) else None
+        extra_kw = {"voice": voice_hint} if voice_hint else {}
+        self.agent.speech_arbiter.enqueue_final(text, language=lang, tone=tone, trace_id=request_id, **extra_kw)
 
     def _try_direct_llm_path(self, text: str, lang: str, speaker: str | None, request_id: str) -> None:
         logger.info("Routing to Ollama...")
@@ -305,23 +340,35 @@ class VocalMixin(VocalProsodyMixin):
         if detect_text_language:
             final_lang = detect_text_language(clean_text, default=lang)
         logger.info("🤖 SentryBOT Reply [%s]: %s", final_lang, clean_text)
-        print(f"\n========================================\n🤖 [SentryBOT ({final_lang})]:\n{clean_text}\n========================================\n", flush=True)
         self._speak_with_mood(clean_text, language=final_lang)
         self.memory.add_event(f"I replied: {clean_text}")
 
     def _react_to_speech(self, text: str, source_lang: str | None = None, voice_speaker: str | None = None) -> None:
+        request_id = uuid.uuid4().hex[:10]
+        begin_turn(request_id, float(self.state.get("last_speech_ts") or 0.0) or time.time())
+        self.state["last_turn_id"] = request_id
+        with self._speech_req_lock:
+            self._active_speech_req_id = request_id
+            self._speech_busy = True
+        try:
+            self._answer_speech(text, source_lang, voice_speaker, request_id)
+        finally:  # however it was answered, the robot is free again
+            with self._speech_req_lock:
+                if self._active_speech_req_id == request_id:
+                    self._speech_busy = False
+            latency_trace.mark(request_id, "speech.answered")
+            logger.info("Spoken turn %s, ms after the sentence: %s", request_id, turn_stages_ms(request_id))
+
+    def _answer_speech(self, text: str, source_lang: str | None, voice_speaker: str | None, request_id: str) -> None:
         from modules.voice.speech.services.wake_phrase import contains_wakeword, strip_wakeword_prefix
 
         low = str(text or "").lower()
         has_wake = contains_wakeword(low)
 
-        request_id = uuid.uuid4().hex[:10]
-        with self._speech_req_lock:
-            self._active_speech_req_id = request_id
-            self._speech_busy = True
-
-        logger.info("Heard: %s", text)
+        logger.info("Heard: %s", text, extra={"turn": request_id})
         self.state["last_interaction"] = time.time()
+        # The console holds the head for a moment where a hand put it. What a person says after that comes first.
+        getattr(getattr(self.client, "head_arbiter", None), "unlock", lambda _source: None)("manual")
         lang = str(source_lang or self.state.get("last_speech_language") or "tr")
 
         if self._handle_barge_in_and_wakeword(text, low, has_wake, request_id):
@@ -334,6 +381,7 @@ class VocalMixin(VocalProsodyMixin):
                 if detect_text_language:
                     lang = detect_text_language(text, default=lang or "tr") or lang
 
+        self._note_answer(text)
         agent_obj = getattr(self, "agent", None)
         if (
             agent_obj is not None
@@ -365,10 +413,6 @@ class VocalMixin(VocalProsodyMixin):
             self.appraise_event("command_failed", emit=False)
             self.client.push_interaction_event("error", {"source": "ollama", "reason": "chat_failed"})
             self._apply_emotion_visual_state("fear")
-        finally:
-            with self._speech_req_lock:
-                if self._active_speech_req_id == request_id:
-                    self._speech_busy = False
 
     def _is_active_request(self, request_id: str) -> bool:
         with self._speech_req_lock:
@@ -379,6 +423,10 @@ class VocalMixin(VocalProsodyMixin):
             self.feedback_learner.apply(event, speaker, text=text)
         except Exception:
             pass
+
+    def _forget_recent_talk(self) -> None:
+        self.memory.clear()
+        self.timeline.update(favorite_question="", favorite_question_score=0)
 
     def _remember_person_chat(self, speaker: str | None, text: str, role: str) -> None:
         person = str(speaker or "").strip()
@@ -440,9 +488,12 @@ class VocalMixin(VocalProsodyMixin):
         person = str(name or "").strip()
         if not person or person.lower() == "unknown":
             return
+        now, before = time.time(), self._people_noted_at.get(person, float("-inf"))
+        self._people_noted_at[person] = now
         try:
             self.relationship_memory.observe_person(
                 name=person,
+                visit=now - before >= float(self._vision_cfg.get("greet_absence_s", 300)),
                 is_owner=bool(self._is_owner_name(person)) if hasattr(self, "_is_owner_name") else False,
                 emotion=emotion,
             )
@@ -453,29 +504,7 @@ class VocalMixin(VocalProsodyMixin):
         low = str(text or "").lower()
         eff_lang = self._resolve_autonomy_language(language) if hasattr(self, "_resolve_autonomy_language") else (language or "tr")
         is_en = str(eff_lang).strip().lower().startswith("en")
-        stop_tokens = [
-            "takibi bırak",
-            "takibi birak",
-            "beni takip etmeyi bırak",
-            "beni takip etmeyi birak",
-            "takipten çık",
-            "takipten cik",
-            "takibi durdur",
-            "stop following",
-            "stop tracking",
-            "unfollow me",
-        ]
-        start_tokens = [
-            "beni takip et",
-            "beni izle",
-            "yüzümü takip et",
-            "yuzumu takip et",
-            "follow me",
-            "track me",
-            "follow my face",
-        ]
-
-        if any(token in low for token in stop_tokens):
+        if _DO_NOT_FOLLOW.search(low):
             result = self.client.stop_face_follow()
             ok = bool(isinstance(result, dict) and result.get("ok", False))
             if is_en:
@@ -486,31 +515,30 @@ class VocalMixin(VocalProsodyMixin):
             self.memory.add_event("Face follow stopped by voice command.")
             return True
 
-        if any(token in low for token in start_tokens):
-            target = None
-            if speaker and str(speaker).strip() and str(speaker).strip().lower() != "unknown":
-                target = str(speaker).strip()
-            elif self.state.get("last_speaker") and str(self.state.get("last_speaker")).lower() != "unknown":
-                target = str(self.state.get("last_speaker")).strip()
-
-            result = self.client.start_face_follow(person=target)
-            ok = bool(isinstance(result, dict) and result.get("ok", False))
-            if ok:
-                if is_en:
-                    message = (
-                        f"Okay {target}, face tracking is on."
-                        if target
-                        else "Face tracking is enabled; I'll follow once I lock onto you."
-                    )
-                elif target:
-                    message = f"Tamam {target}, yüzünden takip modunu açtım."
-                else:
-                    message = "Yüz takibini açtım, seni kilitleyince takip edeceğim."
-                self.memory.add_event(f"Face follow started. target={target or 'auto'}")
-                self._speak_with_mood(message, emotion="joy", language=eff_lang)
-            else:
-                fail_msg = "I can't start face tracking right now." if is_en else "Yüz takibini şu an başlatamıyorum."
-                self._speak_with_mood(fail_msg, emotion="neutral", language=eff_lang)
+        if _FOLLOW_ME.search(low):
+            self._follow_the_speaker(speaker, is_en, eff_lang)
             return True
 
         return False
+
+    def _follow_the_speaker(self, speaker: str | None, is_en: bool, language: str) -> None:
+        """Whoever says "follow me" is followed by name, or as the nearest person when their face is not known."""
+        name = str(speaker or "").strip()
+        name = "" if name.lower() == "unknown" else name
+        result = self.client.start_face_follow(person=name or None)
+        if name and isinstance(result, dict) and result.get("error") == "face_unknown":
+            name, result = "", self.client.start_face_follow()
+        if not (isinstance(result, dict) and result.get("ok")):
+            self._speak_with_mood(
+                "I can't start following you right now." if is_en else "Seni takip etmeye şu an başlayamıyorum.",
+                emotion="neutral", language=language,
+            )
+            return
+        if name:
+            message = f"Okay {name}, my eyes are on you." if is_en else f"Tamam {name}, gözüm sende."
+        elif is_en:
+            message = "Okay, I keep my eyes on whoever is nearest. I don't know your face yet."
+        else:
+            message = "Tamam, en yakınımdaki kişiyi izliyorum. Yüzünü henüz tanımıyorum."
+        self.memory.add_event(f"Face follow started. target={name or 'nearest'}")
+        self._speak_with_mood(message, emotion="joy", language=language)

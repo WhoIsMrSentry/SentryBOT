@@ -58,6 +58,17 @@ class _DynamicRejectingClient:
         return self.payload
 
 
+def test_an_old_package_that_makes_every_answer_late_is_named_once(monkeypatch, caplog):
+    from modules.common import ollama_compat
+
+    monkeypatch.setattr(ollama_compat, "_warned", False)
+    old = _OldOllamaClient({"message": {"content": "ok"}})
+    with caplog.at_level("WARNING", logger="common.ollama_compat"):
+        for think in (True, False, False):
+            call_ollama_chat(old, model="sentry:latest", messages=[], think=think)
+    assert [record.message.count("ollama>=0.6") for record in caplog.records] == [1]
+
+
 def test_ollama_compat_drops_unsupported_think_and_priority(monkeypatch, tmp_path):
     old_cli = _OldOllamaClient({"message": {"content": "{}"}})
     assert chat_accepts_kwarg(old_cli, "think") is False
@@ -295,7 +306,7 @@ def test_agent_turn_core_skips_ack_on_unavailable_provider_or_event(monkeypatch)
     ag = AgentOrchestrator.__new__(AgentOrchestrator)
     ag.config = {}
     ag.world_state = SimpleNamespace(update_system1_state=lambda _d: None)
-    ag.tool_registry = SimpleNamespace(status_hook=None)
+    ag.tool_registry = SimpleNamespace(status_hook=None, heard="")
     ack_calls = []
     ag.progress_manager = SimpleNamespace(
         new_request=lambda language="tr": "tok1",
@@ -437,7 +448,7 @@ def test_agent_step_handles_ollama_connect_error_without_500(monkeypatch):
     assert r_evt.json()["ok"] is False
     assert r_evt.json()["text"] == ""
 
-    # VocalMixin treats ok=False agent response as unhandled so it doesn't TTS-speak error text
+    # The person who asked hears one ready sentence; no second model is tried and no error text is read aloud
     spoken = []
 
     class _VocalHarness(VocalMixin):
@@ -445,7 +456,7 @@ def test_agent_step_handles_ollama_connect_error_without_500(monkeypatch):
         state = {}
         memory = SimpleNamespace(add_event=lambda *_a: None)
         mood = SimpleNamespace(get_dominant_emotion=lambda: "neutral")
-        client = SimpleNamespace(speak_preferred=lambda *a, **k: spoken.append(a))
+        client = SimpleNamespace(speak_preferred=lambda *a, **k: spoken.append(a), push_interaction_event=lambda *_a: None)
 
         @staticmethod
         def _enrich_user_text_with_companion_context(text, speaker=None):
@@ -459,9 +470,14 @@ def test_agent_step_handles_ollama_connect_error_without_500(monkeypatch):
         def _remember_person_chat(*_a, **_k):
             pass
 
+        @staticmethod
+        def _enqueue_agent_reply(text, *_a):
+            spoken.append(text)
+
     vh = _VocalHarness()
-    assert vh._try_agent_core_path("merhaba", "tr", None, "req1") is False
-    assert spoken == []
+    assert vh._try_agent_core_path("Atatürk kimdir", "tr", None, "req1") is True
+    assert len(spoken) == 1 and spoken[0]
+    assert not any(word in spoken[0].lower() for word in ("errno", "ollama", "unavailable"))
 
 
 def test_speech_final_dedup_with_ts_and_stale_sound_direction(tmp_path):
@@ -671,7 +687,6 @@ def test_sound_detected_skips_llm_during_speech_and_boredom_suppresses_ack(tmp_p
         brain.client.check_rfid.return_value = False
 
         # Wakeword window active -> physical reflex runs, heavy sound_detected LLM step is skipped
-        brain.state["last_sound_reaction_time"] = 0.0
         brain._react_to_sound(10.0)
         assert "piservo_reflex" in actions
         assert sound_steps == []

@@ -65,15 +65,6 @@ def test_dynamic_cooldown_uses_distance_bands():
 
 def test_scene_picker_prefers_owner_then_close_variants():
     brain = _FocusBrain()
-    assert brain._pick_vision_scene("owner", {"distance_m": 2.0}) == "vision_greeting_owner"
+    assert brain._pick_vision_scene("owner", {"distance_m": 2.0}) == "owner_return"
     assert brain._pick_vision_scene("Unknown", {"distance_m": 0.9}) == "vision_greeting_unknown_close"
     assert brain._pick_vision_scene("Ali", {"distance_m": 0.9}) == "vision_greeting_known_close"
-
-
-def test_vision_announce_threshold_gate():
-    brain = _FocusBrain()
-    brain._vision_cfg["importance_speak_threshold"] = 0.6
-    brain.state["last_visual_importance"] = 0.59
-    assert brain._should_announce_vision() is False
-    brain.state["last_visual_importance"] = 0.6
-    assert brain._should_announce_vision() is True

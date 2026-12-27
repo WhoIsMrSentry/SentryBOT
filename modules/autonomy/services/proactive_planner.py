@@ -6,23 +6,14 @@ from .companion_lines import CompanionLineGenerator
 
 
 class ProactivePlanner:
-    """Needs-driven companion proactivity with optional LLM line generation."""
+    """Composes small talk and remarks. Whether and when to say them is up to the decision centre."""
 
     def __init__(self, cfg: Dict[str, Any], line_generator: Any = None) -> None:
         self.cfg = cfg if isinstance(cfg, dict) else {}
-        self.enabled = bool(self.cfg.get("enabled", True))
-        self.cooldown_s = float(self.cfg.get("cooldown_s", 70.0))
-        self.min_idle_s = float(self.cfg.get("min_idle_s", 45.0))
-        self.max_per_hour = int(self.cfg.get("max_per_hour", 4))
-        self.owner_only = bool(self.cfg.get("owner_only", False))
         self._line_generator = line_generator or CompanionLineGenerator(None, {"use_llm": False})
-        self._last_ts = 0.0
-        self._events: list[float] = []
 
     def propose(
         self,
-        now_ts: float,
-        idle_s: float,
         dominant_emotion: str,
         last_speaker: str,
         owner_present: bool,
@@ -30,19 +21,10 @@ class ProactivePlanner:
         scene: Optional[Dict[str, Any]] = None,
         needs: Optional[Dict[str, Any]] = None,
         language: Optional[str] = None,
+        already_said: Optional[list] = None,
+        body: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
-        if not self.enabled:
-            return None
-        if idle_s < self.min_idle_s:
-            return None
-        if (now_ts - self._last_ts) < self.cooldown_s:
-            return None
-        if self.owner_only and not owner_present:
-            return None
-        self._trim_events(now_ts)
-        if len(self._events) >= self.max_per_hour:
-            return None
-
+        """``body``: how it feels itself, `battery_low` and `cpu_temp_c`."""
         mood = str(dominant_emotion or "neutral").strip().lower()
         speaker = str(last_speaker or "").strip()
         needs_map = needs if isinstance(needs, dict) else {}
@@ -57,7 +39,6 @@ class ProactivePlanner:
             language=language,
         )
         if scene_line:
-            self._stamp(now_ts)
             return {
                 "text": scene_line,
                 "emotion": "curiosity",
@@ -73,10 +54,11 @@ class ProactivePlanner:
             needs=needs_map,
             social_profile=profile,
             language=language,
+            already_said=already_said,
+            body=body,
         )
         if not line:
             return None
-        self._stamp(now_ts)
         emotion = "curiosity" if mood in {"neutral", "tired"} else mood
         return {"text": line, "emotion": emotion, "event": "companion.proactive"}
 
@@ -89,6 +71,8 @@ class ProactivePlanner:
         needs: Dict[str, Any],
         social_profile: Dict[str, Any],
         language: Optional[str] = None,
+        already_said: Optional[list] = None,
+        body: Optional[Dict[str, Any]] = None,
     ) -> str:
         social_hint = ""
         likes = social_profile.get("likes", []) if isinstance(social_profile.get("likes", []), list) else []
@@ -105,11 +89,13 @@ class ProactivePlanner:
             ctx_dislikes = ", ".join(str(x) for x in dislikes[:2])
             social_hint = (social_hint + f"; avoid {ctx_dislikes}").strip("; ").strip()
         ctx: Dict[str, Any] = {
+            **(body or {}),
             "dominant_emotion": mood,
             "speaker": speaker,
             "owner_present": owner_present,
             "needs": needs,
             "social_hint": social_hint,
+            "already_said": already_said,
         }
         if language:
             ctx["language"] = str(language).strip().lower()[:2]
@@ -156,10 +142,5 @@ class ProactivePlanner:
             return f"I noticed something: {summary[:100].rstrip()}."
         return f"Şunu fark ettim: {summary[:100].rstrip()}."
 
-    def _stamp(self, now_ts: float) -> None:
-        self._last_ts = now_ts
-        self._events.append(now_ts)
 
-    def _trim_events(self, now_ts: float) -> None:
-        window = 3600.0
-        self._events = [t for t in self._events if (now_ts - t) <= window]
+__all__ = ["ProactivePlanner"]

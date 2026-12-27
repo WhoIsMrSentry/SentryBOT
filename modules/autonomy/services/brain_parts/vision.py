@@ -6,6 +6,10 @@ import random
 import time
 from typing import Any, Dict
 
+from modules.common.failure_log import note_failure
+
+from .animations import head_pose
+
 logger = logging.getLogger("autonomy.vision")
 
 
@@ -16,43 +20,35 @@ class VisionMixin:
         if not self._vision_cfg.get("enabled", False):
             return
         now = time.time()
-        interval = self._vision_cfg.get("poll_interval_s", 3)
-        last_poll = self.state.get("last_vision_poll", 0.0)
-        if now - last_poll < interval:
-            return
-        self.state["last_vision_poll"] = now
+        regular = now - self.state.get("last_vision_poll", 0.0) >= self._vision_cfg.get("poll_interval_s", 3)
+        if regular:
+            self.state["last_vision_poll"] = now
+            self._take_in_scene()
+        if regular or now < float(self.state.get("look_closely_until", 0.0) or 0.0):
+            self._take_in_people(now)
 
-        # Use visual context importance score to influence persona polish (shared TTL cache)
+    def _take_in_scene(self) -> None:
+        """Look at the whole picture: what changed, who is there, is anything dangerous?"""
         try:
-            ctx_resp = (
-                self._get_cached_visual_context()
-                if hasattr(self, "_get_cached_visual_context")
-                else self.client.get_visual_context()
-            )
-            if ctx_resp and ctx_resp.get("available"):
-                ctx_data = ctx_resp.get("context", {})
-                importance = float(ctx_data.get("importance_score", 0.0))
-                self.state["last_visual_importance"] = importance
-                self._track_scene_context(ctx_data, importance)
-                for person in ctx_data.get("people", []) or []:
-                    if isinstance(person, dict) and person.get("emotion"):
-                        self._mirror_person_emotion(
-                            {
-                                "name": person.get("name", "Unknown"),
-                                "emotion": person.get("emotion"),
-                            }
-                        )
-                if importance > 0.6:
-                    self.mood.modify("curiosity", int(importance * 20))
-                    self.mood.modify("energy", 10)
-                    if self.state.get("is_bored"):
-                        self.state["is_bored"] = False
-                        self.memory.add_event("Saw something important, no longer bored.")
-                elif importance < 0.2 and self.state.get("is_bored"):
-                    self.mood.modify("happiness", -2)
+            ctx_resp = self._get_cached_visual_context()
+            if not (ctx_resp and ctx_resp.get("available")):
+                return
+            ctx, now = ctx_resp.get("context") or {}, time.time()
+            importance = float(ctx.get("importance_score", 0.0) or 0.0)
+            changed = self._track_scene_context(ctx, importance)
+            if changed and importance > 0.6 and self.state.get("is_bored"):
+                self.state["is_bored"] = False
+                self.memory.add_event("Saw something important, no longer bored.")
+            people = [p for p in ctx.get("people") or [] if isinstance(p, dict)]
+            for person in people:
+                self._sense_emotion(person, now)
+            self._place_people(people)
+            self._notice_hazards(ctx.get("hazards"), now)
+            self._feed_needs_with_sight(ctx, people, now, changed)
         except Exception as exc:
-            logger.debug("Failed to get visual context: %s", exc)
+            note_failure("taking in the scene", exc, logger)
 
+    def _take_in_people(self, now: float) -> None:
         max_results = self._vision_cfg.get("max_results", 5)
         results = self.client.get_latest_vision_results(limit=max_results)
         if not results:
@@ -99,11 +95,11 @@ class VisionMixin:
     def _scene_tokens(summary: str) -> set:
         return {t for t in str(summary or "").lower().split() if len(t) > 2}
 
-    def _track_scene_context(self, ctx_data: Dict[str, Any], importance: float) -> None:
-        """Detect meaningful scene changes and remember the current surroundings."""
+    def _track_scene_context(self, ctx_data: Dict[str, Any], importance: float) -> bool:
+        """Remember the current surroundings; True when they changed in a meaningful way."""
         summary = str(ctx_data.get("summary", "") or "").strip()
         if not summary:
-            return
+            return False
         prev = str(self.state.get("last_scene_summary", "") or "")
         prev_tokens = self._scene_tokens(prev)
         cur_tokens = self._scene_tokens(summary)
@@ -116,7 +112,8 @@ class VisionMixin:
         self.state["scene_importance"] = importance
 
         threshold = float(self._vision_cfg.get("scene_novelty_threshold", 0.5))
-        if novelty >= threshold and summary != prev:
+        changed = novelty >= threshold and summary != prev
+        if changed:
             self.state["last_scene_summary"] = summary
             self.state["scene_changed_at"] = time.time()
             self.state["scene_unspoken"] = True
@@ -131,37 +128,42 @@ class VisionMixin:
                 self.appraise_event("scene_change", intensity=min(1.0, novelty))
             if importance >= 0.5:
                 self.mood.modify("curiosity", 6)
+        return changed
 
-    def _mirror_person_emotion(self, result: Dict[str, Any]) -> None:
-        empathy = self._vision_cfg.get("empathy", {}) if isinstance(self._vision_cfg.get("empathy"), dict) else {}
-        if not empathy.get("enabled", True):
-            return
-        raw = str(result.get("emotion", "") or "").strip().lower()
-        if not raw:
-            return
+    def _empathy_cfg(self) -> Dict[str, Any]:
+        cfg = self._vision_cfg.get("empathy")
+        return cfg if isinstance(cfg, dict) else {}
+
+    @staticmethod
+    def _canonical_emotion(raw: Any) -> str:
+        name = str(raw or "").strip().lower()
         try:
             from modules.common.emotion_vocab import get_vocab
 
-            canon = get_vocab().canonical(raw)
+            canon = get_vocab().canonical(name) if name else ""
+            return str(getattr(canon, "value", canon))
         except Exception:
-            canon = raw
-        allowed = {str(x).strip().lower() for x in (empathy.get("mirror") or ["joy", "sadness", "fear"])}
-        if canon not in allowed:
-            return
-        now = time.time()
-        cooldown = float(empathy.get("cooldown_s", 28))
-        if now - float(self.state.get("last_empathy_mirror_ts", 0.0)) < cooldown:
-            return
-        self.state["last_empathy_mirror_ts"] = now
-        self.state["last_emotion"] = canon
-        try:
-            self.express(canon)
-            self.client.push_interaction_event(
-                f"vision.person_emotion_{canon.value if hasattr(canon, 'value') else canon}"
-            )
-        except Exception:
-            pass
-        if empathy.get("speak_on_mirror", False):
+            return name
+
+    def _is_mirrored(self, emotion: str) -> bool:
+        cfg = self._empathy_cfg()
+        allowed = {str(x).strip().lower() for x in (cfg.get("mirror") or ["joy", "sadness", "fear"])}
+        return bool(cfg.get("enabled", True)) and emotion in allowed
+
+    def _sense_emotion(self, person: Dict[str, Any], now: float) -> None:
+        emotion = self._canonical_emotion(person.get("emotion"))
+        if emotion:
+            self._notice_emotion(str(person.get("name") or "Unknown"), emotion, now)
+
+    def _mirror_person_emotion(self, result: Dict[str, Any]) -> bool:
+        """Show that the robot noticed how somebody feels; True when it also said so."""
+        emotion = self._canonical_emotion(result.get("emotion"))
+        if not self._is_mirrored(emotion):
+            return False
+        self.state["last_emotion"] = emotion
+        self.express(emotion)
+        self.client.push_interaction_event(f"vision.person_emotion_{emotion}")
+        if self._empathy_cfg().get("speak_on_mirror", False):
             from .vocal_prosody import resolve_autonomy_language
 
             is_en = resolve_autonomy_language(self).startswith("en")
@@ -180,91 +182,94 @@ class VisionMixin:
                     "worried": "Endişeli görünüyorsun.",
                 }
             )
-            line = replies.get(canon)
-            if line:
-                self._speak_with_mood(line, emotion=canon)
+            plan = {"text": replies.get(emotion, ""), "emotion": emotion}
+            return self._say_unasked("empathy", plan, time.time())
+        return False
 
     def _handle_vision_result(self, result: Dict[str, Any]) -> None:
-        name = result.get("name") or result.get("label")
+        now, person = time.time(), self._is_person(result)
+        name = (person and result.get("name")) or result.get("label") or result.get("name")
         if not name:
             return
-
-        logger.info("Vision >>> %s tespit edildi.", name)
-
-        now = time.time()
-        self._current_people[name] = now
+        arrived = False
+        if person:
+            away_s = self._note_in_view(name, now)
+            self._people_distance[name] = result.get("distance_m")
+            arrived = away_s >= float(self._vision_cfg.get("greet_absence_s", 300)) and not self._is_a_known_face_turned_away(name, now)
+            self._sense_emotion(result, now)
+            if arrived:
+                self._welcome(name, {**result, "away_s": away_s}, now)
         cooldown = self._compute_person_cooldown(result)
-        last_seen = self._people_last_seen.get(name, 0.0)
-        if now - last_seen < cooldown:
+        if now - self._people_last_seen.get(name, 0.0) < cooldown and not arrived:
             return
         self._people_last_seen[name] = now
+        self._remember_sighting(name, result, person)
+
+    @staticmethod
+    def _is_person(result: Dict[str, Any]) -> bool:
+        """The camera reports people and things alike; a cup has no name, or is called "Unknown"."""
+        return (
+            str(result.get("label") or "").lower() in {"person", "face", "human"}
+            or str(result.get("name") or "Unknown") != "Unknown"
+        )
+
+    def _is_a_known_face_turned_away(self, name: str, now: float) -> bool:
+        """Somebody the robot knows becomes "Unknown" for a moment when they look aside."""
+        window = 2.0 * float(self._vision_cfg.get("poll_interval_s", 5)) + 5.0
+        return name == "Unknown" and any(
+            other != "Unknown" and now - at <= window for other, at in dict(self._people_in_view_at).items()
+        )
+
+    def _welcome(self, name: str, result: Dict[str, Any], now: float) -> None:
+        """Somebody came (back): be glad or careful, and wish to greet them."""
+        logger.info("Vision >>> %s geldi.", name)
         self.state["last_interaction"] = now
-        self.memory.add_event(f"Vision {name} tespit etti.")
-
-        if hasattr(self, "world_memory"):
-            self.world_memory.observe(
-                {
-                    "kind": "person" if name != "Unknown" else "object",
-                    "name": name,
-                    "confidence": result.get("confidence", 1.0),
-                    "emotion": result.get("emotion", ""),
-                    "distance_m": result.get("distance_m", 0.0),
-                },
-                source="vision",
-            )
-
-        happiness_boost = 10 if name != "Unknown" else 4
-
-        if name != "Unknown" and hasattr(self, "client"):
-            self._track_person_stat(name)
-            if hasattr(self, "_note_person_seen"):
-                try:
-                    self._note_person_seen(name, emotion=str(result.get("emotion", "") or ""))
-                except Exception:
-                    pass
-            try:
-                record = (
-                    self._get_cached_person_memory(name)
-                    if hasattr(self, "_get_cached_person_memory")
-                    else self.client.get_person_memory(name)
-                )
-                rel = (((record or {}).get("record") or {}).get("relationship") or "neutral").lower()
-                if rel in ["friend", "owner", "family"]:
-                    happiness_boost += 15
-                elif rel in ["enemy", "stranger", "threat"]:
-                    self.mood.modify("fear", 15)
-                    self.mood.modify("anger", 10)
-            except Exception as e:
-                logger.debug(f"social_db fetch failed for {name}: {e}")
-
-        self.mood.modify("happiness", happiness_boost)
-        self.mood.modify("curiosity", 5)
-        self._mirror_person_emotion(result)
         self.client.push_interaction_event("vision.person", {"name": name})
-        self._focus_on_target(result)
-        should_speak = name != "Unknown" or self._vision_cfg.get("speak_on_unknown", False)
-        if not self._should_announce_vision():
-            should_speak = False
-        if should_speak:
-            utterance = self._compose_greeting_for_person(name, result)
-            if utterance:
-                emotion = "joy" if name != "Unknown" else "curiosity"
-                scene_name = self._pick_vision_scene(name, result)
-                ran = self._run_scene(
-                    scene_name,
-                    context={"name": name, "greeting": utterance, "emotion": emotion},
-                )
-                if not ran:
-                    self._speak_with_mood(utterance, emotion=emotion)
-                if hasattr(self, "appraise_event"):
-                    self.appraise_event("greeted")
-                self.memory.add_event(f"{name} ile konuştum: {utterance}")
+        relationship = "owner" if self._is_owner_name(name) else self._relationship_of(name)
+        if relationship == "owner":
+            self.appraise_event("owner_returned")
+        elif relationship in {"enemy", "stranger", "threat"}:
+            self.mood.modify("fear", 15)
+            self.mood.modify("anger", 10)
+        else:
+            self.appraise_event("new_person" if name == "Unknown" else "greeted")
+        self._notice_arrival(name, result, now)
+
+    def _relationship_of(self, name: str) -> str:
+        if name == "Unknown":
+            return ""
+        try:
+            record = (self._get_cached_person_memory(name) or {}).get("record") or {}
+            return str(record.get("relationship") or "").lower()
+        except Exception as exc:
+            logger.debug("Looking up %s failed: %s", name, exc)
+            return ""
+
+    def _remember_sighting(self, name: str, result: Dict[str, Any], person: bool) -> None:
+        self.memory.add_event(f"Vision {name} tespit etti.")
+        self.world_memory.observe(
+            {
+                "kind": "person" if person and name != "Unknown" else "object",
+                "name": name,
+                "confidence": result.get("confidence", 1.0),
+                "emotion": result.get("emotion", ""),
+                "distance_m": result.get("distance_m", 0.0),
+            },
+            source="vision",
+        )
+        if person and name != "Unknown":
+            self._track_person_stat(name)
+            self._note_person_seen(name, emotion=str(result.get("emotion", "") or ""))
+
+    def _note_in_view(self, name: str, now: float) -> float:
+        """Remember that `name` is in view; returns for how many seconds they were not (inf: never seen yet)."""
+        away_s = now - self._people_in_view_at.get(name, float("-inf"))
+        self._current_people[name] = self._people_in_view_at[name] = now
         if self._is_owner_name(name):
-            self._on_owner_seen(now)
+            self._note_owner_in_view(now)
+        return away_s
 
     def _compose_greeting_for_person(self, name: str, result: Dict[str, Any]) -> str | None:
-        if self._is_owner_name(name):
-            return None
         summary = None
         try:
             record = (
@@ -302,7 +307,7 @@ class VisionMixin:
                     "10 kelimeyi geçme, Türkçe konuş."
                 )
             try:
-                resp = self.client.chat(prompt, source_lang=target_lang, response_lang=target_lang)
+                resp = self.client.chat_line(prompt, language=target_lang)
                 if resp and resp.get("answer"):
                     return resp["answer"].strip()
             except Exception:
@@ -331,11 +336,6 @@ class VisionMixin:
             pieces.append(summary[:120])
         return " ".join(pieces)
 
-    def _should_announce_vision(self) -> bool:
-        threshold = float(self._vision_cfg.get("importance_speak_threshold", 0.6))
-        current = float(self.state.get("last_visual_importance", 0.0) or 0.0)
-        return current >= threshold
-
     def _focus_on_target(self, result: Dict[str, Any]) -> None:
         if self._trigger_animation("vision_focus"):
             return
@@ -346,7 +346,7 @@ class VisionMixin:
         deadband = int(cfg.get("deadband_deg", 2))
         smooth = float(cfg.get("smoothing", 0.55))
 
-        current = int(self.state.get("current_pan", 90))
+        current, tilt = head_pose(self)
         jitter = random.randint(min_j, max_j)
         proposed = max(0, min(180, current + jitter))
         if abs(proposed - current) < max(0, deadband):
@@ -355,7 +355,7 @@ class VisionMixin:
         target = int(round((current * smooth) + (proposed * (1.0 - smooth))))
         self.state["current_pan"] = target
         self.client.queue_action(
-            "head_move", priority=60, payload={"pan": target, "tilt": self.state["current_tilt"]}
+            "head_move", priority=60, payload={"pan": target, "tilt": tilt}
         )
         self._blink_fallback()
 
@@ -383,7 +383,7 @@ class VisionMixin:
 
     def _pick_vision_scene(self, name: str, result: Dict[str, Any]) -> str:
         if self._is_owner_name(name):
-            return "vision_greeting_owner"
+            return "owner_return"
         dist = result.get("distance_m")
         if name == "Unknown":
             if isinstance(dist, (int, float)) and dist <= 1.2:

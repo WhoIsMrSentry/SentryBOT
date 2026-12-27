@@ -4,6 +4,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+from ..brain_lanes import offload
+
 logger = logging.getLogger("autonomy")
 
 
@@ -50,8 +52,7 @@ class EmotionSyncMixin:
                     self._last_emotion_sent = chosen
                     send = True
         if send and chosen is not None:
-            # Network call outside the lock (C3).
-            self.client.update_emotions([chosen])
+            offload(self, "body", self.client.update_emotions, [chosen])  # outside the lock (C3)
 
     @staticmethod
     def _emotion_scene_name(canon: str) -> str:
