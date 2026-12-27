@@ -6,11 +6,16 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from modules.common.failure_log import note_failure
 from modules.common.persona_scope import DEFAULT_PERSONA_ID, get_active_persona, normalize_persona_id
 
 from ..appraisal_triggers import speech_appraisal_event
+from ..brain_lanes import offload
 
 logger = logging.getLogger("autonomy")
+
+_PERSONA_WORDS = ("persona", "kişili", "kisili", "karakter", "character")
+_CHANGE_WORDS = ("değiş", "degis", "başka", "baska", "change", "switch", "another", "other")
 
 try:
     from modules.voice.speak.services.lang_detect import detect_text_language
@@ -48,6 +53,76 @@ class SpeechReactMixin:
             self._speech_dedup_lock = lock
         return lock
 
+    def someone_talks(self, started: bool) -> None:
+        """A voice began (or was nothing): the ears turn to it long before the words are known."""
+        now = time.time()
+        hold_s = float((self.config.get("senses") or {}).get("voice_hold_s", 16.0))
+        self.state["voice_until"] = now + hold_s if started else 0.0
+        if not started or self.state.get("is_sleeping"):
+            return
+        self.state["last_interaction"] = now
+        offload(self, "chores", self._prick_up_ears, key="ears", max_age_s=1.0)
+
+    def called(self, listening: bool, understood: bool) -> None:
+        """The wake word was said, so the answer being thought of or spoken is no longer wanted; or it is over."""
+        if listening:
+            self._drop_answer("wake word")
+        if not understood:
+            self.someone_talks(listening)
+
+    def obey_stop_word(self, text: str) -> None:
+        """ "dur" without the wake word: stop moving and talking, but do not answer; it may not have been for me."""
+        logger.info("Stop word heard: %s", text)
+        engine = getattr(self, "system1_engine", None)
+        decision = engine.decide(text) if engine is not None else None
+        if decision is not None and engine.is_emergency_decision(decision):
+            self._halt_on_emergency(decision)
+        else:
+            self.client.stop_motion()
+        self._drop_answer("stop word")
+
+    def _drop_answer(self, reason: str) -> None:
+        with self._speech_req_lock:
+            self._active_speech_req_id = ""
+            self._speech_busy = False
+        drop = getattr(getattr(self, "agent", None), "drop_answer", None)
+        if callable(drop):
+            drop(reason)
+        else:
+            self.client.stop_speaking()
+
+    def _prick_up_ears(self) -> None:
+        sound = self.client.get_speech_direction()
+        angle = sound.get("angle") if isinstance(sound, dict) and sound.get("fresh") else None
+        self.client.queue_action("piservo_reflex", priority=90, payload={"angle": float(angle or 0.0)})
+
+    def _person_is_talking(self) -> bool:
+        return (
+            bool(getattr(self, "_speech_busy", False) or getattr(self, "_audio_speech_busy", False))
+            or float(self.state.get("voice_until", 0.0) or 0.0) > time.time()
+        )
+
+    def hear(self, text: str, source_lang: str | None = None, ts: float = 0.0, voice_speaker: str | None = None) -> None:
+        """Take a final transcript without making the caller wait for the answer.
+
+        Every sentence gets its own thread: a new one has to reach the robot, and cancel the old
+        answer, even when that answer hangs.
+        """
+        self.state["voice_until"] = 0.0
+        lanes = getattr(self, "lanes", None)
+        if lanes is None or not lanes.running:
+            self.on_speech_final(text, source_lang, ts=ts, voice_speaker=voice_speaker)
+            return
+        threading.Thread(
+            target=self._answer_heard, args=(text, source_lang, ts, voice_speaker), name="autonomy-talk", daemon=True
+        ).start()
+
+    def _answer_heard(self, text: str, source_lang: str | None, ts: float, voice_speaker: str | None) -> None:
+        try:
+            self.on_speech_final(text, source_lang, ts=ts, voice_speaker=voice_speaker)
+        except Exception as exc:
+            note_failure("answering speech", exc, logger)
+
     def on_speech_final(self, text: str, source_lang: str | None = None, ts: float = 0.0, voice_speaker: str | None = None) -> None:
         if not text or not text.strip():
             return
@@ -66,6 +141,8 @@ class SpeechReactMixin:
                 if ts_val > 0.0 and last_ts <= 0.0:
                     self.state["last_speech_ts"] = ts_val
                 logger.debug("Suppressing duplicate speech delivery within debounce window: %s", t)
+                # A second "dur" may be a second plea: stopping twice is harmless, ignoring it is not.
+                self._halt_on_emergency(self.state.get("system1_last_decision"))
                 return
             self.state["last_speech_text"] = t
             self.state["last_speech_time"] = now
@@ -73,6 +150,7 @@ class SpeechReactMixin:
         self._dispatch_final_speech(t, source_lang=source_lang, voice_speaker=voice_speaker)
 
     def _dispatch_final_speech(self, text: str, source_lang: str | None = None, voice_speaker: str | None = None) -> None:
+        self._think_system1_reflexes()  # "dur" must reach the wheels before anything slower runs
         self.interaction_occurred("speech")
         detected_lang = source_lang
         if detect_text_language:
@@ -260,6 +338,14 @@ class SpeechReactMixin:
                         continue
                     return pid, req_lang
         return None
+
+    @staticmethod
+    def _wants_another_persona(text: str) -> bool:
+        """"persona değiştir", "change your personality": a wish without a name."""
+        words = re.findall(r"\w+", str(text or "").replace("İ", "i").lower())
+        return 1 < len(words) <= 7 and any(w.startswith(_PERSONA_WORDS) for w in words) and any(
+            w.startswith(_CHANGE_WORDS) for w in words
+        )
 
     def _handle_emotion_command(self, text: str, lang: str) -> bool:
         cmd = self._emotion_command_for_text(text)
