@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SentryBOT V5</title>
+<link rel="stylesheet" href="./stage.css">
+<script type="module" src="./js/main.js"></script>
+</head>
+<body data-page="sahne">
+<header class="bar">
+  <h1>SentryBOT</h1><span id="link" class="bad">bağlanıyor</span>
+  <nav aria-label="Sayfalar">
+    <button data-page="sahne" aria-current="page">Sahne</button>
+    <button data-page="kamera">Kamera</button>
+    <button data-page="hafiza">Hafıza</button>
+    <button data-page="kayit">Kayıtlar</button>
+    <button data-page="sistem">Sistem</button>
+  </nav>
+  <button id="stop">Durdur</button>
+</header>
+
+<div id="stage" role="img" aria-label="Robotun canlı üç boyutlu modeli"></div>
+<div id="spots" role="group" aria-label="Robotun üstünde basılabilen yerler"><p hidden></p></div>
+<svg id="wires" aria-hidden="true"></svg>
+<div id="load">
+  <p class="wait">Robot modeli açılıyor…</p>
+  <p class="no">Bu tarayıcı üç boyutlu çizimi açamadı. Yüz ikizi, konuşma ve düğmeler çalışmaya devam ediyor.</p>
+</div>
+
+<section id="now">
+  <div aria-live="polite"><p id="word">Bağlanıyor</p><p id="line"></p></div>
+  <button id="hush" hidden>Sustur</button>
+  <div id="then" class="pick row" hidden><span></span><button id="back">Şimdiye dön</button></div>
+  <div class="tool row">
+    <div id="views" role="group" aria-label="Bakış yönü">
+      <button data-view="on" aria-pressed="true">Ön</button><button data-view="yan" aria-pressed="false">Yan</button>
+      <button data-view="arka" aria-pressed="false">Arka</button><button data-view="yuz" aria-pressed="false">Yüz</button>
+    </div>
+    <div id="parts" role="group" aria-label="Elle kumanda">
+      <button data-part="bas" aria-pressed="false">Baş</button><button data-part="kulak" aria-pressed="false">Kulaklar</button>
+      <button data-part="palet" aria-pressed="false">Paletler</button><button data-part="ekran" aria-pressed="false">Ekran</button>
+    </div>
+  </div>
+  <div class="tool row sys"><button id="test">Kendini sına</button><button id="key">Anahtar</button><a href="/console/classic">Bütün ayarlar</a></div>
+</section>
+
+<aside id="left">
+  <div class="plate">
+    <svg viewBox="0 0 540 258" role="img" aria-label="Robotun yüzü, canlı">
+      <defs>
+        <radialGradient id="fb" cx="50%" cy="32%" r="76%">
+          <stop offset="0" stop-color="#f7f9fc"/>
+          <stop offset=".72" stop-color="#e4eaf2"/>
+          <stop offset="1" stop-color="#cfd8e4"/>
+        </radialGradient>
+        <radialGradient id="fl" cx="38%" cy="34%" r="65%">
+          <stop offset="0" stop-color="#475569"/>
+          <stop offset=".52" stop-color="#0f172a"/>
+          <stop offset="1" stop-color="#020617"/>
+        </radialGradient>
+        <radialGradient id="ff" cx="46%" cy="42%" r="60%">
+          <stop offset="0" stop-color="#f1f5f9"/>
+          <stop offset=".7" stop-color="#cbd5e1"/>
+          <stop offset="1" stop-color="#94a3b8" stop-opacity=".35"/>
+        </radialGradient>
+      </defs>
+      <rect x="10" y="10" width="520" height="238" rx="22" fill="url(#fb)" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="16" y="16" width="508" height="226" rx="18" fill="none" stroke="#fff" stroke-opacity=".72" stroke-width="1.2"/>
+      <rect x="28" y="29" width="170" height="28" rx="11" fill="#0f172a" fill-opacity=".16"/>
+      <rect x="226" y="22" width="88" height="44" rx="4" fill="#040a14" stroke="#334155" stroke-width="1.8"/>
+      <rect x="342" y="29" width="170" height="28" rx="11" fill="#0f172a" fill-opacity=".16"/>
+      <circle cx="94" cy="170" r="54" fill="url(#ff)" stroke="#cbd5e1"/>
+      <circle cx="94" cy="170" r="42" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2"/>
+      <circle cx="94" cy="170" r="33" fill="#1e293b"/>
+      <circle cx="94" cy="170" r="20" fill="url(#fl)" stroke="#475569"/>
+      <path d="M83 161A13 13 0 0 1 100 156" fill="none" stroke="#94a3b8" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>
+      <rect x="244" y="130" width="52" height="80" rx="5" fill="#0b1120" stroke="#475569" stroke-width="2"/>
+      <rect x="257" y="155" width="26" height="26" rx="4" fill="#111827" stroke="#334155"/>
+      <circle cx="270" cy="168" r="10.5" fill="url(#fl)" stroke="#475569"/>
+      <circle cx="270" cy="168" r="4" fill="#0ea5e9" fill-opacity=".28"/>
+      <circle cx="427" cy="170" r="52" fill="#0f172a" stroke="#64748b" stroke-width="2.5"/>
+      <circle cx="427" cy="170" r="45" fill="#182234" stroke="#334155"/>
+      <g id="plate-leds">
+      </g>
+    </svg>
+    <canvas id="oled" width="256" height="128"></canvas>
+  </div>
+  <section id="paint" aria-label="Işıklar ve gözler" hidden>
+    <header class="row pick"><button data-tab="lights" aria-selected="true">Işıklar</button><button data-tab="eyes" aria-selected="false">Gözler</button><button data-tab="drawing" aria-selected="false">Çizim</button><button data-shut>Kapat</button></header>
+    <div data-tools="lights"></div>
+    <div data-tools="eyes" hidden></div>
+  </section>
+  <div id="quick">
+    <div id="moods" class="row pick" role="group" aria-label="Yüz ifadesi"></div>
+    <div id="inks" class="row" role="group" aria-label="Işık rengi"></div>
+    <p id="yours" hidden><span></span> <button>Duruma göre</button></p>
+  </div>
+  <section><h2>Modüller</h2><div id="mods"></div></section>
+  <section id="needs" aria-label="Robotun hâli"></section>
+</aside>
+
+<aside id="right">
+  <div id="talk"></div>
+  <div id="cam" class="dark"><img alt="Robotun kamerasından canlı görüntü"><p></p></div>
+  <form id="say"><input aria-label="Robota yaz" placeholder="Robota yazın" autocomplete="off"><button>Gönder</button></form>
+</aside>
+
+<section id="inner" aria-label="Robotun içi"></section>
+
+<section class="sheet" id="eye" data-for="kamera" aria-label="Kamera">
+  <figure id="view" class="dark">
+    <img alt="Robotun kamerasından canlı görüntü">
+    <div id="boxes" aria-hidden="true"></div>
+    <figcaption></figcaption>
+  </figure>
+  <div class="row pick">
+    <button data-eye="power">Kamerayı aç</button><button data-eye="snap">Fotoğraf çek</button>
+    <button data-eye="look">Şimdi ne var?</button><button data-eye="read">Yazıyı oku</button>
+    <button data-eye="follow" aria-pressed="false">Sahibini takip et</button>
+  </div>
+  <form class="line" data-eye-form="ask"><input required maxlength="400" aria-label="Görüntü hakkında soru" placeholder="Görüntü hakkında sorun: Masada ne var?" autocomplete="off"><button>Sor</button></form>
+  <p id="told" role="status" hidden></p>
+
+  <div class="two">
+    <section>
+      <h2>Eşya arasın</h2>
+      <p>Başını çevirip bakar; bulamazsa en son nerede gördüğünü söyler.</p>
+      <form class="line" data-eye-form="find"><input required maxlength="60" aria-label="Aranacak eşya" placeholder="anahtar" autocomplete="off"><button>Ara</button></form>
+    </section>
+    <section>
+      <h2>Tanıdığı yüzler</h2>
+      <div id="faces" class="row pick"></div>
+      <form class="line" data-eye-form="learn"><input required maxlength="60" aria-label="Kameradaki kişinin adı" placeholder="Kameradaki kişinin adı" autocomplete="off"><button>Öğren</button></form>
+    </section>
+  </div>
+  <section id="chip">
+    <h2>İzlenecek hedef</h2>
+    <form class="line" data-eye-form="target">
+      <select name="label" aria-label="Ne izlensin"></select>
+      <select name="strategy" aria-label="Birden çoksa hangisi"><option value="largest">en büyüğü</option><option value="center">ortadaki</option><option value="confidence">en emin olduğu</option></select>
+      <button>İzle</button>
+    </form>
+    <p></p>
+  </section>
+
+  <section id="screen">
+    <h2>Robotun ekranı</h2>
+    <figure class="dark"><img alt="Robotun ekranında görünen resim"><figcaption></figcaption></figure>
+    <form data-eye-form="paint">
+      <div class="line"><input name="prompt" required maxlength="4000" aria-label="Çizilecek resim" placeholder="Ne çizsin? Ayda çay içen bir robot" autocomplete="off"><button>Çiz</button></div>
+      <div class="row">
+        <select name="aspect_ratio" aria-label="En boy oranı"><option>16:9</option><option>1:1</option><option>4:3</option><option>9:16</option></select>
+        <input name="style" maxlength="256" aria-label="Tarz" placeholder="Tarz: sinema" autocomplete="off">
+        <label><input type="checkbox" name="enhance_prompt" checked> Tarifi zenginleştir</label>
+      </div>
+    </form>
+    <p id="job" role="status" hidden></p>
+    <div class="row pick"><button data-eye="cancel" hidden>Çizimi bırak</button><button data-eye="wipe" hidden>Ekranı temizle</button></div>
+    <div id="gallery"></div>
+  </section>
+</section>
+
+<section class="sheet" id="mind" data-for="hafiza" aria-label="Hafıza">
+  <div class="row pick" id="topics" role="tablist" aria-label="Hafızanın bölümleri">
+    <button role="tab" data-topic="kisiler" aria-selected="true">Kişiler</button><button role="tab" data-topic="bilgi" aria-selected="false">Bildikleri</button>
+    <button role="tab" data-topic="yerler" aria-selected="false">Yerler</button><button role="tab" data-topic="kisilik" aria-selected="false">Kişilik</button>
+    <button role="tab" data-topic="ses" aria-selected="false">Ses</button>
+  </div>
+  <div data-about="kisiler" role="tabpanel">
+    <ul id="people"></ul>
+    <div class="row pick"><button data-mind="owner">Karşımdaki sahibim</button><button data-mind="who">Sahibi mi, bak</button></div>
+  </div>
+  <div data-about="bilgi" role="tabpanel" hidden>
+    <form class="line" data-mind-form="search"><input required maxlength="200" aria-label="Hafızada ara" placeholder="Hafızada arayın: kahve" autocomplete="off"><button>Ara</button></form>
+    <ul id="found" class="lines"></ul>
+    <h2>Eşyaları en son gördüğü yer</h2><ul id="things" class="lines"></ul>
+    <h2>En yeni bildikleri</h2><ul id="facts" class="lines"></ul>
+  </div>
+  <div data-about="yerler" role="tabpanel" hidden>
+    <ul id="places"></ul>
+    <form class="line" data-mind-form="place"><input required maxlength="60" aria-label="Bulunduğu yerin adı" placeholder="Bulunduğu yerin adı" autocomplete="off"><button name="kind" value="rest">Dinlenme yeri</button><button name="kind" value="map">Haritaya ekle</button></form>
+    <div class="row pick"><button data-mind="rest">Dinlenmeye çekil</button></div>
+    <h2>Oda haritası</h2><p id="rooms-note"></p><div id="rooms" class="row pick"></div><p id="route" role="status"></p>
+  </div>
+  <div data-about="kisilik" role="tabpanel" hidden>
+    <ul id="personas"></ul>
+    <div class="row pick" id="tongue" role="group" aria-label="Cevap dili"><button data-tongue="follow_user">Konuşulan dilde</button><button data-tongue="tr">Türkçe</button><button data-tongue="en">İngilizce</button></div>
+    <details><summary>Yeni kişilik</summary>
+      <form data-mind-form="persona">
+        <input name="name" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" title="Harf, rakam, _ ve -" aria-label="Kısa ad" placeholder="Kısa ad: korsan" autocomplete="off">
+        <textarea name="instructions" required rows="5" aria-label="Nasıl biri olsun" placeholder="Nasıl biri olsun? Eski bir korsan gibi konuşur, kısa cümle kurar, denizi özler."></textarea>
+        <textarea name="urls" rows="2" aria-label="Okuyacağı sayfalar" placeholder="Okuyacağı sayfalar, her satıra bir adres (isteğe bağlı)"></textarea>
+        <button>Oluştur ve geç</button>
+      </form>
+    </details>
+  </div>
+  <div data-about="ses" role="tabpanel" hidden>
+    <ul id="switches"></ul>
+    <h2>Şunu söylesin</h2>
+    <form data-mind-form="say">
+      <div class="line"><input name="text" required maxlength="600" aria-label="Söyleyeceği söz" placeholder="Merhaba, ben geldim" autocomplete="off"><button>Söyle</button></div>
+      <div class="row">
+        <select name="language" aria-label="Dil"><option value="tr">Türkçe</option><option value="en">İngilizce</option></select>
+        <select name="tone" aria-label="Ton"><option value="neutral">düz</option><option value="happy">neşeli</option><option value="curious">meraklı</option><option value="calm">sakin</option></select>
+      </div>
+    </form>
+    <div class="row pick"><button data-mind="quiet">Sustur</button></div>
+    <h2>Sesinden tanıdıkları</h2><ul id="voices" class="lines"></ul>
+  </div>
+</section>
+
+<section class="sheet" id="logs" data-for="kayit" aria-label="Kayıtlar">
+  <div class="row" id="chips" role="group" aria-label="Modüller"></div>
+  <div class="row pick"><input id="find" type="search" aria-label="Kayıtlarda ara" placeholder="Kayıtlarda ara" autocomplete="off"><button id="only" aria-pressed="false">Yalnız sorunlar</button></div>
+  <ul id="flow"></ul>
+  <p class="none"></p>
+</section>
+
+<div id="part" hidden></div>
+<p id="note" role="status" hidden></p>
+
+<dialog id="keys">
+  <form method="dialog">
+    <h3>Robotun anahtarı</h3>
+    <p id="key-why" role="status"></p>
+    <p class="away"><b>Robotun çalıştığı bilgisayardaysanız</b> anahtar gerekmez: <a id="key-home" href="/console">localhost adresinden açın</a>.</p>
+    <p class="away"><b>Telefonda ya da başka bir bilgisayardaysanız</b> robotun klasöründeki <code>.env</code> dosyasını açın, <code>SENTRY_API_KEY=</code> yazısından sonrasını buraya yazın.</p>
+    <label>Anahtar<input id="key-api" type="password" autocomplete="off"></label>
+    <label>Konsolun kendi anahtarı <small>(<code>SENTRYBOT_RUNTIME_CONSOLE_TOKEN</code>)</small><input id="key-token" type="password" autocomplete="off"></label>
+    <p>Yalnız bu tarayıcıda saklanır.</p>
+    <button>Kaydet</button>
+  </form>
+</dialog>
+</body>
+</html>
