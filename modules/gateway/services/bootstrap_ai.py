@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict
+from functools import partial
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI
 
@@ -509,6 +510,105 @@ def _wire_head_arbiter(started: Dict[str, object]) -> None:
             logger.debug("autonomy head_arbiter attach skipped: %s", exc)
 
 
+def _wire_soft_gaze(started: Dict[str, object]) -> None:
+    """One owner of the look: the camera says where people are, the eyes and the head follow."""
+    oled, interactions = started.get("oled_faces"), started.get("interactions")
+    if hasattr(oled, "on_gesture_event") and hasattr(interactions, "register_event_handler"):
+        interactions.register_event_handler(oled.on_gesture_event)
+    gaze: Any = getattr(started.get("vlm_bridge"), "soft_gaze", None)
+    if gaze is None or not getattr(gaze, "enabled", True):
+        return
+    if hasattr(oled, "look_at"):
+        gaze.eyes = oled.look_at
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    if brain is not None:
+        gaze.mode, brain.gaze = brain.gaze_mode, gaze
+    if _should_autostart_services():
+        gaze.start()
+        started.setdefault("_cleanup_hooks", []).append(gaze.stop)
+    logger.info("soft gaze connected (eyes: %s, brain: %s)", gaze.eyes is not None, brain is not None)
+
+
+def _look_would_wait_for_the_load(agent: Any, vision: Any) -> bool:
+    """The camera model runs where the language model does; only a second server could look meanwhile."""
+    client = getattr(vision, "vlm_client", None)
+    same_computer = getattr(client, "base_url", None) == getattr(agent, "ollama_base_url", "")
+    return same_computer and agent.warm_up.running and not client.second_url
+
+
+def _wire_camera_model(started: Dict[str, object]) -> None:
+    """The robot looks for itself only while nobody talks to it, it follows nobody and it does not sleep."""
+    vision: Any = started.get("vlm_bridge")
+    gate = getattr(vision, "model_gate", None)
+    if gate is None:
+        return
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    agent: Any = started.get("agent_core")
+    gate.nobody_needs_it = lambda: (
+        not vision._follow_active and (brain is None or brain.gaze_mode() == "free") and not _look_would_wait_for_the_load(agent, vision)
+    )
+    if hasattr(agent, "warm_up") and hasattr(brain, "companion_lines"):
+        brain.companion_lines.model_is_loading = lambda: agent.warm_up.running
+    if hasattr(agent, "attach_eyes"):
+        from modules.vlm_bridge.api.config_routes import latest_context
+
+        agent.attach_eyes(partial(latest_context, vision), gate.somebody_talks)
+    logger.info("camera model connected (brain: %s, chat: %s)", brain is not None, agent is not None)
+
+
+def _wire_owner_name(started: Dict[str, object]) -> None:
+    """The settings of the brain say who the owner is; the camera has to know it too, to look for them."""
+    owner = getattr(getattr(started.get("autonomy"), "brain", None), "owner_cfg", None) or {}
+    people: Any = getattr(started.get("vlm_bridge"), "person_identity", None)
+    if people is None or not owner.get("enabled", True) or not str(owner.get("name") or "").strip():
+        return
+    people.owner_is_called(str(owner["name"]), *(str(name) for name in owner.get("aliases") or []))
+
+
+def _wire_object_finder(started: Dict[str, object]) -> None:
+    """While nobody needs it, the camera writes down which things lie where."""
+    finder: Any = getattr(started.get("vlm_bridge"), "object_finder", None)
+    if finder is None or not _should_autostart_services():
+        return
+    finder.start()
+    started.setdefault("_cleanup_hooks", []).append(finder.stop)
+
+
+def _wire_standing_tasks(started: Dict[str, object]) -> None:
+    """ "Tell me when somebody comes", "turn on the lights when I come": the scheduler looks through the camera module, does
+    it with the tools of the brain, and tells the brain what it said."""
+    scheduler, vision, agent = started.get("scheduler"), started.get("vlm_bridge"), started.get("agent_core")
+    service: Any = getattr(scheduler, "service", None)
+    if service is None:
+        return
+    reminders, watches = service("reminders"), service("watches")
+    if hasattr(vision, "people_watch"):
+        eyes: Any = vision
+        watches.senses.people = lambda: eyes.people_watch.results() if eyes.sees() else None
+        watches.senses.faces = lambda: eyes.face_manager.known_face_names if eyes.face_manager else []
+        watches.senses.thing = _newest_sighting
+    if hasattr(agent, "world_state"):
+        from modules.agent_core.services.basic_commands import BasicCommands
+        from modules.agent_core.services.tools.watch_tools import told_to_the_model
+
+        brain: Any = agent
+        watches.senses.battery = lambda: brain.world_state.get_state().get("battery_percent")
+        brain.world_state.waits_for = lambda: told_to_the_model(watches.all(), list(watches.happened))
+        reminders.remember = brain.remember_own_words
+        reminders.answer = BasicCommands(brain.tool_registry).look_up
+        orders = BasicCommands(brain.tool_registry)
+        watches.hands.can, watches.hands.do = orders.can_wait, orders.carry_out
+    logger.info("standing tasks connected (camera: %s, brain: %s)", vision is not None, agent is not None)
+
+
+def _newest_sighting(name: str) -> Optional[Dict[str, Any]]:
+    from modules.cognitive_memory import get_default
+
+    db = get_default()
+    found = db.things.find(name) if db is not None else []
+    return max(found, key=lambda thing: thing["seen_at"], default=None)
+
+
 def _wire_wakeword_interactions(started: Dict[str, object]) -> None:
     wakeword = started.get("wakeword")
     autostart = bool(started.pop("_wakeword_autostart_pending", False)) if isinstance(started, dict) else False
@@ -537,6 +637,27 @@ def _wire_wakeword_interactions(started: Dict[str, object]) -> None:
             logger.warning("wakeword background start failed: %s", exc)
     elif hasattr(wakeword, "start_background") and not isinstance(wakeword, dict):
         logger.info("wakeword auto-start skipped (autostart disabled)")
+
+
+def _wire_ears(started: Dict[str, object]) -> None:
+    """Once the robot is called it falls silent, gives up its old answer and listens, however it was called."""
+    speech: Any = started.get("speech")
+    ears = getattr(speech, "ears", None)
+    if ears is None:
+        return
+    speak: Any = started.get("speak")
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    if hasattr(speak, "keep_quiet"):
+        ears.on_change(lambda called, _understood: speak.keep_quiet(ears.longest_s if called else 0.0))
+    if brain is not None:
+        ears.on_change(brain.called)
+        speech.on_stop_word = brain.obey_stop_word
+    learner: Any = getattr(started.get("agent_core"), "memory_consolidator", None)
+    camera_model: Any = getattr(started.get("vlm_bridge"), "model_gate", None)
+    for user in (learner, camera_model):  # the PC answers one request at a time, and now it is needed for an answer
+        if user is not None:
+            ears.on_change(lambda *_, user=user: user.somebody_talks())
+    logger.info("ears wired: %s", "only after the wake word" if ears.needs_wakeword else "always listening")
 
 
 def _wire_speech_interactions(started: Dict[str, object], cfg: Dict[str, Any]) -> None:
