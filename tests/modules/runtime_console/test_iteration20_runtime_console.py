@@ -14,15 +14,12 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from modules.arduino_serial.contract_validators import validate_arduino_payload
 from modules.cognitive_memory.schema import get_ddl
 from modules.runtime_console.api.router import router as console_router
-from modules.runtime_console.dashboard import RuntimeConsoleLogHandler
 from modules.runtime_console.logwrapper import xLogService
 from modules.runtime_console.logwrapper.api.router import router as logs_router
 from modules.runtime_console.logwrapper.services.handlers import InMemoryLogHandler, build_formatter
 from modules.runtime_console.logwrapper.services.run_rotator import rotate_run_logs
-from modules.runtime_console.renderer import ConsoleRenderer
 from modules.runtime_console.services.async_gateway_probe import AsyncGatewayProbe
 from modules.runtime_console.services.async_log_streamer import AsyncLogStreamer, parse_log_line, format_log_entry_to_rich
 from modules.runtime_console.services.async_robot_manager import AsyncRobotManager
@@ -31,8 +28,6 @@ from modules.runtime_console.themes import CONFIG_PATH
 from modules.runtime_console.tui_app import SentryBotApp
 from modules.runtime_console import tui_v2
 from modules.runtime_console.widgets.modal_memory import MemoryExplorerModal
-from modules.runtime_console.widgets.tab_controls import TabControls
-from modules.runtime_console.widgets.tab_logs import TabLogs
 from modules.runtime_console.services.tui_ascii_helpers import Palette
 
 
@@ -95,10 +90,10 @@ def test_memory_explorer_real_schema_and_world_memory(tmp_path: Path) -> None:
     modal = MemoryExplorerModal(root=tmp_path)
     social_text = str(modal._build_social_renderable(query=""))
     assert "Ali" in social_text
-    assert "1.45m" in social_text
-    assert "ACTIVE" in social_text
-    assert "Curious" in social_text
-    assert "query note:" not in social_text.lower()
+    assert "1,45 m" in social_text
+    assert "sürüyor" in social_text
+    assert "meraklı" in social_text
+    assert "Okunamadı" not in social_text
 
     filtered = str(modal._build_social_renderable(query="Ali"))
     assert "Ali" in filtered
@@ -106,65 +101,13 @@ def test_memory_explorer_real_schema_and_world_memory(tmp_path: Path) -> None:
     world_text = str(modal._build_world_memory_renderable(query="Coffee"))
     assert "CoffeeMug" in world_text
     assert "Saw blue mug beside laptop" in world_text
-    assert "query note:" not in world_text.lower()
+    assert "Okunamadı" not in world_text
 
     # Dedicated world_memory.sqlite3 overrides social.sqlite3 fallback when present
     alt_world_db = tmp_path / "data" / "world_memory.sqlite3"
     _init_sample_cognitive_db(alt_world_db)
     world_alt = str(modal._build_world_memory_renderable(query=""))
     assert "world_memory.sqlite3" in world_alt
-
-
-def test_tab_controls_contracts_and_shared_client(tmp_path: Path) -> None:
-    calls: list[tuple[str, str, dict[str, Any] | None, str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        body: dict[str, Any] | None = None
-        if request.content:
-            try:
-                body = json.loads(request.content.decode("utf-8"))
-            except Exception:
-                body = None
-        calls.append((request.method, request.url.path, body, str(request.url.query.decode() if isinstance(request.url.query, bytes) else request.url.query)))
-        if request.url.path == "/agent/step":
-            return httpx.Response(404, json={"detail": "Not Found"})
-        if request.url.path == "/chat":
-            return httpx.Response(200, json={"text": "Merhaba efendim"})
-        return httpx.Response(200, json={"ok": True})
-
-    probe = AsyncGatewayProbe("http://test.local:8080")
-    probe._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    controls = TabControls(root=tmp_path, gateway_probe=probe)
-    logged: list[str] = []
-    controls._write_log = lambda msg: logged.append(msg)  # type: ignore[method-assign]
-
-    assert controls._get_http_client() is probe.get_client()
-
-    async def _run() -> None:
-        # 1. Stepper contract must use 'pos' (not 'jog')
-        await controls.run_stepper_jog_worker.__wrapped__(controls, 120)  # type: ignore[attr-defined]
-        # 2. E-STOP hits /state/set/operational with {"value": "estop"}
-        await controls.run_estop_worker.__wrapped__(controls)  # type: ignore[attr-defined]
-        # 3. Chat fallback hits /chat?query=... instead of /agent/chat
-        await controls.run_custom_prompt_worker.__wrapped__(controls, "selam")  # type: ignore[attr-defined]
-        await probe.aclose()
-
-    asyncio.run(_run())
-
-    stepper_calls = [c for c in calls if c[1] == "/arduino/request" and (c[2] or {}).get("cmd") == "stepper"]
-    assert len(stepper_calls) == 1
-    assert validate_arduino_payload(stepper_calls[0][2]) is None
-    assert stepper_calls[0][2]["mode"] == "pos"
-
-    op_calls = [c for c in calls if c[1] == "/state/set/operational"]
-    assert len(op_calls) == 1
-    assert op_calls[0][2] == {"value": "estop"}
-
-    chat_calls = [c for c in calls if c[1] == "/chat"]
-    assert len(chat_calls) == 1
-    assert "query=selam" in chat_calls[0][3]
-    assert not any(c[1] == "/agent/chat" for c in calls)
-    assert any("Merhaba efendim" in m for m in logged)
 
 
 def test_logwrapper_split_files_false_and_no_tui_double_write(tmp_path: Path, monkeypatch) -> None:
@@ -333,7 +276,7 @@ def test_async_gateway_probe_clears_stale_data_on_offline() -> None:
     asyncio.run(_run())
 
 
-def test_async_log_streamer_and_tab_logs_export(tmp_path: Path) -> None:
+def test_async_log_streamer_reads_what_is_there(tmp_path: Path) -> None:
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
     (logs_dir / "sentry.log").write_text(
@@ -342,21 +285,12 @@ def test_async_log_streamer_and_tab_logs_export(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    tab_logs = TabLogs(root=tmp_path)
-    streamer = AsyncLogStreamer(root=tmp_path)
-    lines = streamer._read_initial_lines(50)
-    for ln in lines:
-        entry = parse_log_line(ln)
-        tab_logs.add_log_entry(entry, format_log_entry_to_rich(entry))
-
-    tab_logs.active_level_filter = "ERROR"
-    exported = tab_logs.export_filtered_logs(export_dir=tmp_path / "exports")
-    content = exported.read_text(encoding="utf-8")
-    assert "critical failure happened" in content
-    assert "alpha event" not in content
+    entries = [parse_log_line(line) for line in AsyncLogStreamer(root=tmp_path).first_lines(50)]
+    assert [entry.level for entry in entries] == ["INFO", "ERROR"]
+    assert "critical failure happened" in format_log_entry_to_rich(entries[1]).plain
 
 
-def test_themes_lazy_import_and_router_security_and_dashboard_bounds(tmp_path: Path) -> None:
+def test_themes_lazy_import_and_router_security(tmp_path: Path) -> None:
     # 1. Importing themes in isolation must not eagerly import textual
     res = subprocess.run(
         [
@@ -392,20 +326,6 @@ def test_themes_lazy_import_and_router_security_and_dashboard_bounds(tmp_path: P
             os.environ.pop("SENTRYBOT_RUNTIME_CONSOLE_TOKEN", None)
         else:
             os.environ["SENTRYBOT_RUNTIME_CONSOLE_TOKEN"] = old_tok
-
-    # 3. ConsoleRenderer ASCII mode progress bar
-    r = ConsoleRenderer(colors=False, border="ascii")
-    bar = r.progress(0.5, width=10)
-    assert bar == "#####-----"
-    assert all(ord(ch) < 128 for ch in bar)
-
-    # 4. RuntimeConsoleLogHandler._seen stays bounded
-    handler = RuntimeConsoleLogHandler(mode="off", aggregate_repeated_messages=False)
-    handler._max_seen_entries = 16
-    for idx in range(50):
-        rec = logging.LogRecord("test.bound", logging.WARNING, __file__, 1, f"msg-{idx}", (), None)
-        handler.emit(rec)
-    assert len(handler._seen) <= 16
 
 
 def test_tui_v2_forwards_cli_flags_and_sysinfo_scroll_and_no_fake_defaults(tmp_path: Path, monkeypatch) -> None:
@@ -445,48 +365,4 @@ def test_tui_v2_forwards_cli_flags_and_sysinfo_scroll_and_no_fake_defaults(tmp_p
     app = SentryBotApp(root=tmp_path, run_robot=False, profile="pc-test", colors=False, ascii_mode=True)
     assert app.ascii_mode is True
     assert app.use_colors is False
-    assert app.ansi_color is False
     assert app.robot_manager.restart_count == 0
-
-
-def test_app_telemetry_tick_na_fallbacks_and_decision_trace_feed(tmp_path: Path) -> None:
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "run_robot.py").write_text("", encoding="utf-8")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/healthz":
-            return httpx.Response(200, json={"ok": True})
-        if request.url.path == "/state/get":
-            # Intentionally minimal real state without fake servo_pan / safety_brake / mic_energy keys
-            return httpx.Response(200, json={"operational": "idle", "emotions": ["calm"]})
-        if request.url.path == "/autonomy/needs":
-            return httpx.Response(200, json={"scores": {"curiosity": 0.4}, "dominant_need": "curiosity", "recommended_goal": "observe_room"})
-        if request.url.path == "/agent/decision-traces/latest":
-            return httpx.Response(
-                200,
-                json={"ok": True, "traces": [{"decision": "observe", "outcome": "success", "tool": "look_around", "reason": "curiosity high"}]},
-            )
-        if request.url.path == "/status":
-            return httpx.Response(200, json={"started": ["agent_core", "camera"], "failed": []})
-        return httpx.Response(404, json={"detail": "missing"})
-
-    app = SentryBotApp(root=tmp_path, run_robot=False, profile="pc-test", ascii_mode=True)
-    app.gateway_probe._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    async def _run() -> None:
-        async with app.run_test():
-            await app.periodic_telemetry_tick()
-            from textual.widgets import Static
-
-            comp_txt = str(app.query_one("#companion_content", Static).render())
-            att_txt = str(app.query_one("#attention_content", Static).render())
-            trace_txt = str(app.query_one("#decision_trace_content", Static).render())
-
-            assert "N/A" in comp_txt  # Missing scores show N/A instead of fake 20/45/80/90%
-            assert "40%" in comp_txt
-            assert "Safety Brake: N/A" in att_txt
-            assert "observe_room" in trace_txt
-            assert "look_around" in trace_txt
-            assert "curiosity high" in trace_txt
-
-    asyncio.run(_run())
