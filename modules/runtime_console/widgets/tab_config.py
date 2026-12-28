@@ -11,6 +11,7 @@ except ImportError:
 
 import yaml
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widget import Widget
 from textual.widgets import Button, Input, Label, OptionList, TextArea
@@ -49,7 +50,9 @@ SYNTAX_THEMES: List[tuple[str, str]] = [
 
 
 class TabConfig(Widget):
-    """Modern Configuration Browser & Multi-Language Syntax-Highlighted Editor."""
+    """The files of the settings, with an editor that saves only what can be read again."""
+
+    BINDINGS = [Binding("ctrl+s", "save", "Kaydet", show=False)]
 
     def __init__(self, root: Path, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -64,17 +67,17 @@ class TabConfig(Widget):
         with Horizontal(id="config_container"):
             # Left side: File List & Search
             with Vertical(id="config_file_tree_container"):
-                yield Label("■ CONFIG & CODE REPOSITORY", id="config_tree_title", markup=False)
-                yield Input(placeholder="Filter files (yaml, json, py, toml)...", id="config_search_input")
+                yield Label("Dosyalar", id="config_tree_title", markup=False)
+                yield Input(placeholder="Dosya ara", id="config_search_input")
                 yield OptionList(id="config_file_list")
 
             # Right side: Rich Syntax Editor & Tooling
             with Vertical(id="config_editor_container"):
                 with Horizontal(id="config_editor_header"):
-                    yield Label("No file selected", id="config_file_path_label", markup=False)
-                    yield Label("LANG: YAML", id="config_lang_badge", markup=False)
-                    yield Button(f"🎨 {SYNTAX_THEMES[self.theme_index][0]}", id="config_theme_btn", variant="default")
-                    yield Button("💾 Save Changes", id="config_save_btn", variant="primary")
+                    yield Label("Dosya seçilmedi", id="config_file_path_label", markup=False)
+                    yield Label("YAML", id="config_lang_badge", markup=False)
+                    yield Button(f"Renkler: {SYNTAX_THEMES[self.theme_index][0]}", id="config_theme_btn")
+                    yield Button("Kaydet", id="config_save_btn")
 
                 yield TextArea(
                     "",
@@ -152,8 +155,8 @@ class TabConfig(Widget):
             ext = path.suffix.lower()
             detected_lang = LANG_MAP.get(ext, "yaml")
 
-            self.query_one("#config_file_path_label", Label).update(f"Editing: {rel}")
-            self.query_one("#config_lang_badge", Label).update(f"LANG: {detected_lang.upper()}")
+            self.query_one("#config_file_path_label", Label).update(rel)
+            self.query_one("#config_lang_badge", Label).update(detected_lang.upper())
             
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
@@ -163,7 +166,7 @@ class TabConfig(Widget):
             text_area.theme = self.current_theme
             text_area.load_text(content)
         except Exception as exc:
-            self.query_one("#config_file_path_label", Label).update(f"Error reading: {exc}")
+            self.query_one("#config_file_path_label", Label).update(f"Okunamadı: {exc}")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_id:
@@ -177,10 +180,9 @@ class TabConfig(Widget):
         self.current_theme = theme_id
         try:
             btn = self.query_one("#config_theme_btn", Button)
-            btn.label = f"🎨 {theme_name}"
+            btn.label = f"Renkler: {theme_name}"
             text_area = self.query_one("#config_text_area", TextArea)
             text_area.theme = self.current_theme
-            self.notify(f"Syntax Theme: {theme_name}", severity="information", timeout=2.0)
         except Exception:
             pass
 
@@ -190,9 +192,12 @@ class TabConfig(Widget):
         elif event.button.id == "config_theme_btn":
             self.cycle_syntax_theme()
 
+    def action_save(self) -> None:
+        self.save_current_file()
+
     def save_current_file(self) -> None:
         if not self.active_file or not self.active_file.exists():
-            self.notify("No active file to save!", severity="warning")
+            self.notify("Önce bir dosya seçin.", severity="warning")
             return
 
         text_area = self.query_one("#config_text_area", TextArea)
@@ -204,30 +209,31 @@ class TabConfig(Widget):
             try:
                 yaml.safe_load(raw_text)
             except Exception as exc:
-                self.notify(f"YAML Syntax Error:\n{exc}", severity="error", timeout=6.0)
+                self.notify(f"Kaydedilmedi, YAML hatası:\n{exc}", severity="error", timeout=6.0)
                 return
         elif ext == ".json":
             try:
                 json.loads(raw_text)
             except Exception as exc:
-                self.notify(f"JSON Syntax Error:\n{exc}", severity="error", timeout=6.0)
+                self.notify(f"Kaydedilmedi, JSON hatası:\n{exc}", severity="error", timeout=6.0)
                 return
         elif ext == ".py":
             try:
                 ast.parse(raw_text)
             except Exception as exc:
-                self.notify(f"Python Syntax Error:\n{exc}", severity="error", timeout=6.0)
+                self.notify(f"Kaydedilmedi, Python hatası:\n{exc}", severity="error", timeout=6.0)
                 return
         elif ext == ".toml" and tomllib is not None:
             try:
                 tomllib.loads(raw_text)
             except Exception as exc:
-                self.notify(f"TOML Syntax Error:\n{exc}", severity="error", timeout=6.0)
+                self.notify(f"Kaydedilmedi, TOML hatası:\n{exc}", severity="error", timeout=6.0)
                 return
 
         try:
-            with open(self.active_file, "w", encoding="utf-8") as f:
+            line_end = "\r\n" if b"\r\n" in self.active_file.read_bytes() else "\n"
+            with open(self.active_file, "w", encoding="utf-8", newline=line_end) as f:
                 f.write(raw_text)
-            self.notify(f"✔ Successfully saved {self.active_file.name}", severity="information", timeout=3.0)
+            self.notify(f"{self.active_file.name} kaydedildi. Robot yeniden başlayınca geçerli olur.", timeout=4.0)
         except Exception as exc:
-            self.notify(f"Failed to save: {exc}", severity="error", timeout=5.0)
+            self.notify(f"Kaydedilemedi: {exc}", severity="error", timeout=5.0)
