@@ -74,27 +74,32 @@ def _include_esp_link(app: FastAPI, started: Dict[str, object]) -> None:
                 "mode": "missing_arduino_service",
                 "error": "arduino service is not mounted",
             }
-        transport_mode = str(getattr(svc, "_transport_mode", "unknown") or "unknown")
-        esp_mode = bool(getattr(svc, "_esp_mode", False))
-        paused_until = float(getattr(svc, "_esp_paused_until", 0.0) or 0.0)
-        pause_remaining = max(0.0, paused_until - time.time())
-        return {
-            "ok": bool(pause_remaining <= 0.0),
-            "enabled": esp_mode,
-            "transport_mode": transport_mode,
-            "base_url": str(getattr(svc, "_esp_base_url", "") or ""),
-            "request_path": str(getattr(svc, "_esp_request_path", "/request") or "/request"),
-            "send_path": str(getattr(svc, "_esp_send_path", "/send") or "/send"),
-            "health_path": str(getattr(svc, "_esp_health_path", "/healthz") or "/healthz"),
-            "paused": bool(pause_remaining > 0.0),
-            "pause_remaining_s": round(pause_remaining, 3),
-            "fail_streak": int(getattr(svc, "_esp_fail_streak", 0) or 0),
-            "note": (
-                "ESP HTTP transport is active"
-                if esp_mode
-                else "Arduino transport is not esp_http; /esp routes are compatibility status/proxy routes"
-            ),
-        }
+        if hasattr(svc, "esp_bridge_status"):
+            info = dict(svc.esp_bridge_status())
+        else:
+            transport_mode = str(getattr(svc, "_transport_mode", "unknown") or "unknown")
+            esp_mode = bool(getattr(svc, "_esp_mode", False))
+            paused_until = float(getattr(svc, "_esp_paused_until", 0.0) or 0.0)
+            pause_remaining = max(0.0, paused_until - time.monotonic())
+            info = {
+                "ok": bool(pause_remaining <= 0.0),
+                "enabled": esp_mode,
+                "transport_mode": transport_mode,
+                "base_url": str(getattr(svc, "_esp_base_url", "") or ""),
+                "request_path": str(getattr(svc, "_esp_request_path", "/request") or "/request"),
+                "send_path": str(getattr(svc, "_esp_send_path", "/send") or "/send"),
+                "health_path": str(getattr(svc, "_esp_health_path", "/healthz") or "/healthz"),
+                "paused": bool(pause_remaining > 0.0),
+                "pause_remaining_s": round(pause_remaining, 3),
+                "fail_streak": int(getattr(svc, "_esp_fail_streak", 0) or 0),
+            }
+        esp_mode = bool(info.get("enabled", False))
+        info["note"] = (
+            "ESP HTTP transport is active"
+            if esp_mode
+            else "Arduino transport is not esp_http; /esp routes are compatibility status/proxy routes"
+        )
+        return info
 
     def _require_service() -> Any:
         if svc is None:
@@ -115,6 +120,13 @@ def _include_esp_link(app: FastAPI, started: Dict[str, object]) -> None:
 
     @router.get("/status")
     def status():
+        return _state()
+
+    @router.get("/state")
+    def state(timeout: Optional[float] = None):
+        target = _require_service()
+        if hasattr(target, "get_esp_state"):
+            return _safe_call(lambda: target.get_esp_state(timeout=timeout))
         return _state()
 
     @router.post("/send")
@@ -457,6 +469,40 @@ def _wire_arduino_autonomy(started: Dict[str, object]) -> None:
         logger.warning("arduino->autonomy bridge mount failed: %s", exc)
 
 
+def _wire_arduino_estop(started: Dict[str, object]) -> None:
+    """The board's emergency stop goes into the shared state, which both consoles show."""
+    state: Any = getattr(started.get("arduino"), "estop_state", None)
+    store: Any = started.get("state_manager")
+    if state is None or store is None:
+        return
+
+    def _on_estop(stopped: bool) -> None:
+        patch: Dict[str, Any] = {"estop": stopped}
+        if stopped:
+            patch["operational"] = "estop"
+        elif store.get("operational") == "estop":
+            patch["operational"] = "active"
+        store.update(patch)
+
+    store.update({"estop": None})  # what the last run stored says nothing about now
+    state.listen(_on_estop)
+    logger.info("arduino emergency stop -> shared state bridge mounted")
+
+
+def _wire_arduino_power(started: Dict[str, object]) -> None:
+    """The board's battery goes into the shared state (face, consoles) and to the brain, which gets tired and says it."""
+    power: Any = getattr(started.get("arduino"), "power_state", None)
+    if power is None:
+        return
+    store: Any = started.get("state_manager")
+    if store is not None:
+        power.listen(store.update)  # the first call replaces what the last run stored
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    if hasattr(brain, "power_changed"):
+        power.listen(brain.power_changed)
+    logger.info("arduino battery -> shared state and brain bridge mounted")
+
+
 def _wire_onsensor_vlm(started: Dict[str, object]) -> None:
     vlm_bridge = started.get("vlm_bridge")
     bus = started.get("onsensor_bus")
@@ -493,6 +539,8 @@ def _wire_animate_piservo(started: Dict[str, object]) -> None:
             logger.info("animate -> neopixel lighting channel attached")
         except Exception as exc:
             logger.warning("animate neopixel attach failed: %s", exc)
+    if started.get("head_arbiter") is not None:
+        anim.attach_head(started["head_arbiter"])
 
 
 def _wire_interactions_piservo(started: Dict[str, object]) -> None:
