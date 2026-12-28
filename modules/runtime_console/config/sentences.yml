@@ -1,0 +1,145 @@
+# How the log is told to people: nine modules with their colours, and short sentences instead of technical lines.
+# The full text always stays in logs/sentry.log. Lines below WARNING without a rule are not shown.
+modules:            # the first part of a logger's name decides; what is not listed belongs to `sistem`
+  duyma:   {name: Duyma,   color: "#5aa8ff", loggers: [speech, wakeword, voice, speaker_id]}
+  beyin:   {name: Beyin,   color: "#b3a5ff", loggers: [agent, ai_provider, ollama, mcp, llm, google]}
+  ses:     {name: Ses,     color: "#2fd9b5", loggers: [speak, piper, tts]}
+  hafiza:  {name: Hafıza,  color: "#ff7fb1", loggers: [cognitive_memory, memory, world_memory, social_db]}
+  gorme:   {name: Görme,   color: "#ff8a4a", loggers: [camera, vlm_bridge, vlm, vision]}
+  yuz:     {name: Yüz,     color: "#f0b13a", loggers: [oled_faces, neopixel, expression, display]}
+  hareket: {name: Hareket, color: "#4ad462", loggers: [arduino_serial, animate, piservo, esp]}
+  otonomi: {name: Otonomi, color: "#7fd0e8", loggers: [autonomy, interactions]}
+  sistem:  {name: Sistem,  color: "#a9b4c1", loggers: [gateway, run_robot, uvicorn, common, notifier, scheduler]}
+
+# find: regular expression. say: the sentence, {1} is the first group, {missing} the parts that are not there.
+# module and level replace what the logger says; hide: the line is never shown. The first rule that fits wins.
+rules:
+  - {find: 'ESP bridge (?:unreachable|paused)|Arduino health probe failed|Circuit breaker for \S*arduino|expression output \w+ failed', say: "ESP32 kartına ulaşılamıyor, arada bir yeniden denenecek", module: hareket, level: warn}
+  - {find: '^ESP API key not set', say: "Kartın anahtarı ayarlı değil; Wi-Fi üzerinden hareket ve lazer komutu almaz", level: warn}
+  - {find: '^Head movement denied by arbiter', hide: true}
+  - {find: '^No lights on', say: "Işık kartı yok; ışıklar yalnız ekranda", level: warn}
+  - {find: '^No servo pins', say: "Kulak motorları yok; kulaklar yalnız ekranda", level: warn}
+  - {find: '^Camera hardware unavailable', say: "Kamera yok", level: warn}
+  - {find: '^Robotun parçaları', say: "Eksik parçalar: {missing}", module: sistem}
+  - {find: 'running in PC / fallback simulation mode', say: "Bilgisayarda çalışıyor, robotun donanımı yok", level: ""}
+  - {find: '^Web Operations Console ready at (\S+)', say: "Web konsolu: {1}"}
+  - {find: '^Gateway ready: (\d+) modules', say: "Robot açıldı: {1} modül hazır"}
+  - {find: '^The model.s computer is not there yet', say: "Dil modelinin bilgisayarı henüz cevap vermiyor, bekleniyor", module: beyin}
+  - {find: '^The language model is ready \((\d+) s', say: "Dil modeli hazır (açılıştan {1} sn sonra)", module: beyin}
+  - {find: '^The language model was not made ready', say: "Dil modeli açılışta yüklenemedi; ilk soruda yeniden denenecek", module: beyin, level: warn}
+  - {find: '^Robot stopped in ([\d.]+) s', say: "Kapandı: bütün modüller {1} sn içinde durdu"}
+  - {find: '^shutdown signal received', hide: true}
+  - {find: 'timeout graceful shutdown exceeded', say: "Açık kalan web bağlantıları zorla kapatıldı", level: warn}
+  - {find: '^\S+\.py:\d+: \w*Warning: (.{1,140})', say: "Kütüphane uyarısı: {1}"}
+  - {find: '^Exception in ASGI application', say: "Web sunucusunda hata", level: error}
+  - {find: 'ResourceWarning|DeprecationWarning', hide: true}
+  - {find: '^Wake word: ', say: "Adını duydu, dinliyor"}
+  - {find: '^The wake word was missed by the detector', say: "Adını yazıdan tanıdı"}
+  - {find: '^Local speech recognition ready', say: "Yazıya çevirme hazır"}
+  - {find: '^EMA voice loaded', say: "EMA sesi hazır"}
+  - {find: '^Persistent Piper model loaded', say: "Piper sesi hazır"}
+  - {find: '^Piper voice (\S+) unavailable; (\S+) speaks instead', say: "Piper sesi yok ({1}), yerine {2} konuşuyor", level: ""}
+  - {find: '^SECURITY WARNING: (\S+auth_token) is using default', say: "Varsayılan anahtar kullanılıyor: {1} (config/agent.yaml)", level: warn}
+  - {find: '^SECURITY WARNING: .*no api_keys configured', say: "Ağ anahtarı ayarlı değil; başka cihazlar bağlanamaz", level: warn}
+  - {find: '^SECURITY WARNING: .*password equals SSID', say: "Kartın Wi-Fi şifresi adıyla aynı, değiştirilmeli", level: warn}
+  - {find: '^Emotion shifted to (\w+)', say: "Duygu değişti: {1}", module: yuz}
+  - {find: '^Turning off, as somebody asked', say: "Kapanma onaylandı"}
+  - {find: '^Persona switched via voice command -> (\w+)', say: "Kişilik değişti: {1}"}
+  - {find: '^The model said it did something without doing it', say: "Yapmadığı bir işi yaptım dedi, düzeltmesi istendi", module: beyin}
+  - {find: '^No answer from the model', say: "Dil modeline ulaşılamıyor", module: beyin, level: error}
+  - {find: "^Action handler '(\\w+)' returned failure", say: "Yapılamadı: {1}", module: beyin, level: warn}
+  - {find: '^animation \S+ plays without the body', say: "Gösteri başsız oynuyor: kart hareket almıyor", module: hareket, level: warn}
+  - {find: '^Reminder said: (.+)', say: "Hatırlattı: {1}", module: otonomi}
+  - {find: '^Watch: (.+)', say: "Beklediği oldu: {1}", module: otonomi}
+  - {find: '^News said: (.+)', say: "Haber verdi: {1}", module: otonomi}
+  - {find: '^Tool (\w+) failed: ', say: "Araç hata verdi: {1}", module: beyin}
+  - {find: '^Going to sleep|^Robot is sleeping', say: "Uykuya geçti"}
+  - {find: 'underrun occurred', say: "Hoparlör kısa süre kesildi", module: ses, level: warn}
+
+words:              # words from the program that {1} may bring
+  neutral: sakin
+  joy: sevinçli
+  anger: kızgın
+  furious: öfkeli
+  sadness: üzgün
+  fear: korkmuş
+  surprise: şaşkın
+  curiosity: meraklı
+  boredom: sıkılmış
+  bored: sıkılmış
+  tired: yorgun
+  calm: sakin
+  love: sevgi dolu
+  excitement: heyecanlı
+  confusion: kafası karışık
+  worried: endişeli
+  disgust: tiksinmiş
+  sleepy: uykulu
+  curious: meraklı
+  object: eşya
+  animation: gösteri
+  sound: melodi
+  lights: ışık
+  head_move: baş hareketi
+  person: kişi
+  place: yer
+  location: yer
+  fact: bilgi
+
+tools:              # what the robot did for an answer; {name} is an argument of the tool. A tool that is not here is named.
+  ask_vlm_about_scene: [gorme, "Kameraya baktı"]
+  cancel_action: [beyin, "Bekleyen işi iptal etti"]
+  cancel_reminder: [beyin, "Hatırlatmayı iptal etti: {which}"]
+  connect_locations: [hareket, "Haritaya yol ekledi"]
+  control_laser: [hareket, "Lazeri ayarladı"]
+  describe_scene: [gorme, "Çevresine baktı"]
+  express_emotion: []
+  fetch_webpage: [beyin, "Sayfayı okudu: {url}"]
+  find_object: [gorme, "Aradı: {name}"]
+  find_tool: []
+  focus_person: [gorme, "Kişiye döndü"]
+  forget_fact: [hafiza, "Unuttu"]
+  generate_display_image: [yuz, "Resim çizdiriyor"]
+  get_action_status: [beyin, "İşin durumuna baktı"]
+  get_display_status: [yuz, "Ekranın durumuna baktı"]
+  get_last_rfid: [sistem, "Son okunan karta baktı"]
+  get_location: [hareket, "Nerede olduğuna baktı"]
+  get_sensor_data: [hareket, "Sensörleri okudu"]
+  get_vision: [gorme, "Gördüklerine baktı"]
+  get_weather: [beyin, "Hava durumuna baktı: {place}"]
+  get_visual_context: [gorme, "Gördüklerine baktı"]
+  interaction_event: [otonomi, "Tepki verdi"]
+  list_locations: [hareket, "Bildiği yerlere baktı"]
+  list_reminders: [beyin, "Hatırlatmalara baktı"]
+  list_personas: [beyin, "Kişilik listesine baktı"]
+  move_body: [hareket, "Yürüdü: {direction}"]
+  move_ears: [hareket, "Kulaklarını oynattı"]
+  move_head: [hareket, "Başını çevirdi: {direction}"]
+  oled_face: [yuz, "Yüzünü değiştirdi: {emotion}"]
+  pathfind: [hareket, "Yol aradı"]
+  play_animation: [hareket, "Gösteri yaptı: {name}"]
+  play_buzzer: [ses, "Bip sesi çıkardı"]
+  play_sound: [ses, "Ses çaldı"]
+  print_to_lcd: [hareket, "Ekrana yazdı: {text}"]
+  queue_action: [beyin, "İşi sıraya koydu"]
+  read_text_ocr: [gorme, "Yazıyı okudu"]
+  register_face: [gorme, "Yüzü kaydetti: {name}"]
+  remember_fact: [hafiza, "Not aldı"]
+  remember_person: [hafiza, "Kişiyi hatırladı: {name}"]
+  robot_posture: [hareket, "Duruşunu değiştirdi: {posture}"]
+  search_memory: [hafiza, "Hafızasına baktı"]
+  search_persona_knowledge: [hafiza, "Kişilik notlarına baktı"]
+  search_social_memory: [hafiza, "Tanıdıklarına baktı"]
+  set_emotion: [yuz, "Duygusunu değiştirdi"]
+  set_lights: [yuz, "Işıkları ayarladı"]
+  set_reminder: [beyin, "Hatırlatma kurdu: {text}"]
+  stop_telling: [beyin, "Haber verme görevini bıraktı"]
+  tell_when: [beyin, "Olunca haber verecek"]
+  set_persona: [beyin, "Kişilik değiştirdi: {name}"]
+  set_volume: [ses, "Sesini ayarladı"]
+  speak: [ses, "Söyledi"]
+  start_owner_follow: [hareket, "Takibe başladı"]
+  stop_follow: [hareket, "Takibi bıraktı"]
+  update_location: [hareket, "Yerini güncelledi"]
+  update_person_relationship: [hafiza, "Kişi bilgisini güncelledi"]
+  web_search: [beyin, "İnternette aradı: {query}"]
