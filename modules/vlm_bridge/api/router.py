@@ -6,6 +6,7 @@ from modules.vlm_bridge.api.control import get_control_router
 from modules.vlm_bridge.api.analysis import get_analysis_router
 from modules.vlm_bridge.api.person import get_person_router
 from modules.vlm_bridge.api.config_routes import get_config_router
+from modules.vlm_bridge.api.things import get_things_router
 
 
 def get_router(
@@ -25,5 +26,6 @@ def get_router(
     r.include_router(get_analysis_router(processor, base_url))
     r.include_router(get_person_router(processor, base_url))
     r.include_router(get_config_router(processor, base_url))
+    r.include_router(get_things_router(processor))
 
     return r

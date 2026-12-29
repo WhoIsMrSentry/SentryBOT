@@ -46,6 +46,11 @@ def detect_runtime_target() -> RuntimeTarget:
     return RuntimeTarget(system, machine, model, ok, reason)
 
 
+def is_wsl() -> bool:
+    """A Linux inside Windows: it can start Windows programs, but sees no webcam."""
+    return platform.system() == "Linux" and "microsoft" in platform.release().lower()
+
+
 def assert_raspberry_pi(allow_pc_fallback: bool | None = None) -> RuntimeTarget:
     target = detect_runtime_target()
     if not target.is_raspberry_pi:
@@ -65,7 +70,7 @@ def assert_raspberry_pi(allow_pc_fallback: bool | None = None) -> RuntimeTarget:
     return target
 
 
-def _read_cpu_temp_c(thermal_path: Path = Path("/sys/class/thermal/thermal_zone0/temp")) -> float | None:
+def read_cpu_temp_c(thermal_path: Path = Path("/sys/class/thermal/thermal_zone0/temp")) -> float | None:
     try:
         raw = thermal_path.read_text(encoding="utf-8", errors="ignore").strip()
         if not raw:
@@ -96,7 +101,7 @@ def read_hardware_pressure(
     min_free_mem_mb: float = 512.0,
 ) -> Dict[str, Any]:
     """Return lightweight RPi5 thermal/memory pressure hints without subprocess overhead."""
-    temp_c = _read_cpu_temp_c(thermal_path)
+    temp_c = read_cpu_temp_c(thermal_path)
     mem_mb = _read_mem_available_mb(meminfo_path)
     pressure = "normal"
     if (temp_c is not None and temp_c >= critical_temp_c) or (mem_mb is not None and mem_mb < min_free_mem_mb / 2):

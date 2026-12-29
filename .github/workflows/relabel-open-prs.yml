@@ -35,7 +35,7 @@ jobs:
                 const subDir = path.join('modules', entry.name);
                 for (const sub of fs.readdirSync(subDir, { withFileTypes: true })) {
                   if (!sub.isDirectory()) continue;
-                  if (['api', 'config', 'domain', 'services', 'devices', 'tools', 'transports', 'repositories', 'models', 'widgets', '__pycache__'].includes(sub.name)) continue;
+                  if (['api', 'config', 'domain', 'services', 'devices', 'tools', 'transports', 'repositories', 'models', 'widgets', 'examples', '__pycache__'].includes(sub.name)) continue;
                   subModules.set(`${entry.name}/${sub.name}`, sub.name);
                 }
               }
@@ -99,15 +99,19 @@ jobs:
                     labels.add('module: arduino/firmware');
                     if (parts[2] === 'xMain') labels.add('module: arduino/firmware/xMain');
                   }
+                } else if (parts[0] === 'tests' && parts[1] === 'services' && services.has(parts[2])) {
+                  labels.add(`service: ${parts[2]}`);
+                } else if (parts[0] === 'tests' && parts[1] === 'firmware_host') {
+                  labels.add('module: arduino/firmware');
                 } else if (parts[0] === '3d_Print') {
                   labels.add('area: hardware');
                 }
 
-                if (p.startsWith('tests/') || /^services\/[^/]+\/tests\//.test(p)) labels.add('area: tests');
+                if (p.startsWith('tests/') || /^services\/[^/]+\/tests\//.test(p) || parts[parts.length - 1] === 'conftest.py') labels.add('area: tests');
                 if (p.startsWith('docs/') || p === 'AGENTS.md' || p.endsWith('.md')) labels.add('area: docs');
-                if (p.startsWith('.github/') || p.startsWith('.agents/') || p.startsWith('tools/ci/') || p === 'pyproject.toml' || p === 'requirements.txt') labels.add('area: ci');
+                if (p.startsWith('.github/') || p.startsWith('.agents/') || p.startsWith('tools/ci/') || ['pyproject.toml', 'requirements.txt', '.gitattributes', '.gitignore'].includes(p)) labels.add('area: ci');
                 if (p.startsWith('config/') || p.startsWith('deploy/') || p === '.env.example') labels.add('area: config');
-                if (p.startsWith('apps/') || p.startsWith('scripts/') || p.startsWith('tools/')) labels.add('area: scripts');
+                if (p.startsWith('apps/') || p.startsWith('scripts/') || p.startsWith('tools/') || p === 'sentrybot.py') labels.add('area: scripts');
               }
 
               if (/^dev$/i.test(base)) labels.add('target: dev');

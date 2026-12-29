@@ -12,6 +12,20 @@ from modules.common.http_client import get_http_client
 logger = logging.getLogger("expression.adapter.neopixel")
 
 
+def _resp_ok(resp: object) -> bool:
+    if int(getattr(resp, "status_code", 0) or 0) != 200:
+        return False
+    json_fn = getattr(resp, "json", None)
+    if callable(json_fn):
+        try:
+            body = json_fn()
+            if isinstance(body, dict) and body.get("ok") is False:
+                return False
+        except Exception:
+            pass
+    return True
+
+
 class NeopixelAdapter:
     """Adapter for Neopixel service (LEDs)."""
     
@@ -47,7 +61,7 @@ class NeopixelAdapter:
                     "speed": float(speed),
                 },
             )
-            if resp.status_code == 200:
+            if _resp_ok(resp):
                 return True
         except Exception as e:
             logger.debug("Neopixel set_effect animate failed: %s", e)
@@ -80,7 +94,7 @@ class NeopixelAdapter:
         """Turn off LEDs cleanly via /neopixel/clear (or black fill fallback)."""
         try:
             resp = await self._client.post("/neopixel/clear")
-            if resp.status_code == 200:
+            if _resp_ok(resp):
                 return True
         except Exception as e:
             logger.debug("Neopixel turn_off clear failed: %s", e)

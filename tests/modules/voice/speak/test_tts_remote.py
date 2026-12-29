@@ -1,96 +1,91 @@
+"""The voice of the remote server, and what happens when it does not answer."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from types import SimpleNamespace
 
-from modules.voice.speak.services import tts as tts_mod
+import pytest
 
+np = pytest.importorskip("numpy")
 
-@dataclass
-class _DummyPCM:
-    samplerate: int = 22050
-    channels: int = 1
+from modules.common import remote_server  # noqa: E402
+from modules.voice.speak.services import tts as tts_mod  # noqa: E402
+from modules.voice.speak.services.pcm import PCM  # noqa: E402
 
-
-class _FakeResponse:
-    def __init__(self, content: bytes, headers: dict | None = None):
-        self.content = content
-        self.headers = headers or {"content-type": "audio/wav"}
-
-    def raise_for_status(self) -> None:
-        return None
+ENDPOINT = "http://10.0.0.50:8090/tts/synthesize"
+SOUND = PCM(data=np.zeros((10, 1), np.float32), samplerate=22050, channels=1)
 
 
-def test_remote_tts_posts_single_endpoint_with_engine_for_piper(monkeypatch):
-    captured: dict = {}
+class Server:
+    def __init__(self):
+        self.asked, self.away = [], False
 
-    def _fake_post(url, json=None, headers=None, timeout=None):
-        captured["url"] = url
-        captured["json"] = json
-        captured["headers"] = headers
-        captured["timeout"] = timeout
-        return _FakeResponse(b"RIFF....WAVE")
-
-    monkeypatch.setattr(tts_mod.requests, "post", _fake_post)
-    monkeypatch.setattr(tts_mod, "_wav_bytes_to_pcm", lambda _: _DummyPCM())
-
-    tts = tts_mod.TextToSpeech(
-        {
-            "engine": "piper",
-            "language": "tr",
-            "remote": {
-                "enabled": True,
-                "endpoint": "http://10.0.0.50:5000/tts/synthesize",
-                "timeout": 15,
-                "auth_token": "token-1",
-            },
-            "piper": {"speaker": 1},
-            "xtts": {},
-        }
-    )
-
-    out = tts.synthesize("merhaba")
-
-    assert isinstance(out, _DummyPCM)
-    assert captured["url"] == "http://10.0.0.50:5000/tts/synthesize"
-    assert captured["json"]["engine"] == "piper"
-    assert captured["json"]["text"] == "merhaba"
-    assert captured["headers"]["Authorization"] == "Bearer token-1"
+    def post(self, url, **request):
+        self.asked.append({"url": url, **request})
+        if self.away:
+            raise ConnectionError("away")
+        return SimpleNamespace(content=b"RIFF....WAVE", raise_for_status=lambda: None)
 
 
-def test_remote_tts_override_switches_engine_to_xtts(monkeypatch):
-    captured: dict = {}
+class OwnVoice(tts_mod.PiperBackend):
+    said: list = []
 
-    def _fake_post(url, json=None, headers=None, timeout=None):
-        captured["json"] = json
-        return _FakeResponse(b"RIFF....WAVE")
+    def __init__(self, *_args):
+        self.default_voice = "rick"
 
-    monkeypatch.setattr(tts_mod.requests, "post", _fake_post)
-    monkeypatch.setattr(tts_mod, "_wav_bytes_to_pcm", lambda _: _DummyPCM())
+    def synthesize(self, text, voice_key=None, runtime=None):
+        self.said.append((text, voice_key))
+        return SOUND
 
-    tts = tts_mod.TextToSpeech(
-        {
-            "engine": "piper",
-            "language": "tr",
-            "remote": {
-                "enabled": True,
-                "endpoint": "http://10.0.0.50:5000/tts/synthesize",
-                "timeout": 15,
-            },
-            "piper": {},
-            "xtts": {"speaker_wav": "/tmp/ref.wav"},
-        }
-    )
 
-    out = tts.synthesize(
-        "merhaba",
-        overrides={
-            "engine": "xtts",
-            "language": "en",
-            "speaker_wav": "/tmp/other.wav",
-        },
-    )
+@pytest.fixture
+def server(monkeypatch):
+    server, OwnVoice.said = Server(), []
+    monkeypatch.setattr(tts_mod, "requests", server)
+    monkeypatch.setattr(tts_mod, "_wav_bytes_to_pcm", lambda _wav: SOUND)
+    monkeypatch.setattr(tts_mod, "PiperBackend", OwnVoice)
+    monkeypatch.setattr(remote_server, "_keys", {"http://10.0.0.50:8090": "secret"})
+    return server
 
-    assert isinstance(out, _DummyPCM)
-    assert captured["json"]["engine"] == "xtts"
-    assert captured["json"]["language"] == "en"
-    assert captured["json"]["speaker_wav"] == "/tmp/other.wav"
+
+def speech(**changed) -> tts_mod.TextToSpeech:
+    voices = {"rick": {"model_path": "/robot/rick.onnx"}, "glados": {}}
+    piper = {"voices": voices, "language_voices": {"tr": "rick", "en": "glados"}, "length_scale": 1.1}
+    remote = {"enabled": True, "endpoint": ENDPOINT, "timeout": 15}
+    return tts_mod.TextToSpeech({"engine": "piper", "language": "tr", "remote": remote, "piper": piper, **changed})
+
+
+def test_the_server_gets_the_sentence_the_voice_and_the_key(server):
+    assert speech().synthesize("merhaba", {"voice": "glados"}) is not None
+    [asked] = server.asked
+    assert asked["url"] == ENDPOINT and asked["headers"] == {"Authorization": "Bearer secret"}
+    assert asked["json"] == {
+        "text": "merhaba", "engine": "piper", "language": "tr", "voice": "glados", "piper": {"length_scale": 1.1},
+    }  # nothing about the robot's files
+
+
+def test_the_robot_speaks_itself_and_does_not_wait_for_every_sentence(server):
+    tts, server.away = speech(), True
+    for text in ("bir", "iki", "üç"):
+        assert tts.synthesize(text) is SOUND
+    assert OwnVoice.said == [("bir", "rick"), ("iki", "rick"), ("üç", "rick")] and len(server.asked) == 1
+    tts.backend._ask_from, server.away = float("-inf"), False
+    tts.synthesize("dört")
+    assert len(server.asked) == 2 and len(OwnVoice.said) == 3
+
+
+def test_another_tempo_is_another_sound(server):
+    tts = speech()
+    for scale in (1.0, 1.4, 1.0):
+        tts.synthesize("tamam", {"piper": {"length_scale": scale}})
+    assert [asked["json"]["piper"]["length_scale"] for asked in server.asked] == [1.0, 1.4]
+
+
+def test_a_copied_voice_names_its_recording(server):
+    speech(xtts={"speaker_wav": "emir"}).synthesize("hello", {"engine": "xtts", "language": "en", "speaker_wav": "other"})
+    asked = server.asked[0]["json"]
+    assert (asked["engine"], asked["language"], asked["speaker_wav"]) == ("xtts", "en", "other") and "voice" not in asked
+
+
+def test_a_copied_voice_needs_the_server(server):
+    tts = speech(engine="xtts", remote={"enabled": False})
+    assert not tts.is_available() and server.asked == []

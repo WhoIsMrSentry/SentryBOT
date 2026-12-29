@@ -3,6 +3,18 @@ from __future__ import annotations
 
 import random
 import time
+from typing import Any, Tuple
+
+from ..brain_lanes import offload
+
+
+def head_pose(brain: Any) -> Tuple[int, int]:
+    """Where the head points now. The gaze and the animations turn it without telling the brain."""
+    arbiter = getattr(brain.client, "head_arbiter", None)
+    if arbiter is not None:
+        at = arbiter.current_position
+        brain.state["current_pan"], brain.state["current_tilt"] = round(at["pan"]), round(at["tilt"])
+    return int(brain.state.get("current_pan", 90)), int(brain.state.get("current_tilt", 90))
 
 
 class AnimationSupportMixin:
@@ -37,8 +49,7 @@ class AnimationSupportMixin:
         pan_delta = max(1, int(profile.get("pan_delta", 4)))
         tilt_delta = max(1, int(profile.get("tilt_delta", 3)))
 
-        center_pan = int(self.state.get("current_pan", 90))
-        center_tilt = int(self.state.get("current_tilt", 90))
+        center_pan, center_tilt = head_pose(self)
         target_pan = max(45, min(135, center_pan + random.randint(-pan_delta, pan_delta)))
         target_tilt = max(65, min(125, center_tilt + random.randint(-tilt_delta, tilt_delta)))
 
@@ -86,29 +97,33 @@ class AnimationSupportMixin:
             dominant = self.mood.get_dominant_emotion() or "neutral"
         except Exception:
             pass
-        params = sched.plan(energy=energy, dominant_emotion=dominant)
+        watching = bool(getattr(getattr(self, "gaze", None), "looking_at", ""))
+        params = sched.plan(energy=energy, dominant_emotion=dominant, watching=watching)
         if not sched.due(now, params):
             return
-        pan = int(self.state.get("current_pan", 90))
-        tilt = int(self.state.get("current_tilt", 90))
+        offload(self, "body", self._send_liveliness, now, params, key="liveliness")
+
+    def _send_liveliness(self, now: float, params: dict) -> None:
+        centre = {}  # the firmware breathes around the last move; only a brain that is alone says where that is
+        if getattr(self.client, "head_arbiter", None) is None:
+            centre["pan_center"], centre["tilt_center"] = head_pose(self)
         try:
             self.client.set_liveliness(
                 True,
                 mode=params["mode"],
                 amplitude_deg=params["amplitude_deg"],
                 period_ms=params["period_ms"],
-                pan_center=pan,
-                tilt_center=tilt,
+                **centre,
             )
-            sched.mark_sent(now, params)
+            self.liveliness.mark_sent(now, params)
         except Exception:
             pass
 
     def _perform_eye_saccade(self) -> None:
-        """Briefly dart the eyes to a random gaze direction."""
-        gaze = random.choice(
-            ["look_left", "look_right", "look_up", "look_down", "wink", "wink_left", "wink_right", "blink", "double_blink"]
-        )
+        """Briefly dart the eyes to a random gaze direction; with a gaze of its own only the lids play."""
+        looks = ["look_left", "look_right", "look_up", "look_down", "wink", "wink_left", "wink_right"]
+        lids = ["blink", "double_blink"]
+        gaze = random.choice(lids if getattr(self, "gaze", None) is not None else looks + lids)
         try:
             self.client.push_interaction_event(f"gesture:{gaze}")
         except Exception:
@@ -127,7 +142,21 @@ class AnimationSupportMixin:
         except Exception:
             pass
 
+    def _gaze_does(self, name: str) -> bool:
+        """The gaze looks at people and around by itself; an animation would swing the head past them."""
+        gaze = getattr(self, "gaze", None)
+        if gaze is None:
+            return False
+        if name == "look_around":
+            return bool(gaze.look_about(3))
+        if name == "vision_focus" and gaze.looking_at:
+            self.client.push_interaction_event("gesture:blink")
+            return True
+        return False
+
     def _trigger_animation(self, name: str, speed: float = 1.0, loop: bool = False) -> bool:
+        if self._gaze_does(name):
+            return True
         resp = self.client.run_animation(name, speed=speed, loop=loop)
         return bool(resp and resp.get("ok"))
 
@@ -138,18 +167,12 @@ class AnimationSupportMixin:
         self.state["current_tilt"] = tilt
         self.client.move_head(pan, tilt)
 
-    def _stretch_fallback(self) -> None:
-        for pan, tilt, wait_s in ((45, 130, 1.0), (135, 130, 1.0), (90, 90, 0.0)):
-            if getattr(self, "running", True) is False:
-                return
-            self.client.move_head(pan, tilt)
-            if wait_s > 0.0:
-                time.sleep(wait_s)
-
     def _blink_fallback(self) -> None:
         self.client.push_interaction_event("autonomy.blink")
 
     def _perform_owner_scan(self) -> None:
+        if self._gaze_does("look_around"):
+            return
         for pan in (60, 120, 90):
             if getattr(self, "running", True) is False:
                 return

@@ -103,16 +103,6 @@ class ModelPolicy:
         if self._default_model is None:
             self._default_model = model.name
 
-    def unregister_model(self, provider: str, name: str) -> bool:
-        key = f"{provider}:{name}"
-        if key in self._models:
-            del self._models[key]
-            return True
-        return False
-
-    def get_model(self, provider: str, name: str) -> Optional[ModelSpec]:
-        return self._models.get(f"{provider}:{name}")
-
     def list_models(self, provider: Optional[str] = None) -> List[ModelSpec]:
         models = list(self._models.values())
         if provider:
@@ -127,20 +117,6 @@ class ModelPolicy:
 
     def list_profiles(self) -> List[str]:
         return list(self._profiles.keys())
-
-    def get_active_profile(self, config: Dict[str, Any]) -> Optional[ModelProfile]:
-        name = self._resolve_profile_name(config)
-        return self.get_profile(name) if name else None
-
-    def _resolve_profile_name(self, config: Dict[str, Any]) -> Optional[str]:
-        for key in ("runtime_profile", "realtime_profile"):
-            section = config.get(key)
-            if isinstance(section, dict):
-                active = str(section.get("active", "")).strip()
-                if active:
-                    return active
-        active = config.get("active_profile")
-        return str(active).strip() if active else None
 
     def set_required_model(self, model_name: str, provider: str = "") -> None:
         self._required_model = str(model_name or "").strip() or LOCAL_MODEL

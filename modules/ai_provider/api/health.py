@@ -16,6 +16,7 @@ from modules.common.ollama_url import (
     unwrap_url as _unwrap_url,
     normalize_ollama_url as _normalize_base_url,
 )
+from modules.common.remote_server import with_key
 
 
 def _extract_model_names(data):
@@ -90,7 +91,7 @@ def get_health_router(config=None, provider="ollama", model="", *args, runtime: 
             return payload
 
         try:
-            response = requests.get(tags_url, timeout=2.0)
+            response = requests.get(tags_url, timeout=2.0, **with_key(tags_url))
             status_code = getattr(response, "status_code", None)
 
             payload["status_code"] = status_code

@@ -10,9 +10,14 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+import httpx
+
 from modules.common.time_utils import parse_hhmm
 
 logger = logging.getLogger("scheduler.runner")
+
+_CLOCK_CHECK_S = 30.0
+_LONGEST_RETRY_S = 300.0
 
 
 class Scheduler:
@@ -25,6 +30,7 @@ class Scheduler:
     ) -> None:
         self.gateway_base_url = str(gateway_base_url).rstrip("/")
         self._lock = threading.Lock()
+        self._saving = threading.Lock()  # jobs come and go in several threads; the last file has to be the newest one
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
         self._results: Dict[str, Dict[str, Any]] = {}
@@ -64,6 +70,7 @@ class Scheduler:
             "kind": kind,
             "every_s": max(0.5, float(job.get("every_s", 60.0))),
             "at": at_str,
+            "run_at": float(job["run_at"]) if job.get("run_at") else None,  # once, at this time; gone when done
             "method": str(job.get("method", "GET")).upper(),
             "url": str(job.get("url", "")).strip(),
             "path": str(job.get("path", "")).strip(),
@@ -79,23 +86,38 @@ class Scheduler:
             "initial_delay_s": max(0.0, float(job.get("initial_delay_s", 0.0))),
         }
 
+    def add_service(self, name: str, service: Any) -> None:
+        """Hand a service to the job handlers."""
+        self._services[name] = service
+
+    def service(self, name: str) -> Any:
+        return self._services.get(name)
+
     def _load_persisted_jobs(self) -> None:
         if self._persist_path is None or not self._persist_path.exists():
             return
         try:
             raw = json.loads(self._persist_path.read_text(encoding="utf-8"))
-            if isinstance(raw, list):
-                for item in raw:
-                    if isinstance(item, dict):
-                        norm = self.add_or_update_job(item, persist=False)
-                        with self._lock:
-                            self._dynamic_job_ids.add(norm["id"])
         except Exception as exc:
             logger.warning("Failed to load persisted scheduler jobs from %s: %s", self._persist_path, exc)
+            return
+        for item in raw if isinstance(raw, list) else []:
+            try:
+                norm = self.add_or_update_job(item, persist=False)
+            except Exception as exc:  # the others still count
+                logger.warning("A persisted job cannot be read (%s): %r", exc, item)
+                continue
+            with self._lock:
+                self._dynamic_job_ids.add(norm["id"])
 
     def _save_persisted_jobs(self) -> None:
         if self._persist_path is None:
             return
+        with self._saving:
+            self._write_jobs(self._persist_path)
+
+    def _write_jobs(self, path: Path) -> None:
+        """Call with ``_saving`` held."""
         with self._lock:
             dynamic = [
                 dict(self.jobs[jid])
@@ -103,14 +125,12 @@ class Scheduler:
                 if jid in self.jobs
             ]
         try:
-            self._persist_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self._persist_path.with_name(
-                f".{self._persist_path.name}.{threading.get_ident()}.tmp"
-            )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_name(f".{path.name}.tmp")
             tmp_path.write_text(json.dumps(dynamic, ensure_ascii=True, indent=2), encoding="utf-8")
-            os.replace(tmp_path, self._persist_path)
+            os.replace(tmp_path, path)
         except Exception as exc:
-            logger.warning("Failed to persist scheduler jobs to %s: %s", self._persist_path, exc)
+            logger.warning("Failed to persist scheduler jobs to %s: %s", path, exc)
 
     def _ensure_task_locked(self, job_id: str) -> None:
         if not self._running:
@@ -207,8 +227,12 @@ class Scheduler:
             was_dynamic = jid in self._dynamic_job_ids
             self._dynamic_job_ids.discard(jid)
             t = self._tasks.pop(jid, None)
+            loop = self._loop
         if t is not None:
-            t.cancel()
+            try:
+                (loop or t.get_loop()).call_soon_threadsafe(t.cancel)  # HTTP routes call this from another thread
+            except RuntimeError:
+                pass  # the loop is closed, and the task with it
         if existed and was_dynamic:
             self._save_persisted_jobs()
         return existed
@@ -216,18 +240,35 @@ class Scheduler:
     async def run_once(self, job_id: str) -> Dict[str, Any]:
         jid = str(job_id).strip()
         with self._lock:
-            job = dict(self.jobs.get(jid, {})) if jid in self.jobs else None
-            if job is not None and self._inflight.get(jid):
-                return {"ok": False, "error": "job_in_flight", "id": jid}
-            if job is not None:
-                self._inflight[jid] = True
-        if not job:
+            job = dict(self.jobs[jid]) if jid in self.jobs else None
+        if job is None:
             return {"ok": False, "error": "job_not_found", "id": jid}
+        return await self._run_alone(job)
+
+    async def _run_alone(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Run a job unless it is running already."""
+        jid = job["id"]
+        with self._lock:
+            if self._inflight.get(jid):
+                return {"ok": False, "error": "job_in_flight", "id": jid}
+            self._inflight[jid] = True
         try:
             return await self._execute_job(job)
         finally:
             with self._lock:
-                self._inflight[jid] = False
+                self._inflight.pop(jid, None)
+
+    async def _run_when_due(self, job: Dict[str, Any]) -> bool:
+        """One turn of a job that happens once: wait, or do it. True when it is done and forgotten."""
+        late_s = time.time() - job["run_at"]
+        if late_s < 0:
+            await asyncio.sleep(min(_CLOCK_CHECK_S, -late_s))  # in steps: the clock may still be set after the start
+            return False
+        if (await self._run_alone(job)).get("ok"):
+            self.remove_job(job["id"])
+            return True
+        await asyncio.sleep(max(job["retry_delay_s"], min(_LONGEST_RETRY_S, late_s / 4)))
+        return False
 
     @staticmethod
     def _seconds_until_next_hhmm(hh: int, mm: int, now: Optional[datetime] = None) -> float:
@@ -253,6 +294,10 @@ class Scheduler:
             if not bool(job.get("enabled", True)):
                 await asyncio.sleep(max(0.5, float(job.get("every_s", 60.0))))
                 continue
+            if job["run_at"] is not None:
+                if await self._run_when_due(job):
+                    break
+                continue
 
             at_spec = job.get("at")
             if isinstance(at_spec, str) and at_spec:
@@ -269,18 +314,7 @@ class Scheduler:
             # Deadline-based pacing: the interval targets fixed wall-clock
             # spacing regardless of execution duration (no drift, R60).
             started_at = time.monotonic()
-            skipped = False
-            with self._lock:
-                if self._inflight.get(job_id):
-                    skipped = True
-                else:
-                    self._inflight[job_id] = True
-            try:
-                if not skipped:
-                    await self._execute_job(job)
-            finally:
-                with self._lock:
-                    self._inflight[job_id] = False
+            await self._run_alone(job)
 
             if isinstance(at_spec, str) and at_spec:
                 await asyncio.sleep(1.0)
@@ -297,6 +331,13 @@ class Scheduler:
             return path
         return f"{self.gateway_base_url}/{path.lstrip('/')}"
 
+    def _http(self) -> httpx.AsyncClient:
+        """The one client all jobs share."""
+        with self._lock:
+            if self._http_client is None:
+                self._http_client = httpx.AsyncClient()
+            return self._http_client
+
     async def _request_http(
         self,
         method: str,
@@ -305,18 +346,9 @@ class Scheduler:
         params: Dict[str, Any] | None,
         payload: Dict[str, Any] | None,
     ) -> Dict[str, Any]:
-        try:
-            import httpx  # type: ignore
-        except Exception:
-            return {"ok": False, "error": "httpx_not_installed"}
-
         t0 = time.perf_counter()
         try:
-            with self._lock:
-                client = self._http_client
-                if client is None:
-                    client = httpx.AsyncClient()
-                    self._http_client = client
+            client = self._http()
             resp = await client.request(method, url, params=params, json=payload, timeout=timeout_s)
             latency_ms = int((time.perf_counter() - t0) * 1000)
             body: Any
@@ -383,6 +415,7 @@ class Scheduler:
 
         services: Dict[str, Any] = {
             "gateway_base_url": self.gateway_base_url,
+            **({"http_client": self._http()} if kind == "http" else {}),
             **self._services,
         }
 
@@ -450,7 +483,7 @@ class Scheduler:
             payload = {"type": str(job.get("event", "scheduler.tick"))}
             return await self._request_http("POST", _gateway("/interactions/event"), timeout_s, None, payload)
         elif kind == "diagnostics":
-            return await self._request_http("POST", _gateway("/diagnostics/run"), timeout_s, None, None)
+            return await self._request_http("POST", _gateway("/diagnostics/run"), timeout_s, {"heal": "false"}, None)
         elif kind == "state_set":
             payload = (
                 job.get("json")

@@ -30,7 +30,8 @@ def get_router(runner: EarRunner) -> APIRouter:
         return {
             "ok": runner.is_healthy(),
             "backend": runner.backend_name,
-            "error": runner.last_error,
+            "simulated": runner.simulated,
+            "error": runner.last_error or runner.simulated_because or None,
         }
 
     @r.get("/status", tags=["piservo"], summary="Status")

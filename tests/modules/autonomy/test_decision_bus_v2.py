@@ -39,7 +39,8 @@ def test_decision_bus_v2_prompt_injection_and_plan_handling():
         "agentic": {"enabled": True},
     }
     brain = AutonomyBrain(cfg)
-    brain.scene_register.update_person("owner_bob", region="center", distance_m=1.2)
+    view = {"available": True, "text": "Kamerada 1 kişi var. Emir, tam karşıda.", "context": {}}
+    brain._get_cached_visual_context = lambda *_a: view
     brain.scene_register.update_motion_energy({"top_left": 0.9})
 
     mock_agent = MagicMock()
@@ -60,8 +61,7 @@ def test_decision_bus_v2_prompt_injection_and_plan_handling():
         # Verify prompt received scene context
         assert mock_agent.step.called
         sent_prompt = mock_agent.step.call_args[0][0]
-        assert "Environment (Peripheral Vision):" in sent_prompt
-        assert "owner_bob" in sent_prompt
+        assert "Environment:\nKamerada 1 kişi var. Emir, tam karşıda. Hareketli bölgeler: sol-üst." in sent_prompt
 
         # Verify behavior composer executed plan
         mock_exec.assert_called_once()

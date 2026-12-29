@@ -11,19 +11,27 @@ import inspect
 import json
 import logging
 import threading
+import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from .display_tools import DisplayToolsMixin
+from .find_tools import FindToolsMixin
+from .forget_tools import ForgetToolsMixin
 from .hardware_tools import HardwareToolsMixin
 from .http_client import HttpClient
 from .motion_tools import MotionToolsMixin
 from .persona_tools import PersonaToolsMixin
+from .reminder_tools import ReminderToolsMixin
 from .social_tools import SocialToolsMixin
 from .tool_schemas import get_all_tool_definitions
 from .vision_tools import VisionToolsMixin
+from .voice_tools import VoiceToolsMixin
+from .weather_tools import WeatherToolsMixin
 from .web_tools import WebToolsMixin
 
 logger = logging.getLogger("agent.tools")
+
+_OTHER_WORDS = {"name": ("subject", "person", "person_name")}  # a small model mixes up the words of two tools
 
 
 def _validate_param_type(val: Any, expected: str, arg_name: str) -> None:
@@ -42,7 +50,10 @@ def _validate_param_type(val: Any, expected: str, arg_name: str) -> None:
         raise ValueError(f"argument '{arg_name}' must be array")
 
 
-class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, HardwareToolsMixin, DisplayToolsMixin, WebToolsMixin, PersonaToolsMixin):
+class ToolRegistry(
+    MotionToolsMixin, VisionToolsMixin, FindToolsMixin, SocialToolsMixin, ReminderToolsMixin, HardwareToolsMixin,
+    ForgetToolsMixin, VoiceToolsMixin, WeatherToolsMixin, DisplayToolsMixin, WebToolsMixin, PersonaToolsMixin,
+):
     """
     Registers Python functions as native tools for the LLM.
     Provides JSON schemas for Ollama, validates tool arguments, and bridges connected MCP tools.
@@ -77,7 +88,10 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
         localize_speech_fn: Optional[Callable[[str, str], Tuple[str, str]]] = None,
         persona_manager: Any = None,
         apply_persona_fn: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        settings: Optional[Mapping[str, Any]] = None,
     ):
+        self.settings: Dict[str, Any] = dict(settings or {})  # the section `agent` of agent.yaml
+        self.also_forgets: List[Any] = []
         self.client = client
         self.memory = memory
         self.slam = slam
@@ -113,9 +127,6 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
         self._tool_metrics: Dict[str, Dict[str, int]] = {}
 
         self._register_all()
-
-    def attach_mcp_client(self, mcp_client: Any) -> None:
-        self.mcp_client = mcp_client
 
     def close(self) -> None:
         self._http.close()
@@ -221,8 +232,11 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
         required = params.get("required") if isinstance(params.get("required"), list) else []
 
         for req_name in required:
-            if req_name not in raw_dict or raw_dict[req_name] is None:
-                raise ValueError(f"missing required argument '{req_name}'")
+            if raw_dict.get(req_name) is None:
+                meant = next((word for word in _OTHER_WORDS.get(req_name, ()) if word not in props and raw_dict.get(word)), None)
+                if meant is None:
+                    raise ValueError(f"missing required argument '{req_name}'")
+                raw_dict[req_name] = raw_dict.pop(meant)
 
         filtered: Dict[str, Any] = {}
         dropped: List[str] = []
@@ -398,10 +412,13 @@ class ToolRegistry(MotionToolsMixin, VisionToolsMixin, SocialToolsMixin, Hardwar
                 return f"Error executing {tool_name}: vision arbiter busy"
             vision_held = tool_name in self._VLM_TOOL_NAMES
             logger.info("LLM called tool: %s(%s)", tool_name, validated_kwargs)
+            started = time.monotonic()
             result = func(**validated_kwargs)
             result_str = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
             timed_out = self._looks_like_timeout(result_str)
             failed = result_str.lower().startswith("error") or timed_out
+            took_ms = (time.monotonic() - started) * 1000.0
+            logger.info("Tool %s took %d ms%s", tool_name, took_ms, " and failed" if failed else "")
             self._record_metric(tool_name, ok=not failed, timed_out=timed_out)
             self._emit_status(
                 {

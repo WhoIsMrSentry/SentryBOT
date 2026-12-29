@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import threading
 import time
 import types
@@ -119,13 +118,7 @@ def test_vision_availability_uses_ttl_cache_and_session():
 # model_asset_truth manifest sync & replacement
 # ---------------------------------------------------------------------------
 
-def test_model_asset_truth_manifest_sync_and_authoritative_override(tmp_path: Path):
-    assert model_asset_truth.DEFAULT_MANIFEST["python_modules"]["piper"]["required"] is False
-    assert "cv2" in model_asset_truth.DEFAULT_MANIFEST["python_modules"]
-    assert "fastapi" in model_asset_truth.DEFAULT_MANIFEST["python_modules"]
-    assert "uvicorn" in model_asset_truth.DEFAULT_MANIFEST["python_modules"]
-    assert "rpicam-hello" in model_asset_truth.DEFAULT_MANIFEST["commands"]
-
+def test_the_list_of_what_the_robot_needs_is_one_file(tmp_path: Path):
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir(parents=True)
     (cfg_dir / "model_assets.json").write_text(
@@ -133,9 +126,9 @@ def test_model_asset_truth_manifest_sync_and_authoritative_override(tmp_path: Pa
         encoding="utf-8",
     )
     loaded = model_asset_truth._load_manifest(tmp_path)
-    assert loaded["assets"] == {}
-    assert list(loaded["python_modules"].keys()) == ["json"]
-    assert loaded["commands"] == {}
+    assert list(loaded["python_modules"]) == ["json"]
+    assert not loaded["assets"] and not loaded["commands"] and not loaded["system_python_modules"]
+    assert model_asset_truth.collect_asset_truth(tmp_path)["ok"]
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +312,7 @@ def test_http_client_close_all_clients():
 # job_types sync/async registry, HTTP session reuse & StateSetHandler
 # ---------------------------------------------------------------------------
 
-def test_job_registry_and_handlers(monkeypatch):
+def test_job_registry_and_handlers():
     assert get_job_registry() is asyncio.run(get_job_registry_async())
 
     class _SyncStateStore:
@@ -338,47 +331,45 @@ def test_job_registry_and_handlers(monkeypatch):
     assert out["set"] is True
     assert store.items["mood"] == "happy"
 
-    class _FakeResp:
-        status = 200
-        headers = {"Content-Type": "application/json"}
+    calls = []
 
-        async def json(self):
-            return {"ok": True}
+    def answer(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        return httpx.Response(200, json={"ok": True})
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    class _FakeSession:
-        def __init__(self):
-            self.calls = []
-            self.closed = False
-
-        def request(self, method, url, **kwargs):
-            self.calls.append((method, url))
-            return _FakeResp()
-
-        async def close(self):
-            self.closed = True
-
-    fake_aiohttp = types.SimpleNamespace(
-        ClientTimeout=lambda total: total,
-        ClientSession=MagicMock(side_effect=AssertionError("should reuse injected session")),
-    )
-    monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
-
-    session = _FakeSession()
+    shared = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     http_ctx = JobContext(
         JobDefinition(id="j2", kind="http", params={"path": "/health", "method": "get"}),
-        {"gateway_base_url": "http://127.0.0.1:8080/", "_aiohttp_session": session},
+        {"gateway_base_url": "http://127.0.0.1:8080/", "http_client": shared},
     )
     http_res = asyncio.run(HTTPJobHandler().execute(http_ctx))
     assert http_res["status"] == 200
     assert http_res["json"] == {"ok": True}
-    assert session.calls == [("GET", "http://127.0.0.1:8080/health")]
-    assert session.closed is False
+    assert calls == [("GET", "http://127.0.0.1:8080/health")]
+    assert shared.is_closed is False
+
+
+def test_the_job_handlers_fit_the_real_services():
+    said, events = [], []
+    services = {
+        "speak": types.SimpleNamespace(speak=lambda text, **how: said.append((text, how)) or {"ok": True}),
+        "interactions": types.SimpleNamespace(push_event=lambda *event: events.append(event)),
+        "diagnostics": {},  # the gateway only knows its route
+    }
+
+    def run(kind, **params):
+        context = JobContext(JobDefinition(id="j", kind=kind, params=params), services)
+        return asyncio.run(get_job_registry().get(kind).execute(context))
+
+    run("speak", text="Merhaba", language="tr")
+    run("interaction_event", type="autonomy.wake")
+    assert said == [("Merhaba", {"language": "tr"})] and events == [("autonomy.wake", {})]
+    with pytest.raises(RuntimeError, match="not available"):  # then the scheduler asks the gateway
+        run("diagnostics")
+
+    services["speak"].speak = lambda *_a, **_k: {"ok": True, "skipped": True}
+    with pytest.raises(RuntimeError, match="nothing was said"):
+        run("speak", text="Merhaba")
 
 
 # ---------------------------------------------------------------------------

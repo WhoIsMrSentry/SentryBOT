@@ -38,7 +38,7 @@ def test_sensor_loop_skips_hardware_in_pc_mode(monkeypatch):
     monkeypatch.setenv("SENTRYBOT_PC_TEST", "1")
     world = World()
     client = Client()
-    loop = SensorFeedbackLoop(world, client=client, hardware_interval_s=0.2, vision_results_interval_s=0.2, visual_context_interval_s=0.2)
+    loop = SensorFeedbackLoop(world, client=client, hardware_interval_s=0.2, visual_context_interval_s=0.2)
     assert loop.pc_test is True
     updates = loop._read_hardware()
     assert updates == {}

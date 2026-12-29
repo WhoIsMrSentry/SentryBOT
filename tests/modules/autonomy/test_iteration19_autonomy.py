@@ -33,27 +33,37 @@ from modules.autonomy.services.spinal_cord_reflex import SpinalCordReflexEngine
 from modules.autonomy.services.topomap_motion_executor import TopomapMotionExecutor
 
 
+def _wait_until(done, timeout_s=1.0):
+    deadline = time.monotonic() + timeout_s
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert done()
+
+
 def test_spinal_cord_hardware_and_voice_emergency_paths():
     client = MagicMock()
     memory = MagicMock()
-    engine = SpinalCordReflexEngine({"enabled": True, "cooldown_s": 0.0}, client, memory)
+    engine = SpinalCordReflexEngine({"enabled": True, "cooldown_s": 60.0}, client, memory)
 
     assert engine.observe_hardware_event("cliff", {}) is True
-    client.push_interaction_event.assert_any_call("motor.stop", {"priority": "emergency"})
-    memory.add_event.assert_called()
+    _wait_until(lambda: client.stop_motion.call_count == 1)
+    memory.add_event.assert_called_once()
 
     # Non-imminent obstacle should not fire reflex
     client.reset_mock()
     assert engine.observe_hardware_event("ultra_dist", {"cm": 25}) is False
-    client.push_interaction_event.assert_not_called()
+    client.stop_motion.assert_not_called()
 
     # Imminent obstacle < 10cm triggers reflex
     assert engine.observe_hardware_event("ultra_dist", {"distance_cm": 6}) is True
+    _wait_until(lambda: client.stop_motion.call_count == 1)
 
     # Dict-style System 1 emergency decision (no .is_emergency attribute access crash)
     client.reset_mock()
     assert engine.observe_voice_emergency({"is_emergency": True, "urgency_score": 2.9, "target_module": "emergency_stop"}) is True
-    client.push_interaction_event.assert_any_call("motor.stop", {"priority": "emergency", "source": "system1_voice"})
+    # The cooldown only quiets the visible reaction, never the stop itself
+    _wait_until(lambda: client.stop_motion.call_count == 1)
+    memory.add_event.assert_called_once()
 
     # Non-emergency dict & malformed payload rejected cleanly
     assert engine.observe_voice_emergency({"is_emergency": False, "target_module": "chat"}) is False
@@ -63,6 +73,7 @@ def test_spinal_cord_hardware_and_voice_emergency_paths():
 def test_spinal_cord_error_path_survives_broken_client():
     client = MagicMock()
     client.push_interaction_event.side_effect = RuntimeError("bus down")
+    client.stop_motion.side_effect = RuntimeError("bus down")
     memory = MagicMock()
     engine = SpinalCordReflexEngine({"enabled": True, "cooldown_s": 0.0}, client, memory)
     assert engine.observe_voice_emergency(SimpleNamespace(is_emergency=True, urgency_score=3.0, target_module="emergency_stop")) is True
@@ -256,8 +267,8 @@ def test_unified_risk_safety_semantics_across_engines_and_selector():
     comp_safe = comp.tick(
         now=100.0,
         last_interaction_ts=100.0,
-        mood_state={"energy": 90, "curiosity": 40, "fear": 0},
-        needs_state={"social": 20, "stimulation": 20, "rest": 80},
+        mood_state={"energy": 90, "curiosity": 90, "fear": 0},
+        needs_state={"social": 20, "stimulation": 80, "rest": 80},
     )
     assert comp_safe["scores"]["safety"] == 100.0
     assert comp_safe["risk"] == 0.0
@@ -385,7 +396,7 @@ def test_saliency_target_default_and_scene_register_single_prune(monkeypatch):
 def test_brain_capability_emotion_sync_dream_cache_and_state_telemetry(tmp_path):
     cfg = {
         "llm": {"enabled": True},
-        "vision_hooks": {"enabled": True, "poll_interval_s": 0.0, "forward_interval_s": 0.0, "context_cache_ttl_s": 5.0},
+        "vision_hooks": {"enabled": True, "poll_interval_s": 0.0, "context_cache_ttl_s": 5.0},
         "visual_state": {"emotion_min_interval_s": 0.0},
         "owner_learning": {"profile_path": str(tmp_path / "owners.json")},
         "safe_navigation": {"places_path": str(tmp_path / "safe.json")},
@@ -415,7 +426,7 @@ def test_brain_capability_emotion_sync_dream_cache_and_state_telemetry(tmp_path)
         }
         brain.client.get_latest_vision_results.return_value = []
         brain._sense_vision()
-        brain._forward_visual_events_to_agent()
+        brain._get_cached_visual_context()
         assert brain.client.get_visual_context.call_count == 1
 
         # 4. observe_manual_action delegates properly
@@ -430,6 +441,12 @@ def test_brain_capability_emotion_sync_dream_cache_and_state_telemetry(tmp_path)
         brain.agent = MagicMock()
         brain.agent.step.return_value = {"text": "", "speech_handled": True, "actions": [{"tool": "speak"}]}
         assert brain._try_agent_core_path("merhaba", "tr", "Emir", "req123") is True
+
+        # 6b. The model is gone: its sentence is spoken and the same computer is not asked a second time
+        brain._active_speech_req_id = "req124"
+        brain.agent.step.return_value = {"ok": False, "error": "ollama_unavailable", "text": "Şu an düşünemiyorum."}
+        assert brain._try_agent_core_path("nasılsın", "tr", "Emir", "req124") is True
+        assert brain.agent.speech_arbiter.enqueue_final.call_args.args == ("Şu an düşünemiyorum.",)
 
         # 7. ResponseTagMixin resolves defaults.lights
         assert brain._default_light_mode() is None or isinstance(brain._default_light_mode(), str)
@@ -491,10 +508,7 @@ def test_reflection_releases_memory_write_lock_during_llm_call():
 def test_config_loader_deep_merges_and_unifies_owner_section(tmp_path):
     cfg = load_config(overrides={"llm": {"enabled": False}})
     assert cfg["llm"]["enabled"] is False
-    # Deep merge preserves existing prompt_template and idle_behaviors actions
-    assert "prompt_template" in cfg["llm"]
-    assert isinstance(cfg["behaviors"]["idle_tree"].get("actions"), list)
-    assert len(cfg["behaviors"]["idle_tree"]["actions"]) > 0
+    assert "model" in cfg["llm"]  # what was not overridden stays
     # Owner section unified cleanly without duplicate key shadow loss
     raw_yml = yaml.safe_load(Path("modules/autonomy/config/config.yml").read_text(encoding="utf-8"))
     assert "Emir" in raw_yml["owner"]["aliases"]

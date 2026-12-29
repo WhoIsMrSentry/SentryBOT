@@ -1,11 +1,24 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import re
 import threading
+import time
+from concurrent.futures import Future
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, Iterator, Optional
 
+import numpy as np
+
+from modules.voice.speech.services.caller import Caller, CallerConfig
+from modules.voice.speech.services.listening import Listening, ListeningConfig
+from modules.voice.speech.services.local_stt import LANGUAGE as LOCAL_LANGUAGE, LocalConfig, LocalStt, LocalText
 from modules.voice.speech.services.turn_taking import DynamicTurnTakingEngine
+from modules.voice.speech.services.turn_text import is_urgent
+from modules.voice.speech.services.names import Names
+from modules.voice.speech.services.second_opinion import SecondOpinion
+from modules.voice.speech.services.voice_activity import VoiceActivity
+from modules.voice.speech.services.wake_phrase import after_the_wakeword, without_the_tail, without_the_wakeword
 
 logger = logging.getLogger("speech.recognizer")
 
@@ -21,6 +34,8 @@ class RecognitionResult:
     is_final: bool
     confidence: Optional[float] = None
     language: Optional[str] = None
+    ended_at: float = 0.0  # wall time at which the speaker fell silent
+    pcm: bytes = b""  # the sound this text was read from
 
 
 @dataclass
@@ -28,88 +43,187 @@ class RecognizerConfig:
     language: str = "tr"
     samplerate: int = 16000
     channels: int = 1
-    vad_enabled: bool = False
-    vad_aggressiveness: int = 2
-    vad_hangover_ms: int = 400
-    min_utterance_sec: float = 0.5
-    max_utterance_sec: float = 15.0
     silence_threshold: float = 130.0
     dual_decode_languages: tuple[str, ...] = ("tr", "en")
+    second_language_grace_s: float = 0.4
+
+# The local model drops an "h" and guesses at the word before: "hemen dur" comes out as "emen dur", "temel dur",
+# and "robot dur" as "robottur".
+_STOP = re.compile(r"(?:\w+ ){0,2}d[uü]r|robot[td]ur")
+
+
+def _section(cfg: Dict[str, Any], key: str) -> Dict[str, Any]:
+    value = cfg.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _languages(cfg: Dict[str, Any]) -> tuple[str, ...]:
+    raw = cfg.get("dual_decode_languages")
+    names = [str(x).split("-", 1)[0].lower() for x in raw if str(x).strip()] if isinstance(raw, (list, tuple)) else []
+    return tuple(names) or ("tr", "en")
 
 
 class Recognizer:
-    """SpeechRecognizer using online SpeechRecognition backend + DynamicTurnTakingEngine."""
+    """Finds sentences in a stream of sound and turns them into text: with the local model when that is sure of
+    what it heard, else with the online service, and with the local one again when the network has no answer."""
 
     def __init__(
         self,
         cfg: Optional[Dict[str, Any]] = None,
         *,
         on_turn_cue: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_partial: Optional[Callable[[RecognitionResult], None]] = None,
         should_suppress_speech_fn: Optional[Callable[[], bool]] = None,
+        is_addressed: Callable[[], bool] = lambda: True,
+        on_called: Optional[Callable[[], None]] = None,
     ):
+        """`is_addressed` tells whether what is said now is meant for the robot. If not, nothing is sent to the
+        network, and `on_called` is told when the text begins with the wake word all the same."""
         cfg = cfg or {}
-        vad_cfg = cfg.get("vad", {}) if isinstance(cfg.get("vad"), dict) else {}
-        dual_langs = cfg.get("dual_decode_languages")
-        if isinstance(dual_langs, (list, tuple)) and dual_langs:
-            lang_tuple = tuple(str(l).split("-", 1)[0].lower() for l in dual_langs if str(l).strip())
-        else:
-            lang_tuple = ("tr", "en")
-
         self.cfg = RecognizerConfig(
             language=str(cfg.get("language") or cfg.get("source_language") or "tr"),
             samplerate=int(cfg.get("samplerate", 16000)),
             channels=max(1, int(cfg.get("channels", 1))),
-            vad_enabled=bool(vad_cfg.get("enabled", False)),
-            vad_aggressiveness=int(vad_cfg.get("aggressiveness", 2)),
-            vad_hangover_ms=int(vad_cfg.get("hangover_ms", 400)),
-            min_utterance_sec=float(cfg.get("min_utterance_sec", 0.5)),
-            max_utterance_sec=float(cfg.get("max_utterance_sec", 15.0)),
             silence_threshold=float(cfg.get("silence_threshold", 130.0)),
-            dual_decode_languages=lang_tuple,
+            dual_decode_languages=_languages(cfg),
+            second_language_grace_s=float(cfg.get("second_language_grace_s", 0.4)),
         )
+        turn = _section(cfg, "turn")
+        self._listening_cfg = ListeningConfig(
+            samplerate=self.cfg.samplerate,
+            notice_after_s=max(0.0, float(cfg.get("min_speech_sec", 0.15))),
+            min_utterance_s=float(cfg.get("min_utterance_sec", 0.5)),
+            max_utterance_s=float(cfg.get("max_utterance_sec", 15.0)),
+            complete_pause_s=float(turn.get("complete_pause_s", 0.6)),
+            unfinished_pause_s=float(turn.get("unfinished_pause_s", 1.4)),
+            same_words_s=float(turn.get("same_words_s", 1.2)),
+            first_look_s=float(turn.get("first_look_s", 2.5)),
+        )
+        self._vad_cfg = _section(cfg, "vad")
+        self.local = LocalStt(LocalConfig.read(cfg.get("local")), language=self.cfg.language)
+        self._online_rests_until = 0.0
         self._sr_recognizer = sr.Recognizer() if sr is not None else None
         if self._sr_recognizer is not None and getattr(self._sr_recognizer, "operation_timeout", None) is None:
             self._sr_recognizer.operation_timeout = 6.0
         self._on_turn_cue = on_turn_cue
+        self._on_partial = on_partial
         self._should_suppress_speech_fn = should_suppress_speech_fn
+        self._is_addressed, self._on_called = is_addressed, on_called
+        self._names = Names(cfg.get("misheard_names"), cfg.get("misheard_beside"))
+        self._begins_with_wakeword = False  # the sentence being heard, wake word included
         self._reset_event = threading.Event()
         self._pending_drop_sec = 0.0
+        self._called_ago_s: Optional[float] = None
+        self.caller = Caller(CallerConfig.read(cfg.get("caller")))
+        self.voice_detector = ""  # known once it listens: silero or energy
+        # Its "turn completed" only means "quiet long enough to look at the words"; the words decide.
         self._turn_engine = DynamicTurnTakingEngine(
-            min_speech_duration_s=max(0.25, self.cfg.min_utterance_sec * 0.7),
-            end_of_turn_silence_s=max(0.35, self.cfg.vad_hangover_ms / 1000.0),
-            max_turn_timeout_s=max(2.0, self.cfg.max_utterance_sec),
+            min_speech_duration_s=self._listening_cfg.notice_after_s,
+            end_of_turn_silence_s=max(0.2, float(self._vad_cfg.get("hangover_ms", 300)) / 1000.0),
+            max_turn_timeout_s=max(2.0, self._listening_cfg.max_utterance_s),
         )
 
-    def request_reset(self, *, drop_sec: float = 0.18) -> None:
-        """Clear any buffered pre-wakeword audio on the next capture frame."""
+    def request_reset(self, *, drop_sec: float = 0.18, called_ago_s: Optional[float] = None) -> None:
+        """Clear any buffered pre-wakeword audio on the next capture frame. `called_ago_s`: how much of the sound
+        given so far came after the wake word."""
         self._pending_drop_sec = max(0.0, float(drop_sec))
+        self._called_ago_s = called_ago_s
         self._reset_event.set()
 
     def status(self) -> dict[str, Any]:
         """Check speech recognition backend readiness."""
         sr_available = sr is not None
+        ready = sr_available or not self.local.problem
         return {
-            "ok": sr_available,
+            "ok": ready,
             "engine": "speech_recognition",
             "language": self.cfg.language,
             "sr_available": sr_available,
-            "error": "" if sr_available else "speech_recognition package unavailable",
+            "local": self.local.state(),
+            "voice_detector": self.voice_detector,
+            "error": "" if ready else "speech_recognition package unavailable",
         }
 
     def is_available(self) -> bool:
         return bool(self.status().get("ok"))
 
     def _ensure_model(self) -> None:
-        if sr is None:
+        if sr is None and self.local.problem:
             raise RuntimeError(
                 "SpeechRecognition is not available. Install with 'pip install SpeechRecognition'."
             )
 
-    def recognize_pcm(self, pcm: bytes) -> tuple[str, str]:
-        """Transcribe mono PCM16 utterance buffer. Returns (text, lang)."""
+    def _understand(self, pcm: bytes, heard: "Optional[Future[LocalText]]") -> tuple[str, str]:
+        if not self._is_addressed():
+            text = self._overhear(heard)
+            if text is not None:
+                return text, LOCAL_LANGUAGE
+        text, language = self._read(pcm, heard)
+        if self._begins_with_wakeword:
+            return without_the_wakeword(text), language
+        return (without_the_tail(text) if language == LOCAL_LANGUAGE else text), language
+
+    def _overhear(self, heard: "Optional[Future[LocalText]]") -> Optional[str]:
+        """Nobody called the robot, so the sound stays here and most of it is no text at all. Only the stop word
+        counts, and a wake word that the detector missed: then the answer is None, and the sentence is read."""
+        text = self._own_text(heard, self.local.cfg.online_patience_s).text
+        if _STOP.fullmatch(text) or is_urgent(text):
+            return "dur" if _STOP.fullmatch(text) else text
+        command = after_the_wakeword(text)
+        if command is None or self._on_called is None:
+            logger.debug("Not meant for the robot, %d letters", len(text))
+            return ""
+        logger.info("The wake word was missed by the detector but is in the text: %r", text)
+        self._begins_with_wakeword = True
+        self._on_called()
+        return None if command else ""
+
+    def _read(self, pcm: bytes, heard: "Optional[Future[LocalText]]") -> tuple[str, str]:
+        logger.info("Transcribing captured speech (~%.1fs)...", len(pcm) / (2.0 * self.cfg.samplerate))
+        cfg = self.local.cfg
+        own = self._own_text(heard, cfg.head_start_s)
+        if _STOP.fullmatch(own.text):
+            return "dur", LOCAL_LANGUAGE
+        if own.confidence >= cfg.sure or is_urgent(own.text):
+            return own.text, LOCAL_LANGUAGE
+        usable = own.confidence >= cfg.usable
+        if usable and time.monotonic() < self._online_rests_until:
+            return own.text, LOCAL_LANGUAGE
+        text, language = self._online_text(pcm, cfg.online_patience_s if usable else None, heard)
+        if text:
+            return text, language
+        own = self._own_text(heard, cfg.online_patience_s)
+        return (own.text, LOCAL_LANGUAGE) if own.confidence >= cfg.usable else ("", language)
+
+    @staticmethod
+    def _own_text(heard: "Optional[Future[LocalText]]", wait_s: float) -> LocalText:
+        try:
+            return heard.result(timeout=wait_s) if heard is not None else LocalText()
+        except Exception as exc:
+            logger.debug("local text not there: %r", exc)
+            return LocalText()
+
+    def _online_text(
+        self, pcm: bytes, patience_s: Optional[float], heard: "Optional[Future[LocalText]]"
+    ) -> tuple[str, str]:
+        extra: Dict[str, Any] = {}
+        if heard is not None:
+            extra["opinion"] = SecondOpinion(lambda: self._own_text(heard, 0.0), self.local.cfg)
+        if patience_s is None:
+            return self.recognize_pcm(pcm, **extra)
+        began = time.monotonic()
+        text, language = self.recognize_pcm(pcm, timeout_s=patience_s, **extra)
+        if not text and time.monotonic() - began >= 0.9 * patience_s:
+            logger.info("Online recognition is too slow; the local text is used for %.0fs", self.local.cfg.online_rest_s)
+            self._online_rests_until = time.monotonic() + self.local.cfg.online_rest_s
+        return text, language
+
+    def recognize_pcm(
+        self, pcm: bytes, timeout_s: float = 7.5, opinion: Optional[SecondOpinion] = None
+    ) -> tuple[str, str]:
+        """Transcribe a mono PCM16 utterance online. Returns (text, lang)."""
         if not pcm or len(pcm) < 1600:
             return "", self.cfg.language
-        self._ensure_model()
         from modules.voice.speech.services.online_stt import transcribe_google_multilang
 
         langs = [self.cfg.language] + [l for l in self.cfg.dual_decode_languages if l != self.cfg.language]
@@ -118,134 +232,92 @@ class Recognizer:
             samplerate=self.cfg.samplerate,
             languages=langs,
             default_lang=self.cfg.language,
+            timeout_s=timeout_s,
+            grace_s=self.cfg.second_language_grace_s,
+            opinion=opinion,
         )
         return text, lang
 
     def run(self, stream: Iterable[bytes]) -> Iterator[RecognitionResult]:
-        """Process streaming audio chunks and yield recognition results."""
+        """Read sound frames and yield finished sentences; the microphone is never kept waiting for a text."""
         self._ensure_model()
-        import numpy as np
+        voice = VoiceActivity(self._vad_cfg, samplerate=self.cfg.samplerate, threshold=self.cfg.silence_threshold)
+        self.voice_detector = voice.engine
+        logger.info("Listening; voices are told apart by %s", voice.engine)
+        turns = self._turn_engine
+        turns.min_speech_duration_s = voice.shortest_speech_s(turns.min_speech_duration_s)
+        self.local.prepare()
+        session = Listening(
+            self._listening_cfg,
+            turns,
+            self._understand,
+            cue=self._cue,
+            on_partial=self._partial,
+            open_reader=self.local.open,
+            caller=self.caller,
+        )
+        try:
+            for chunk in stream:
+                samples = self._mono(chunk)
+                if not samples.size:
+                    continue
+                if self._reset_event.is_set():
+                    self._reset_event.clear()
+                    self._begins_with_wakeword = False
+                    if self._called_ago_s is not None:
+                        self.caller.call(self._called_ago_s)
+                    session.start_over(self._pending_drop_sec)
+                elif self.caller.called and not self._is_addressed():
+                    self.caller.leave()
+                loudness = float(np.mean(np.abs(samples.astype(np.int32))))
+                echo = self._hears_itself()
+                session.hear(samples.tobytes(), loudness, voice.hears_voice(samples, loudness) and not echo, echo)
+                yield from map(self._result, session.sentences())
+            yield from map(self._result, session.finish())
+        finally:
+            session.close()
 
-        buffer = bytearray()
-        bytes_per_sec = max(1, self.cfg.samplerate * 2)  # 16-bit mono PCM
-        min_bytes = int(self.cfg.min_utterance_sec * bytes_per_sec)
-        max_bytes = int(self.cfg.max_utterance_sec * bytes_per_sec)
-        preroll_bytes = int(0.35 * bytes_per_sec)  # 350ms rolling pre-roll buffer
-        silence_threshold = float(getattr(self.cfg, "silence_threshold", 130.0) or 130.0)
-        has_spoken = False
-        audio_clock = 0.0
-        discard_until_clock = 0.0
-        self._turn_engine.start_listening(current_time_s=audio_clock)
+    def _mono(self, chunk: bytes) -> np.ndarray:
+        samples = np.frombuffer(chunk[: len(chunk) - len(chunk) % 2], dtype="<i2")
+        if self.cfg.channels == 2 and samples.size % 2 == 0:
+            return samples.reshape(-1, 2).mean(axis=1).astype("<i2")
+        return samples
 
-        for chunk in stream:
-            if not chunk:
-                continue
+    def _hears_itself(self) -> bool:
+        if self._should_suppress_speech_fn is None:
+            return False
+        try:
+            return bool(self._should_suppress_speech_fn())
+        except Exception:
+            return False
 
-            mono_chunk = chunk
-            energy = 0.0
-            if len(chunk) >= 2:
-                try:
-                    samples = np.frombuffer(chunk, dtype=np.int16)
-                    if len(samples) > 0:
-                        if self.cfg.channels == 2 and len(samples) % 2 == 0:
-                            stereo = samples.reshape(-1, 2)
-                            mono_samples = stereo.mean(axis=1).astype(np.int16)
-                            mono_chunk = mono_samples.tobytes()
-                            energy = float(np.mean(np.abs(mono_samples)))
-                        else:
-                            energy = float(np.mean(np.abs(samples)))
-                except Exception:
-                    pass
+    def _cue(self, cue: Dict[str, Any]) -> None:
+        if self._on_turn_cue is None:
+            return
+        try:
+            self._on_turn_cue(cue)
+        except Exception as exc:
+            logger.debug("turn cue failed: %s", exc)
 
-            chunk_dt = max(0.005, len(mono_chunk) / float(bytes_per_sec))
-            frame_start_clock = audio_clock
-            audio_clock += chunk_dt
+    def _partial(self, text: str, language: str) -> None:
+        if self._on_partial is None:
+            return
+        try:
+            self._on_partial(RecognitionResult(text=self._names.restore(text), is_final=False, language=language))
+        except Exception as exc:
+            logger.debug("partial text not shown: %s", exc)
 
-            if self._reset_event.is_set():
-                self._reset_event.clear()
-                buffer.clear()
-                has_spoken = False
-                self._turn_engine.start_listening(current_time_s=audio_clock)
-                drop_sec = float(getattr(self, "_pending_drop_sec", 0.0) or 0.0)
-                discard_until_clock = frame_start_clock + drop_sec if drop_sec > 0.0 else frame_start_clock
-
-            if audio_clock <= discard_until_clock + 1e-6:
-                continue
-
-            echo_suppressed = False
-            sup_fn = getattr(self, "_should_suppress_speech_fn", None)
-            if callable(sup_fn):
-                try:
-                    echo_suppressed = bool(sup_fn())
-                except Exception:
-                    echo_suppressed = False
-
-            is_speech = False if echo_suppressed else (energy > silence_threshold)
-
-            turn_res = self._turn_engine.process_vad_frame(
-                is_speech=is_speech,
-                current_time_s=audio_clock,
-                energy_rms=energy,
-            )
-            if turn_res.get("suggested_cue") and self._on_turn_cue is not None:
-                try:
-                    self._on_turn_cue(turn_res)
-                except Exception:
-                    pass
-
-            if is_speech:
-                has_spoken = True
-                buffer.extend(mono_chunk)
-            elif turn_res.get("aborted_noise"):
-                has_spoken = False
-                if len(buffer) > preroll_bytes:
-                    buffer = buffer[-preroll_bytes:]
-            elif echo_suppressed and not has_spoken:
-                continue
-            elif has_spoken:
-                buffer.extend(mono_chunk)
-            else:
-                buffer.extend(mono_chunk)
-                if len(buffer) > preroll_bytes:
-                    buffer = buffer[-preroll_bytes:]
-
-            should_flush = False
-            if has_spoken:
-                if len(buffer) >= max_bytes:
-                    should_flush = True
-                elif turn_res.get("turn_completed") and len(buffer) >= min_bytes:
-                    should_flush = True
-
-            if should_flush:
-                pcm_data = bytes(buffer)
-                buffer.clear()
-                has_spoken = False
-                self._turn_engine.start_listening(current_time_s=audio_clock)
-                try:
-                    logger.info(
-                        "Transcribing captured speech (%d bytes, ~%.1fs)...",
-                        len(pcm_data),
-                        len(pcm_data) / bytes_per_sec,
-                    )
-                    text, lang = self.recognize_pcm(pcm_data)
-                    if text:
-                        logger.info("Speech recognised: %r (lang=%s)", text, lang)
-                        yield RecognitionResult(text=text, is_final=True, confidence=0.9, language=lang)
-                    else:
-                        logger.debug("Speech recognition returned empty text")
-                except Exception as exc:
-                    logger.warning("recognize_pcm error: %s", exc)
-
-        if has_spoken and len(buffer) >= min_bytes:
-            try:
-                pcm_data = bytes(buffer)
-                logger.info("Finalizing speech buffer (%d bytes)...", len(pcm_data))
-                text, lang = self.recognize_pcm(pcm_data)
-                if text:
-                    logger.info("Speech recognised (final): %r (lang=%s)", text, lang)
-                    yield RecognitionResult(text=text, is_final=True, confidence=0.9, language=lang)
-            except Exception as exc:
-                logger.debug("recognize_pcm finalize error: %s", exc)
+    def _result(self, sentence: Any) -> RecognitionResult:
+        self._begins_with_wakeword = False
+        self.caller.leave()
+        return RecognitionResult(
+            text=self._names.restore(sentence.text),
+            is_final=True,
+            confidence=0.9,
+            language=sentence.language,
+            ended_at=sentence.ended_at,
+            pcm=sentence.pcm,
+        )
 
     def finalize(self) -> Optional[RecognitionResult]:
         return None

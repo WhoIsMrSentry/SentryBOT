@@ -61,7 +61,9 @@ class ClientLightsMixin:
         segment: str | None = None,
         iterations: int | None = None,
         lease_source: str = "autonomy",
+        order: bool = False,
     ) -> Any:
+        """`order`: a person asked for it; the lights show it after the conversation and keep it."""
         url = self.urls.get("neopixel")
         if not url:
             return self.set_interaction_effect(str(effect), force=True, color=color, emotions=emotions, lease_source=lease_source)
@@ -77,9 +79,12 @@ class ClientLightsMixin:
             payload["segment"] = str(segment)
         if iterations is not None:
             payload["iterations"] = int(iterations)
+        if order:
+            payload["order"] = True
         return self._post("neopixel", "/animate", payload)
 
-    def set_neopixel(self, effect: str, emotions=None, color=None, duration=None, lease_source: str = "autonomy") -> Any:
+    def set_neopixel(self, effect: str, emotions=None, color=None, duration=None, lease_source: str = "autonomy",
+                     order: bool = False) -> Any:
         name = str(effect or "PULSE").strip().upper() or "PULSE"
         duration_ms = 800
         if duration is not None:
@@ -88,8 +93,8 @@ class ClientLightsMixin:
             except (TypeError, ValueError):
                 duration_ms = 800
         rgb = self._parse_rgb(color)
-        if rgb is not None and self.urls.get("neopixel"):
-            return self.animate_neopixel(name, color=rgb, emotions=emotions, lease_source=lease_source)
+        if (rgb is not None or order) and self.urls.get("neopixel"):
+            return self.animate_neopixel(name, color=rgb, emotions=emotions, lease_source=lease_source, order=order)
         return self.set_interaction_effect(
             name,
             duration_ms=duration_ms,
@@ -166,15 +171,6 @@ class ClientLightsMixin:
         if resp is None:
             logger.debug("Failed to fill neopixel color (%s, %s, %s)", r, g, b)
         return resp
-
-    def fill_neopixel(self, r: int, g: int, b: int) -> None:
-        if not self._lights_gate():
-            return None
-        payload = {"effect": "solid", "color": [r, g, b]}
-        try:
-            self._post("gateway", "/api/neopixel/effect", payload)
-        except Exception:
-            pass
 
     def set_interaction_effect(
         self,

@@ -6,7 +6,8 @@ try:
 except ImportError:
     ollama = None
 
-from modules.common.ollama_compat import call_ollama_chat
+from modules.common.model_queue import ModelBusy, ask_for_itself
+from modules.common.remote_server import with_key
 
 from .behavior_planner import format_needs_summary, resolve_planner_llm_settings
 
@@ -47,8 +48,8 @@ class ReflectionPlanner:
         
         try:
             logger.info("Generating LLM reflection...")
-            client = ollama.Client(host=self.ollama_host)
-            response = call_ollama_chat(
+            client = ollama.Client(host=self.ollama_host, **with_key(self.ollama_host))
+            response = ask_for_itself(
                 client,
                 model=self.model,
                 messages=[
@@ -80,6 +81,9 @@ class ReflectionPlanner:
                     "preferred_contexts": memory.get("preferred_contexts", {}),
                     "source": "reflection_planner"
                 }
+            return None
+        except ModelBusy as e:
+            logger.info("No reflection now: %s", e)
             return None
         except Exception as e:
             logger.error(f"Failed to generate LLM reflection plan: {e}")

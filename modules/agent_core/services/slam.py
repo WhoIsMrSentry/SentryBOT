@@ -103,15 +103,6 @@ class TopologicalMap:
         self.save_map()
         return node
 
-    def add_alias(self, alias: str, node: str) -> bool:
-        node_key = self.resolve_location(node)
-        alias_key = self._slug(alias)
-        if not node_key or not alias_key:
-            return False
-        self.aliases[alias_key] = node_key
-        self.save_map()
-        return True
-
     def connect_nodes(self, src: str, dst: str, bidirectional: bool = True) -> bool:
         src_key = self.resolve_location(src) or self.add_node(src)
         dst_key = self.resolve_location(dst) or self.add_node(dst)
@@ -121,16 +112,6 @@ class TopologicalMap:
             self.nodes[src_key]["neighbors"].append(dst_key)
         if bidirectional and src_key not in self.nodes[dst_key]["neighbors"]:
             self.nodes[dst_key]["neighbors"].append(src_key)
-        self.save_map()
-        return True
-
-    def observe_transition(self, to_location: str, from_location: str | None = None) -> bool:
-        src = self.resolve_location(from_location) if from_location else self.current_location
-        dst = self.resolve_location(to_location) or self.add_node(to_location)
-        if not src or not dst:
-            return False
-        self.connect_nodes(src, dst, bidirectional=True)
-        self.current_location = dst
         self.save_map()
         return True
 

@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 import logging
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
 import requests
 
+from modules.common.failure_log import note_failure
+
+from .brain_lanes import BrainLanes
 from .client_parts import ClientHardwareMixin, ClientSpeechMixin, ClientVisionMixin
 
 logger = logging.getLogger("autonomy.client")
@@ -33,6 +37,9 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
         self._availability_cache: Dict[str, tuple[float, bool]] = {}
         self._missing_route_until: Dict[tuple[str, str], float] = {}
         self.head_arbiter = None
+        self.lanes: Optional[BrainLanes] = None  # set by the brain that owns this client
+        self.loop_thread: Optional[threading.Thread] = None
+        self._local_routes: Dict[tuple[str, str], Callable[[dict, dict], Any]] = {}
         self._session = requests.Session()
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="autonomy_client_worker")
 
@@ -42,6 +49,30 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
             session = requests.Session()
             self._session = session
         return session
+
+    def attach_local(self, routes: Dict[tuple[str, str], Callable[[dict, dict], Any]]) -> None:
+        """Call neighbours in the same process directly: (service, endpoint) -> fn(body, params)."""
+        self._local_routes.update(routes)
+
+    def has_local(self, service: str, endpoint: str) -> bool:
+        return (service, endpoint) in self._local_routes
+
+    def _call_local(self, service: str, endpoint: str, body: Any, params: Any) -> Any:
+        try:
+            return self._local_routes[(service, endpoint)](body or {}, params or {})
+        except Exception as exc:  # what an HTTP error status meant: no answer
+            note_failure(f"direct call {service}{endpoint}", exc, logger)
+            return None
+
+    def _watch_loop_thread(self, service: str, endpoint: str) -> None:
+        if self.loop_thread is not None and threading.current_thread() is self.loop_thread:
+            note_failure("brain loop waited for a service", f"{service}{endpoint}", logger)
+
+    def _notify(self, service: str, endpoint: str, body: Any) -> Any:
+        """Send a message nobody waits for; a living brain hands it to the `notes` lane."""
+        if self.lanes is not None and self.lanes.running:
+            return {"ok": self.lanes.submit("notes", self._post, service, endpoint, body), "queued": True}
+        return self._post(service, endpoint, body)
 
     def submit_background(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
         return self._executor.submit(fn, *args, **kwargs)
@@ -83,9 +114,12 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
     def _post(self, service: str, endpoint: str, json: Any = None, params: Any = None, timeout_s: Optional[float] = None) -> Any:
         if self._gateway_stopping():
             return None
+        if self.has_local(service, endpoint):
+            return self._call_local(service, endpoint, json, params)
         url = self.urls.get(service)
         if not url:
             return None
+        self._watch_loop_thread(service, endpoint)
         route_key = (str(service), str(endpoint))
         cooldowns = getattr(self, "_missing_route_until", None)
         if cooldowns is not None and time.time() < float(cooldowns.get(route_key, 0.0) or 0.0):
@@ -113,9 +147,12 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
     def _get(self, service: str, endpoint: str, params: Any = None, timeout_s: Optional[float] = None) -> Any:
         if self._gateway_stopping():
             return None
+        if self.has_local(service, endpoint):
+            return self._call_local(service, endpoint, None, params)
         url = self.urls.get(service)
         if not url:
             return None
+        self._watch_loop_thread(service, endpoint)
         try:
             full_url = f"{url}{endpoint}"
             timeout = float(timeout_s) if timeout_s is not None else float(self.request_timeouts.get("default_get_s", 1.0))
@@ -140,7 +177,7 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
         return data
 
     def push_interaction_event(self, event_type: str, data: Any = None) -> Any:
-        return self._post("interactions", "/event", {"type": event_type, "data": data})
+        return self._notify("interactions", "/event", {"type": event_type, "data": data})
 
     def set_expression_event(self, event_type: str, data: Any = None) -> Any:
         return self._post("expression", "/event", {"type": str(event_type), "data": data or {}})
@@ -259,24 +296,8 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
     def queue_action(self, action_type: str, priority: int = 50, ttl_ms: int = 5000, payload: Optional[dict] = None) -> Any:
         if payload is None:
             payload = {}
-        url = self._agent_core_url()
-        try:
-            resp = self._get_session().post(f"{url}/actions/queue", json={
-                "type": action_type,
-                "priority": priority,
-                "ttl_ms": ttl_ms,
-                "payload": payload,
-            }, timeout=1.0)
-            return resp.json() if resp.status_code == 200 else None
-        except Exception as e:
-            logger.debug("Failed to queue action %s: %s", action_type, e)
-            return None
-
-    def world_memory_context(self, query: str, limit: int = 8) -> Any:
-        return self._get("autonomy", "/memory/context", params={"q": str(query or ""), "limit": int(limit or 8)}, timeout_s=1.0)
-
-    def world_memory_recall(self, query: str, limit: int = 8) -> Any:
-        return self._get("autonomy", "/memory/search", params={"q": str(query or ""), "limit": int(limit or 8)}, timeout_s=1.0)
+        body = {"type": action_type, "priority": priority, "ttl_ms": ttl_ms, "payload": payload}
+        return self._post("agent_core", "/actions/queue", body, timeout_s=1.0)
 
     def world_memory_observe(self, payload: dict | None = None) -> Any:
         return self._post("autonomy", "/memory/observe", json=payload or {}, timeout_s=1.0)
@@ -285,19 +306,8 @@ class ServiceClient(ClientHardwareMixin, ClientVisionMixin, ClientSpeechMixin):
         return self._post("autonomy", "/navigation/rest-corner", json=payload or {}, timeout_s=1.5)
 
     def emit_agent_event(self, event_type: str, payload: dict | None = None) -> Any:
-        if payload is None:
-            payload = {}
-        url = self._agent_core_url()
-        try:
-            resp = self._get_session().post(
-                f"{url}/events",
-                json={"type": str(event_type), "payload": payload},
-                timeout=1.0,
-            )
-            return resp.json() if resp.status_code == 200 else None
-        except Exception as e:
-            logger.debug("Failed to emit agent event %s: %s", event_type, e)
-            return None
+        """Tell the agent what happened. Whether to say something about it is the brain's decision."""
+        return self._notify("agent_core", "/events", {"type": str(event_type), "payload": {"silent": True, **(payload or {})}})
 
     async def _async_post(self, service: str, endpoint: str, json: dict | None = None,
                           params: dict | None = None, timeout: float = 2.0) -> dict | None:

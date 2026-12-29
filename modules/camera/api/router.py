@@ -7,6 +7,8 @@ from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from modules.gateway.readiness import until_the_end
+
 from ..services.capture import CameraCapture
 
 CAMERA_RUNNER_STATUS_COMPATIBILITY_CONTRACT = True
@@ -77,7 +79,7 @@ def get_router(
         if not enabled:
             return JSONResponse(status_code=503, content={"ok": False, "reason": "camera_disabled"})
         return StreamingResponse(
-            capture.mjpeg_generator(fps),
+            until_the_end(capture.mjpeg_generator(fps)),
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={"Cache-Control": "no-cache"},
         )
@@ -94,9 +96,8 @@ def get_router(
     @router.get("/healthz")
     async def healthz():
         status = capture.status()
-        healthy = bool(enabled and status.get("running") and status.get("has_frame") and not status.get("gave_up"))
         return {
-            "ok": healthy,
+            "ok": bool(enabled and status.get("sees")),
             "enabled": bool(enabled),
             "capture": status,
             "imx500": runner_status(),
@@ -107,7 +108,7 @@ def get_router(
         capture_status = capture.status()
         imx_status = runner_status()
         return {
-            "ok": bool(enabled and capture_status.get("running") and capture_status.get("has_frame")),
+            "ok": bool(enabled and capture_status.get("sees")),
             "enabled": bool(enabled),
             "capture": capture_status,
             "imx500": imx_status,

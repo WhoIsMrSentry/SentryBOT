@@ -74,27 +74,32 @@ def _include_esp_link(app: FastAPI, started: Dict[str, object]) -> None:
                 "mode": "missing_arduino_service",
                 "error": "arduino service is not mounted",
             }
-        transport_mode = str(getattr(svc, "_transport_mode", "unknown") or "unknown")
-        esp_mode = bool(getattr(svc, "_esp_mode", False))
-        paused_until = float(getattr(svc, "_esp_paused_until", 0.0) or 0.0)
-        pause_remaining = max(0.0, paused_until - time.time())
-        return {
-            "ok": bool(pause_remaining <= 0.0),
-            "enabled": esp_mode,
-            "transport_mode": transport_mode,
-            "base_url": str(getattr(svc, "_esp_base_url", "") or ""),
-            "request_path": str(getattr(svc, "_esp_request_path", "/request") or "/request"),
-            "send_path": str(getattr(svc, "_esp_send_path", "/send") or "/send"),
-            "health_path": str(getattr(svc, "_esp_health_path", "/healthz") or "/healthz"),
-            "paused": bool(pause_remaining > 0.0),
-            "pause_remaining_s": round(pause_remaining, 3),
-            "fail_streak": int(getattr(svc, "_esp_fail_streak", 0) or 0),
-            "note": (
-                "ESP HTTP transport is active"
-                if esp_mode
-                else "Arduino transport is not esp_http; /esp routes are compatibility status/proxy routes"
-            ),
-        }
+        if hasattr(svc, "esp_bridge_status"):
+            info = dict(svc.esp_bridge_status())
+        else:
+            transport_mode = str(getattr(svc, "_transport_mode", "unknown") or "unknown")
+            esp_mode = bool(getattr(svc, "_esp_mode", False))
+            paused_until = float(getattr(svc, "_esp_paused_until", 0.0) or 0.0)
+            pause_remaining = max(0.0, paused_until - time.monotonic())
+            info = {
+                "ok": bool(pause_remaining <= 0.0),
+                "enabled": esp_mode,
+                "transport_mode": transport_mode,
+                "base_url": str(getattr(svc, "_esp_base_url", "") or ""),
+                "request_path": str(getattr(svc, "_esp_request_path", "/request") or "/request"),
+                "send_path": str(getattr(svc, "_esp_send_path", "/send") or "/send"),
+                "health_path": str(getattr(svc, "_esp_health_path", "/healthz") or "/healthz"),
+                "paused": bool(pause_remaining > 0.0),
+                "pause_remaining_s": round(pause_remaining, 3),
+                "fail_streak": int(getattr(svc, "_esp_fail_streak", 0) or 0),
+            }
+        esp_mode = bool(info.get("enabled", False))
+        info["note"] = (
+            "ESP HTTP transport is active"
+            if esp_mode
+            else "Arduino transport is not esp_http; /esp routes are compatibility status/proxy routes"
+        )
+        return info
 
     def _require_service() -> Any:
         if svc is None:
@@ -115,6 +120,13 @@ def _include_esp_link(app: FastAPI, started: Dict[str, object]) -> None:
 
     @router.get("/status")
     def status():
+        return _state()
+
+    @router.get("/state")
+    def state(timeout: Optional[float] = None):
+        target = _require_service()
+        if hasattr(target, "get_esp_state"):
+            return _safe_call(lambda: target.get_esp_state(timeout=timeout))
         return _state()
 
     @router.post("/send")
@@ -144,18 +156,10 @@ def _include_neopixel(app: FastAPI, started: Dict[str, object]) -> None:
 
     ncfg = _merge_with_agent_section(load_neo_cfg(None), "neopixel")
     hw = ncfg.get("hardware", {})
-    cfg_obj = NeoDriverConfig(
-        device=str(hw.get("device", "/dev/spidev0.0")),
-        num_leds=int(hw.get("num_leds", 30)),
-        speed_khz=int(hw.get("speed_khz", 800)),
-        ws2812_spi_khz=int(hw.get("ws2812_spi_khz", 2400)),
-        backend=str(hw.get("backend", "auto")),
-        order=str(hw.get("order", "GRB")),
-    )
     preset_meta = ncfg.get("presets_meta", {}) if isinstance(ncfg.get("presets_meta", {}), dict) else {}
     preset_store = Path(__file__).resolve().parents[2] / "visual_output" / "neopixel" / "config" / "config.yml"
     runner = NeoRunner(
-        cfg_obj,
+        NeoDriverConfig.from_config(hw),
         segments=hw.get("segments", []),
         presets=ncfg.get("presets", {}),
         preset_store_path=str(preset_store),
@@ -185,36 +189,6 @@ def _camera_mode_from_cfg(ccfg: Dict[str, Any], CameraMode: Any) -> Any:
     return CameraMode.LOCAL
 
 
-def _build_imx500_runner(ccfg: Dict[str, Any], Imx500Config: Any, Imx500Runner: Any, bus: Any) -> Any:
-    imx_raw = ccfg.get("imx500", {}) if isinstance(ccfg.get("imx500"), dict) else {}
-    tracker_raw = imx_raw.get("tracker", {}) if isinstance(imx_raw.get("tracker"), dict) else {}
-    target_raw = imx_raw.get("target", {}) if isinstance(imx_raw.get("target"), dict) else {}
-    return Imx500Runner(
-        Imx500Config(
-            enabled=bool(imx_raw.get("enabled", True)),
-            model_path=str(
-                imx_raw.get(
-                    "model_path",
-                    "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
-                )
-            ),
-            labels_path=str(imx_raw.get("labels_path", "")),
-            confidence=float(imx_raw.get("confidence", 0.50)),
-            iou=float(imx_raw.get("iou", 0.65)),
-            max_detections=int(imx_raw.get("max_detections", 20)),
-            publish_interval_s=float(imx_raw.get("publish_interval_s", 0.05)),
-            inference_rate=int(imx_raw["inference_rate"]) if imx_raw.get("inference_rate") is not None else None,
-            preserve_aspect_ratio=bool(imx_raw.get("preserve_aspect_ratio", True)),
-            classes_of_interest=tuple(imx_raw.get("classes_of_interest", []) or []),
-            tracker_iou_threshold=float(tracker_raw.get("iou_threshold", 0.30)),
-            tracker_max_missed=int(tracker_raw.get("max_missed", 8)),
-            target_label=str(target_raw.get("label", "person")),
-            target_strategy=str(target_raw.get("strategy", "largest")),
-        ),
-        bus=bus,
-    )
-
-
 def _mount_camera_stub(app: FastAPI, started: Dict[str, object], *, reason: str) -> None:
     mount_module_stub(
         app,
@@ -239,55 +213,38 @@ def _include_camera(app: FastAPI, started: Dict[str, object]) -> None:
 
     from modules.camera.config_loader import load_config as load_cam_cfg  # type: ignore
 
-    ccfg = _merge_with_agent_section(load_cam_cfg(None), "camera")
+    ccfg = load_cam_cfg(None, _agent_section("camera"))
     if not bool(ccfg.get("enabled", True)):
         _mount_camera_stub(app, started, reason="disabled_in_config")
         return
 
     from modules.camera.api import get_router as get_cam_router  # type: ignore
-    from modules.camera.services.capture import CameraCapture, CaptureConfig, FramePublisher  # type: ignore
-    from modules.camera.services.imx500_runner import Imx500Config, Imx500Runner  # type: ignore
+    from modules.camera.services.capture import CameraCapture, FramePublisher  # type: ignore
+    from modules.camera.services.from_config import capture_config, imx500_config  # type: ignore
+    from modules.camera.services.imx500_runner import Imx500Runner  # type: ignore
     from modules.camera.services.onsensor_bus import get_default_bus  # type: ignore
     from modules.camera.device_manager import get_camera_manager, CameraConfig, CameraMode  # type: ignore
 
-    picam_raw = ccfg.get("picamera2", {}) if isinstance(ccfg.get("picamera2"), dict) else {}
-    size_raw = picam_raw.get("size", {}) if isinstance(picam_raw.get("size"), dict) else {}
-    imx_raw = ccfg.get("imx500", {}) if isinstance(ccfg.get("imx500"), dict) else {}
-
     bus = get_default_bus()
-    runner = _build_imx500_runner(ccfg, Imx500Config, Imx500Runner, bus)
+    runner = Imx500Runner(imx500_config(ccfg), bus=bus)
     runner.prepare()
-
+    cam_cfg = capture_config(ccfg, runner.cfg, runner.camera_num)
     cam_mode = _camera_mode_from_cfg(ccfg, CameraMode)
-    width = int(size_raw.get("width", 1280))
-    height = int(size_raw.get("height", 720))
-    fps_val = int(picam_raw.get("frame_rate", ccfg.get("fps_target", 30)))
-    fmt = str(picam_raw.get("format", "RGB888"))
 
     device_manager = get_camera_manager()
     device_manager.configure(
         CameraConfig(
             device="/dev/video0",
-            width=width,
-            height=height,
-            fps=fps_val,
-            format=fmt,
+            width=cam_cfg.size[0],
+            height=cam_cfg.size[1],
+            fps=cam_cfg.target_fps,
+            format=cam_cfg.pixel_format,
             mode=cam_mode,
-            imx500_enabled=bool(imx_raw.get("enabled", True)),
+            imx500_enabled=runner.cfg.enabled,
         )
     )
     cam_handle = device_manager.acquire("camera_capture", cam_mode)
-    capture = CameraCapture(
-        CaptureConfig(
-            size=(width, height),
-            pixel_format=fmt,
-            frame_rate=fps_val,
-            jpeg_quality=int(ccfg.get("jpeg_quality", 80)),
-            flip=str(ccfg.get("flip", "none")),
-            camera_num=runner.camera_num,
-        ),
-        FramePublisher(),
-    )
+    capture = CameraCapture(cam_cfg, FramePublisher())
 
     if _should_autostart_services():
         try:
@@ -311,7 +268,7 @@ def _include_camera(app: FastAPI, started: Dict[str, object]) -> None:
         app.include_router(
             get_cam_router(
                 capture,
-                fps_val,
+                cam_cfg.target_fps,
                 enabled=True,
                 imx500_runner=runner,
                 onsensor_bus=bus,
@@ -512,6 +469,40 @@ def _wire_arduino_autonomy(started: Dict[str, object]) -> None:
         logger.warning("arduino->autonomy bridge mount failed: %s", exc)
 
 
+def _wire_arduino_estop(started: Dict[str, object]) -> None:
+    """The board's emergency stop goes into the shared state, which both consoles show."""
+    state: Any = getattr(started.get("arduino"), "estop_state", None)
+    store: Any = started.get("state_manager")
+    if state is None or store is None:
+        return
+
+    def _on_estop(stopped: bool) -> None:
+        patch: Dict[str, Any] = {"estop": stopped}
+        if stopped:
+            patch["operational"] = "estop"
+        elif store.get("operational") == "estop":
+            patch["operational"] = "active"
+        store.update(patch)
+
+    store.update({"estop": None})  # what the last run stored says nothing about now
+    state.listen(_on_estop)
+    logger.info("arduino emergency stop -> shared state bridge mounted")
+
+
+def _wire_arduino_power(started: Dict[str, object]) -> None:
+    """The board's battery goes into the shared state (face, consoles) and to the brain, which gets tired and says it."""
+    power: Any = getattr(started.get("arduino"), "power_state", None)
+    if power is None:
+        return
+    store: Any = started.get("state_manager")
+    if store is not None:
+        power.listen(store.update)  # the first call replaces what the last run stored
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    if hasattr(brain, "power_changed"):
+        power.listen(brain.power_changed)
+    logger.info("arduino battery -> shared state and brain bridge mounted")
+
+
 def _wire_onsensor_vlm(started: Dict[str, object]) -> None:
     vlm_bridge = started.get("vlm_bridge")
     bus = started.get("onsensor_bus")
@@ -548,6 +539,8 @@ def _wire_animate_piservo(started: Dict[str, object]) -> None:
             logger.info("animate -> neopixel lighting channel attached")
         except Exception as exc:
             logger.warning("animate neopixel attach failed: %s", exc)
+    if started.get("head_arbiter") is not None:
+        anim.attach_head(started["head_arbiter"])
 
 
 def _wire_interactions_piservo(started: Dict[str, object]) -> None:

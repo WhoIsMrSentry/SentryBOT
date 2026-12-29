@@ -9,7 +9,7 @@ from .mapper import FaceMapper, OledAction
 
 
 _DOMINANT_OPERATIONAL: Set[str] = {
-    "listening", "thinking", "speaking", "sleeping", "alert",
+    "listening", "thinking", "sleeping", "alert",
 }
 
 _PASSIVE_OPERATIONAL: Set[str] = {
@@ -22,6 +22,7 @@ _LISTEN_END = {"speech.listen.end"}
 
 _FORCE_EMOTION_LABELS = {"anger", "angry", "furious", "fear", "scared", "surprise", "surprised"}
 
+_USER_TALKS = {"speech.user_started"}
 _SPEAK_START = {"speech.start"}
 _SPEAK_END = {"speech.end"}
 
@@ -39,6 +40,7 @@ class FaceCoordinator:
         self.mapper = mapper
         self.cfg = cfg
         self._listen_until: float = 0.0
+        self._user_talks_until: float = 0.0
         self._speak_until: float = 0.0
         self._last_resolved_mood: str = ""
         self._last_mood_apply_ts: float = 0.0
@@ -58,6 +60,14 @@ class FaceCoordinator:
             listen = self.mapper.from_interaction_event("speech.listen.start")
             return FaceDecision(action=listen, priority=max(priority, 78), source="event")
 
+        if key in _USER_TALKS:
+            self._user_talks_until = now + float(self.cfg.get("user_talks_hold_s", 16.0))
+            listen = self.mapper.from_interaction_event("speech.listen.start")
+            return FaceDecision(action=listen, priority=max(priority, 76), source="event")
+
+        if key in _SPEAK_START | _SPEAK_END:
+            self._user_talks_until = 0.0
+
         if key in _LISTEN_END:
             self._listen_until = 0.0
             return FaceDecision(action=baseline or self._idle_action(), priority=70, source="event")
@@ -73,6 +83,9 @@ class FaceCoordinator:
                 listen = self.mapper.from_interaction_event("speech.listen.start")
                 return FaceDecision(action=listen, priority=72, source="event")
             return FaceDecision(action=baseline or self._idle_action(), priority=68, source="event")
+
+        if key == "emotion:speaking":  # the mouth shows it, see EyeEngine
+            return FaceDecision(action=action, priority=priority, source="event", apply=False)
 
         if key.startswith("emotion:"):
             label = key.split(":", 1)[1]
@@ -100,6 +113,7 @@ class FaceCoordinator:
     ) -> Optional[FaceDecision]:
         now = time.monotonic()
         op = str(operational or "idle").strip().lower()
+        op_changed = op_changed and op != "speaking"
 
         if self._listen_active(now) or self._speak_active(now):
             if op_changed and op in _DOMINANT_OPERATIONAL:
@@ -145,7 +159,7 @@ class FaceCoordinator:
         self._last_mood_apply_ts = time.monotonic()
 
     def _listen_active(self, now: float) -> bool:
-        return now < self._listen_until
+        return now < max(self._listen_until, self._user_talks_until)
 
     def _speak_active(self, now: float) -> bool:
         return now < self._speak_until

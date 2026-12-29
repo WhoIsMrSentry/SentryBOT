@@ -1,0 +1,18 @@
+# Baş dönmesi: başıyla daire çizer, gözleri kayar, silkelenip kendine gelir. [pan, tilt, sol kulak, sağ kulak]
+name: trick_dizzy
+about: getting dizzy and shaking it off  # the brain tells it with these words
+title: Başı dönüyor  # so the console calls it
+loop: false
+steps:
+  - &up {pose: [90, 104, 70, 70], duration_ms: 420, sound: bb8_1, eyes: "gesture:roll", led: {effect: SPINNER, color: [180, 0, 255], iterations: 4}}
+  - &right {pose: [106, 90, 60, 110], duration_ms: 420}
+  - &down {pose: [90, 76, 110, 110], duration_ms: 420}
+  - &left {pose: [74, 90, 110, 60], duration_ms: 420}
+  - *up
+  - *right
+  - *down
+  - *left
+  - {pose: [94, 82, 120, 100], duration_ms: 450, hold_ms: 500, eyes: "gesture:cross_eyes"}
+  - {pose: [84, 88, 45, 135], duration_ms: 320, sound: bb8_2, eyes: "gesture:shiver"}
+  - {pose: [96, 88, 135, 45], duration_ms: 360}
+  - {pose: [90, 90, 90, 90], duration_ms: 320, eyes: "gesture:double_blink"}

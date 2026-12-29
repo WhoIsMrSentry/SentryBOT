@@ -6,36 +6,32 @@ from urllib.parse import urlencode
 
 import requests
 
+from modules.common.remote_server import with_key
+
 logger = logging.getLogger("display.remote_client")
 
 
 class RemoteImageGenClient:
-    """HTTP client communicating with PC-side `remote_image_server`."""
+    """Orders pictures from the painter of services/remote_server."""
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None) -> None:
         c = dict(cfg or {})
         self.enabled = bool(c.get("enabled", False))
-        self.endpoint = str(c.get("endpoint", "http://whoismrsentry.local:8092") or "").strip().rstrip("/")
-        self.auth_token = str(c.get("auth_token", "") or "").strip()
+        self.endpoint = str(c.get("endpoint") or "").strip().rstrip("/")
         self.timeout_s = max(2.0, float(c.get("timeout_s", 15.0) or 15.0))
         self.poll_interval_s = max(0.2, float(c.get("poll_interval_s", 1.5) or 1.5))
         self.max_wait_s = max(10.0, float(c.get("max_wait_s", 240.0) or 240.0))
         self._session = requests.Session()
 
-    def _headers(self) -> Dict[str, str]:
-        if self.auth_token:
-            return {"X-Auth-Token": self.auth_token}
-        return {}
-
     def health(self) -> Dict[str, Any]:
         if not self.enabled or not self.endpoint:
             return {"enabled": self.enabled, "reachable": False, "reason": "disabled_or_unconfigured"}
         try:
-            resp = self._session.get(f"{self.endpoint}/healthz", headers=self._headers(), timeout=2.0)
-            if resp.status_code == 200:
-                body = resp.json() if resp.content else {}
-                return {"enabled": True, "reachable": True, "remote": body}
-            return {"enabled": True, "reachable": False, "error": f"http_{resp.status_code}"}
+            resp = self._session.get(f"{self.endpoint}/status", timeout=5.0, **with_key(self.endpoint))
+            if resp.status_code != 200:
+                return {"enabled": True, "reachable": False, "error": f"http_{resp.status_code}"}
+            painter = resp.json().get("parts", {}).get("pictures", {})
+            return {"enabled": True, "reachable": bool(painter.get("ready")), "remote": painter}
         except Exception as exc:
             return {"enabled": True, "reachable": False, "error": str(exc)}
 
@@ -75,7 +71,7 @@ class RemoteImageGenClient:
         resp = self._session.post(
             f"{self.endpoint}/image/generate",
             json=payload,
-            headers=self._headers(),
+            **with_key(self.endpoint),
             timeout=self.timeout_s,
         )
         if resp.status_code != 200:
@@ -85,7 +81,7 @@ class RemoteImageGenClient:
     def get_job(self, remote_job_id: str) -> Dict[str, Any]:
         resp = self._session.get(
             f"{self.endpoint}/image/jobs/{remote_job_id}",
-            headers=self._headers(),
+            **with_key(self.endpoint),
             timeout=self.timeout_s,
         )
         resp.raise_for_status()
@@ -108,7 +104,7 @@ class RemoteImageGenClient:
         qs = urlencode(params)
         resp = self._session.get(
             f"{self.endpoint}/image/jobs/{remote_job_id}/image?{qs}",
-            headers=self._headers(),
+            **with_key(self.endpoint),
             timeout=max(30.0, self.timeout_s),
         )
         resp.raise_for_status()
@@ -119,7 +115,7 @@ class RemoteImageGenClient:
         try:
             resp = self._session.post(
                 f"{self.endpoint}/image/jobs/{remote_job_id}/cancel",
-                headers=self._headers(),
+                **with_key(self.endpoint),
                 timeout=self.timeout_s,
             )
             if resp.status_code == 200:

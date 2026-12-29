@@ -13,19 +13,30 @@
 #include "xPeripherals.h"
 #include "peripherals/xEbyteRadio.h"
 #include "actuators/xNemaController.h"
+#include "actuators/xEstopLoop.h"
 
 #include "app/xLcdHub.h"
-#include "app/xIrMenuController.h"
+#include "app/xPowerManager.h"
+#include "app/xSettingsRuntime.h"
+#include "app/xMenuBridge.h"
 #include "app/xCommands.h"
 #include "app/xCuteBuzzer.h"
 
 #include "net/xRobotState.h"
 #include "net/xWebServer.h"
+#include "app/xOledPages.h"
+#include "peripherals/xSpareSensors.h"
+#include <esp_ota_ops.h>
 
 Robot robot;
 OnboardStatusLed g_statusLed;
 RobotState g_robotState;
 SentryWebServer g_webServer;
+PowerManager g_power;
+LifeStats g_stats;
+Settings g_settings;
+static EstopLoop g_estopLoop;
+const char *g_estopReason = "";
 
 unsigned long lastHeartbeatMs = 0;
 bool g_linkAlive = false;
@@ -48,10 +59,9 @@ RfidReader g_rfid;
 String g_lastRfid;
 #endif
 String g_lastSpeech;
+bool g_lcd1Ok = false;
 #if LCD_ENABLED
 LcdDisplay g_lcd1;
-bool g_lcd1Ok = false;
-LcdStatus g_lcdStatus;
 #endif
 #if ULTRA_ENABLED
 Ultrasonic g_ultra;
@@ -75,36 +85,51 @@ uint16_t g_buzzerFreqQuiet = 1200;
 #if IR_HW_ENABLED
 IrKeyReader g_irHw;
 #endif
-#if VIRTUAL_MENU_ENABLED
-IrMenuController g_irMenu;
-void pushAlert(const String &msg) { g_irMenu.addAlert(msg); }
-#else
-void pushAlert(const String &) {}
-#endif
+MorsePlayer g_morse;
+RobotMenu g_menu;
+EventLog g_eventLog;
+SpareSensors g_spare;
+void pushAlert(const String &text, char kind) {
+  g_menu.alarm(text.c_str(), kind);
+  g_eventLog.add((String(F("ALARM ")) + text).c_str());
+}
+void showToast(const char *line1, const char *line2) { g_menu.toast(line1, line2); }
+bool estopButtonPressed() { return g_estopLoop.isPressed(); }
+void requestSetupAp() { g_webServer.requestSetupAp(); }
 
 #if HALL_ENCODER_ENABLED
 HallEncoder g_hall0;
 HallEncoder g_hall1;
 struct HallCalState {
   bool active{false};
-  bool updateLcd{false};
   unsigned long startMs{0};
   unsigned long durationMs{5000UL};
-  unsigned long lastUiMs{0};
 };
 static HallCalState g_hallCal;
 #endif
 
 static String g_rxLine;
-static String g_lcdLineTmp;
 
 static inline void publishEventJson(const String &jsonLine) {
   SERIAL_IO.println(jsonLine);
-  g_robotState.recordEvent(jsonLine);
+  g_robotState.recordEvent(jsonLine); // also served to the Pi over HTTP GET /events
+  g_eventLog.add(jsonLine.c_str());
 }
+
+// Non-static entry for headers (stall, DS18B20 alerts): same serial + /events path.
+void publishEventLine(const String &jsonLine) { publishEventJson(jsonLine); }
 
 static inline void printJsonEscaped(Print &out, const String &s) {
   Protocol::printEscaped(out, s);
+}
+
+// The Arduino core would accept every new firmware at once; here it has to run for a while first.
+extern "C" bool verifyRollbackLater() { return true; }
+static void confirmFirmware(unsigned long now) {
+  static bool done = false;
+  if (done || now < OTA_CONFIRM_MS || robot.isDriving() || !g_webServer.isNetworkReady()) return;
+  done = true;
+  esp_ota_mark_app_valid_cancel_rollback(); // no effect on a firmware flashed over USB
 }
 
 void triggerSafetyEstop(const __FlashStringHelper *reason) {
@@ -122,6 +147,9 @@ void triggerSafetyEstop(const __FlashStringHelper *reason) {
   }
 #endif
   if (!wasEstopped) {
+    g_estopReason = reason ? reinterpret_cast<const char *>(reason) : "unknown";
+    pushAlert(estopText(g_estopReason).alarm, 'e');
+    g_stats.countStop();
     String ev = F("{\"ok\":true,\"event\":\"estop\",\"reason\":\"");
     ev += (reason ? String(reason) : String(F("unknown")));
     ev += F("\"}");
@@ -129,11 +157,31 @@ void triggerSafetyEstop(const __FlashStringHelper *reason) {
   }
 }
 
-void clearSafetyEstop() {
+// False while the E-STOP button is still pressed: the loop would latch again right away.
+bool clearSafetyEstop() {
+  if (g_estopLoop.isPressed()) return false;
+  if (g_webServer.isUpdating()) return false; // the wheels stay off while the flash is written
   robot.clearEstop();
   g_nema.setEnabled(true);
+  applySetting(SET_LIVE);
   lastHeartbeatMs = millis();
+  // Re-armed without the Pi (it is off or crashed): do not stop again until its heartbeat is back.
+  if (g_hbTimedOut) g_linkEverAlive = false;
   g_hbTimedOut = false;
+  return true;
+}
+
+// 0 passive, 1 active, 2 both, 3 silent
+void applySoundOutput(int out, uint16_t passiveHz) {
+#if BUZZER_ENABLED
+  g_buzzer.setMuted(out == 3);
+  g_buzzer.setBoth(out == 2);
+  g_buzzerBothEnabled = (out == 2);
+  g_buzzerDefaultOut = (out == 1) ? BUZZER_OUT_QUIET : BUZZER_OUT_LOUD;
+  g_buzzerFreqLoud = passiveHz;
+  g_song.setDefaultOut(g_buzzerDefaultOut);
+  cuteBuzzerInit();
+#endif
 }
 
 bool isEncoderCalibrating() {
@@ -144,44 +192,36 @@ bool isEncoderCalibrating() {
 #endif
 }
 
-void startEncoderCalibration(unsigned long durMs, bool updateLcd) {
+// Progress 0..1 for the LCD, < 0 = not running.
+float encoderCalProgress() {
+#if HALL_ENCODER_ENABLED
+  if (g_hallCal.active) return (float)(millis() - g_hallCal.startMs) / g_hallCal.durationMs;
+#endif
+  return -1.0f;
+}
+
+void cancelEncoderCalibration() {
+#if HALL_ENCODER_ENABLED
+  g_hallCal.active = false;
+#endif
+}
+
+void startEncoderCalibration(unsigned long durMs) {
 #if HALL_ENCODER_ENABLED
   g_hallCal.durationMs = constrain(durMs, 500UL, 30000UL);
   g_hall0.reset();
   g_hall1.reset();
   g_hallCal.active = true;
-  g_hallCal.updateLcd = updateLcd;
   g_hallCal.startMs = millis();
-  g_hallCal.lastUiMs = 0;
-#if VIRTUAL_MENU_ENABLED && LCD_ENABLED
-  if (updateLcd) {
-    g_irMenu.lcdPrint(F("CALIBRATE"), F("Rotate wheel..."));
-  }
-#endif
 #else
-  (void)durMs; (void)updateLcd;
+  (void)durMs;
 #endif
 }
 
 static inline void tickEncoderCalibration() {
 #if HALL_ENCODER_ENABLED
   if (!g_hallCal.active) return;
-  unsigned long now = millis();
-  unsigned long elapsed = now - g_hallCal.startMs;
-
-#if VIRTUAL_MENU_ENABLED && LCD_ENABLED
-  if (g_hallCal.updateLcd && (now - g_hallCal.lastUiMs >= 200UL)) {
-    g_hallCal.lastUiMs = now;
-    int pct = (int)constrain((elapsed * 100UL) / g_hallCal.durationMs, 0UL, 100UL);
-    char topBuf[17];
-    char botBuf[21];
-    snprintf(topBuf, sizeof(topBuf), "CALIB %d%%", pct);
-    snprintf(botBuf, sizeof(botBuf), "p0:%lu p1:%lu", g_hall0.getCount(), g_hall1.getCount());
-    g_irMenu.lcdPrint(String(topBuf), String(botBuf));
-  }
-#endif
-
-  if (elapsed < g_hallCal.durationMs) return;
+  if (millis() - g_hallCal.startMs < g_hallCal.durationMs) return;
   g_hallCal.active = false;
 
   unsigned long c0 = g_hall0.getCount();
@@ -205,17 +245,27 @@ static inline void tickEncoderCalibration() {
   ev += '}';
   publishEventJson(ev);
 
-#if VIRTUAL_MENU_ENABLED && LCD_ENABLED
-  if (g_hallCal.updateLcd) {
-    char doneBuf[21];
-    snprintf(doneBuf, sizeof(doneBuf), "p0:%lu p1:%lu", c0, c1);
-    g_irMenu.lcdPrint(String(F("CAL DONE")), String(doneBuf));
-#if BUZZER_ENABLED
-    g_buzzer.beepOn(g_buzzerDefaultOut, g_buzzerFreqLoud, 200);
+  char counts[LCD_W + 1];
+  snprintf(counts, sizeof(counts), "Sol %u  Sag %u", v0, v1);
+  showToast(v0 && v1 ? "ENKODER TAMAM" : "TEKER DONMEDI", counts);
 #endif
-  }
-#endif
-#endif
+}
+
+bool startLevelCalibration() { return robot.imu.startLevelCalibration(); }
+
+static inline void tickLevelCalibration() {
+  Imu::CalState st = robot.imu.calState();
+  if (st != Imu::CAL_DONE && st != Imu::CAL_MOVED) return;
+  robot.imu.ackCalibration();
+  float p = 0.0f, r = 0.0f;
+  robot.imu.getOffsets(p, r);
+  bool ok = (st == Imu::CAL_DONE);
+  if (ok) SentryStorage::saveImuOffsets(p, r);
+  showToast(ok ? "DENGE AYARLANDI" : "KALIBRE OLMADI", ok ? "" : "Robot kipirdadi");
+  String ev = F("{\"ok\":");
+  ev += ok ? F("true,\"event\":\"imu_calibrated\",\"pitch\":") : F("false,\"event\":\"imu_calibration_failed\",\"pitch\":");
+  ev += String(p, 2) + F(",\"roll\":") + String(r, 2) + '}';
+  publishEventJson(ev);
 }
 
 static inline void printTelemetryJson() {
@@ -247,6 +297,7 @@ static inline void printTelemetryJson() {
   if (isnan(g_ultraCm)) SERIAL_IO.print(F("null"));
   else SERIAL_IO.print(g_ultraCm, 1);
 #endif
+  writePowerCompact(SERIAL_IO, g_power.snapshot());
   SERIAL_IO.println('}');
 }
 
@@ -289,11 +340,16 @@ static inline void detectReflexEvents() {
     if (g_cliffTicks >= CLIFF_TICKS_REQUIRED && now - g_lastCliffEvtMs >= CLIFF_COOLDOWN_MS) {
       g_lastCliffEvtMs = now;
       printReflexEvent("cliff");
+      if (robot.isDriving() || robot.steppers.isEnabled()) triggerSafetyEstop(F("tilt")); // tipping: stop wheels
     }
   } else {
     g_cliffTicks = 0;
   }
 
+  // Impact compares against a ~100 ms old attitude, independent of the IMU poll rate.
+  static unsigned long s_reflexRefMs = 0;
+  if ((unsigned long)(now - s_reflexRefMs) < 100UL) return;
+  s_reflexRefMs = now;
   g_lastPitch = pitch;
   g_lastRoll = roll;
 }
@@ -340,6 +396,7 @@ static inline void publishStateSnapshot() {
   snap.stepper_pos[0] = (int32_t)robot.steppers.pos1();
   snap.stepper_pos[1] = (int32_t)robot.steppers.pos2();
   snap.stepper_speed = robot.steppers.currentSpeed();
+  snap.power = g_power.snapshot();
 
   char ledHex[10] = {0};
   g_statusLed.currentHexColor(ledHex, sizeof(ledHex));
@@ -356,6 +413,14 @@ static inline void publishStateSnapshot() {
   snap.cpu_mhz = ESP.getCpuFreqMHz();
 #endif
   g_robotState.publishSnapshot(snap);
+}
+
+// Battery policy cut the Pi: drop everything that draws power before the deep sleep.
+static void enterLowPowerPeripherals() {
+  g_webServer.requestRadioOff();
+  g_statusLed.setBrightness(0);
+  const String note[LCD_H] = {"", "PIL BITTI", "Uyku modu", ""};
+  g_menu.showText(note, PDB_SLEEP_AFTER_MS + 5000UL);
 }
 
 static inline String espResetReasonName() {
@@ -377,6 +442,9 @@ static inline String espResetReasonName() {
 }
 
 static inline void drainIncomingCommands() {
+  uint8_t estopBy = g_webServer.takeEstopRequest();
+  if (estopBy) triggerSafetyEstop(estopBy == 3 ? F("update") : estopBy == 2 ? F("web") : F("cmd"));
+  if (g_webServer.takeRestartRequest()) g_menu.act(ACT_REBOOT, 0, 0); // the new firmware is in place
   // 1) Process any queued HTTP /send or /request commands from Core 0
   QueueHandle_t q = g_webServer.cmdQueue();
   if (q) {
@@ -410,10 +478,50 @@ static inline void drainIncomingCommands() {
   }
 }
 
-void stepControlLoopIteration() {
-#if VIRTUAL_MENU_ENABLED
-  g_irMenu.countLoop();
+bool g_avoidReversing = false;
+#if ULTRA_ENABLED
+// Obstacle reverse: AVOID_CONFIRM_HITS consecutive close echoes while driving forward in skate mode
+// -> reverse until the obstacle clears (> AVOID_CLEAR_CM) or AVOID_MAX_REVERSE_MS, then drive 0.
+// Never latches and never starts from standstill. Returns true on the edge that starts a reverse.
+static uint8_t g_avoidHits = 0;
+static unsigned long g_avoidSinceMs = 0;
+
+static inline bool tickAvoid(bool freshEcho, bool near) {
+  bool armed = g_avoidEnable && !robot.isEstopped() && robot.getMode() == MODE_SKATE;
+  if (g_avoidReversing) {
+    bool clear = isnan(g_ultraCm) || g_ultraCm > g_settings.get(SET_AVOID_CM) + (AVOID_CLEAR_CM - AVOID_DISTANCE_CM);
+    if (!armed || clear || (unsigned long)(millis() - g_avoidSinceMs) >= AVOID_MAX_REVERSE_MS) {
+      g_avoidReversing = false;
+      g_avoidHits = 0;
+      if (!robot.isEstopped()) robot.stopMotion();
+    }
+    return false;
+  }
+  if (!freshEcho) return false;
+  bool forward = armed && robot.getDriveCmd() > 0.1f;
+  g_avoidHits = (near && forward) ? (uint8_t)min(255, g_avoidHits + 1) : 0;
+  if (g_avoidHits < AVOID_CONFIRM_HITS) return false;
+  g_avoidReversing = true;
+  g_avoidSinceMs = millis();
+  robot.setDriveCmd(AVOID_REVERSE_SPEED);
+  return true;
+}
 #endif
+
+#if IR_HW_ENABLED
+static inline void pollIrRemote(unsigned long now) {
+  IrEvent e;
+  if (!g_irHw.poll(e, now)) return;
+  if (!e.repeat) {
+    char ev[80];
+    snprintf(ev, sizeof(ev), "{\"ok\":true,\"event\":\"ir_rx\",\"key\":\"%s\",\"code\":\"0x%08lX\"}", e.key, (unsigned long)e.code);
+    publishEventJson(ev);
+  }
+  g_menu.irKey(e);
+}
+#endif
+
+void stepControlLoopIteration() {
   drainIncomingCommands();
   Protocol::pollWireTimeout();
 
@@ -423,69 +531,48 @@ void stepControlLoopIteration() {
   if (robot.imu.isReady() && (unsigned long)(now - g_lastImuPollMs) >= imuPeriodMs) {
     g_lastImuPollMs = now;
     robot.imu.read();
+    detectReflexEvents(); // tilt / cliff stop runs with or without serial telemetry
   }
+
+  if (!robot.isDriving()) robot.imu.retry(now);
+  tickLevelCalibration();
+  if (g_estopLoop.pressed(now)) triggerSafetyEstop(F("button"));
 
   robot.update();
+  if (robot.takeDriveTimeout()) publishEventJson(F("{\"ok\":true,\"event\":\"drive_timeout\"}"));
 
 #if IR_HW_ENABLED
-  String hwIrKey;
-  uint32_t hwIrCode = 0;
-  if (g_irHw.poll(hwIrKey, hwIrCode)) {
-    char hexBuf[14];
-    snprintf(hexBuf, sizeof(hexBuf), "0x%08lX", (unsigned long)hwIrCode);
-    String ev = F("{\"ok\":true,\"event\":\"ir_rx\",\"key\":\"");
-    ev += hwIrKey;
-    ev += F("\",\"code\":\"");
-    ev += hexBuf;
-    ev += F("\"}");
-    publishEventJson(ev);
-    if (hwIrKey != F("UNKNOWN")) {
-#if VIRTUAL_MENU_ENABLED
-      g_irMenu.onKey(hwIrKey, robot);
-#endif
-    }
-  }
+  pollIrRemote(now);
 #endif
 
 #if RFID_ENABLED
-  if (g_rfid.poll()) {
+  // MFRC522 polls block ~25 ms (36 ms without a reader): <= 5 Hz and never while driving.
+  static unsigned long s_lastRfidPollMs = 0;
+  bool rfidHit = false;
+  if (!robot.isDriving() && (unsigned long)(millis() - s_lastRfidPollMs) >= RFID_POLL_MS) {
+    s_lastRfidPollMs = millis();
+    rfidHit = g_rfid.poll();
+  }
+  if (rfidHit) {
     g_lastRfid = g_rfid.lastUid();
     String ev = F("{\"ok\":true,\"event\":\"rfid\",\"uid\":\"");
     ev += g_lastRfid + F("\"}");
     publishEventJson(ev);
-#if LCD_ENABLED
-    if (!g_lcdStatus.isPinned()) {
-      char tail[9];
-      size_t rlen = g_lastRfid.length();
-      size_t start = (rlen > 8) ? (rlen - 8) : 0;
-      uint8_t ti = 0;
-      for (size_t p = start; p < rlen && ti < 8; ++p) tail[ti++] = g_lastRfid[p];
-      tail[ti] = '\0';
-      g_lcdLineTmp = tail;
-      g_lcdStatus.showTo(LCD_TGT_1, "RFID", g_lcdLineTmp);
-    }
-#endif
+    g_menu.card(g_lastRfid.c_str());
   }
 #endif
 
   bool obstacleActive = false;
 #if ULTRA_ENABLED
-  if (g_ultra.measureIfDue(ULTRA_MEASURE_INTERVAL_MS)) {
+  bool freshEcho = g_ultra.measureIfDue(ULTRA_MEASURE_INTERVAL_MS);
+  if (freshEcho) {
     g_ultraCm = g_ultra.lastCm();
   }
-  if (!isnan(g_ultraCm) && g_ultraCm > 0 && g_ultraCm < AVOID_DISTANCE_CM) {
-    obstacleActive = g_avoidEnable && (robot.getMode() == MODE_SKATE);
-    if (obstacleActive && !robot.isEstopped()) {
-      robot.setDriveCmd(AVOID_REVERSE_SPEED);
-#if LCD_ENABLED
-      char cmBuf[12];
-      ltoa((long)g_ultraCm, cmBuf, 10);
-      g_lcdLineTmp = cmBuf;
-      g_lcdLineTmp += "cm";
-      g_lcdStatus.show("AVOID", g_lcdLineTmp);
-      pushAlert(F("OBSTACLE DETECTED"));
-#endif
-    }
+  bool obstacleNear = !isnan(g_ultraCm) && g_ultraCm > 0 && g_ultraCm < g_settings.get(SET_AVOID_CM);
+  obstacleActive = obstacleNear && g_avoidEnable && (robot.getMode() == MODE_SKATE); // proximity cue
+  if (tickAvoid(freshEcho, obstacleNear)) {
+    showToast("ENGEL!", (String((int)lroundf(g_ultraCm)) + F("cm, geri gidiyor")).c_str());
+    pushAlert(F("Engel"));
   }
 #if BUZZER_ENABLED
   if (obstacleActive) {
@@ -524,13 +611,15 @@ void stepControlLoopIteration() {
 #endif
 #endif
 
-#if VIRTUAL_MENU_ENABLED
-  g_irMenu.tick(robot);
-#endif
+  g_stats.tick(now, robot.steppers.pos1(), robot.steppers.pos2(), robot.isDriving());
+  g_spare.tick(now, robot.isDriving());
+  confirmFirmware(now);
+  g_menu.tick(now);
 #if LCD_ENABLED
-  g_lcdStatus.tick();
+  if (g_lcd1Ok) g_lcd1.service();
 #endif
 #if BUZZER_ENABLED
+  g_morse.tick(g_buzzer, g_buzzerDefaultOut, g_buzzerFreqLoud);
   g_song.update();
   g_buzzer.update();
 #endif
@@ -560,13 +649,16 @@ void stepControlLoopIteration() {
 #if DS18_ENABLED
   g_ds18.update();
 #endif
+  g_power.tick(millis(), robot.isDriving());
+  settingsTick(millis());
+#if LASER_ENABLED
+  if (g_lasers.expired(millis(), g_settings.getInt(SET_LASER_OFF) * 1000UL)) g_lasers.off();
+#endif
   tickEncoderCalibration();
 
   if (telemetryOn && (millis() - lastTelemetryMs >= telemetryInterval)) {
     lastTelemetryMs = millis();
-    robot.imu.read();
     printTelemetryJson();
-    detectReflexEvents();
   }
 
   neopixelTick();
@@ -601,23 +693,22 @@ void stepControlLoopIteration() {
 void controlTask(void *pvParameters) {
   (void)pvParameters;
   esp_task_wdt_add(NULL);
-  unsigned long lastYieldMs = millis();
   while (true) {
     stepControlLoopIteration();
     esp_task_wdt_reset();
+    // STEP pulses come from the StepGen timer ISR, so the loop no longer busy-waits while driving.
+    vTaskDelay(1);
+  }
+}
 
-    if (robot.isDriving() || !robot.servos.isSettled()) {
-      unsigned long nowMs = millis();
-      if (nowMs - lastYieldMs >= 8UL) {
-        lastYieldMs = nowMs;
-        vTaskDelay(pdMS_TO_TICKS(1));
-      } else {
-        delayMicroseconds(150);
-      }
-    } else {
-      lastYieldMs = millis();
-      vTaskDelay(pdMS_TO_TICKS(2));
-    }
+// Wi-Fi + HTTP on Core 0 next to the Wi-Fi stack (Arduino's loop() runs on Core 1).
+void webTask(void *pvParameters) {
+  (void)pvParameters;
+  while (true) {
+    g_webServer.tick();
+    Clock::tickNetwork(g_webServer.isStaConnected());
+    g_eventLog.tick(millis(), robot.isDriving());
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
 #endif
@@ -628,6 +719,18 @@ void setup() {
   SERIAL_IO.println(F("{\"info\":\"boot_start\",\"board\":\"esp32s3-n16r8\"}"));
   SERIAL_IO.flush();
 
+  // Woken from the low-battery deep sleep: measure only, sleep again unless the input recovered.
+  if (PdbSleep::armed()) {
+    Protocol::beginWire();
+    if (!g_power.quickResumeCheck()) PdbSleep::enter(PdbSleep::resumeVoltage());
+  }
+  PdbSleep::releaseHolds();
+
+  settingsLoad();
+  Clock::begin();
+  g_eventLog.begin();
+  g_eventLog.add((String(F("ACILIS ")) + ROBOT_FW_VERSION + F(" neden: ") + bootReasonText()).c_str());
+  g_stats.begin();
   g_robotState.begin();
   g_statusLed.begin(STATUS_NEOPIXEL_PIN, STATUS_NEOPIXEL_BRIGHTNESS);
   g_statusLed.setState(LED_BOOTING);
@@ -642,13 +745,21 @@ void setup() {
 #endif
 
   g_rxLine.reserve(256);
-  g_lcdLineTmp.reserve(24);
 #if RFID_ENABLED
   g_lastRfid.reserve(16);
 #endif
   g_lastSpeech.reserve(64);
 
   Protocol::beginWire();
+  // Power board first: zero-current calibration runs while the motor rail is still idle.
+  g_power.setEventSink(publishEventJson);
+  g_power.setOledPage(OledPages::render);
+  g_power.setLowPowerHook(enterLowPowerPeripherals);
+#if defined(ARDUINO_ARCH_ESP32)
+  g_power.begin(esp_reset_reason() == ESP_RST_POWERON);
+#else
+  g_power.begin(true);
+#endif
   robot.begin();
 #if SERVO_USE_PCA9685
   bootInfo("pca9685", robot.servos.driverOk());
@@ -660,8 +771,8 @@ void setup() {
   uint16_t ppr0 = HALL_PULSES_PER_REV_0;
   uint16_t ppr1 = HALL_PULSES_PER_REV_1;
   SentryStorage::loadHallPpr(ppr0, ppr1);
-  g_hall0.begin(HALL_PIN_0, ppr0, (bool)HALL_ANALOG_MODE, HALL_ANALOG_THRESHOLD);
-  g_hall1.begin(HALL_PIN_1, ppr1, (bool)HALL_ANALOG_MODE, HALL_ANALOG_THRESHOLD);
+  g_hall0.begin(HALL_PIN_0, ppr0, (bool)HALL_ANALOG_MODE);
+  g_hall1.begin(HALL_PIN_1, ppr1, (bool)HALL_ANALOG_MODE);
   robot.steppers.attachHallEncoders(&g_hall0, &g_hall1);
 
   bool l0 = robot.steppers.loadPidFromEeprom(0);
@@ -686,8 +797,12 @@ void setup() {
   uint8_t lcd1Addr = LCD_I2C_ADDR;
   bool p1 = i2cDevicePresent(lcd1Addr);
   if (!p1) {
-    const uint8_t scanCandidates[] = {0x27, 0x3F, 0x3E, 0x26, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25};
+    // 0x20 is the power board PCF8574 (Pi / motor power switch): never probe it as an LCD.
+    const uint8_t scanCandidates[] = {0x27, 0x3F, 0x3E, 0x26, 0x21, 0x22, 0x23, 0x24, 0x25};
     for (size_t si = 0; si < sizeof(scanCandidates); ++si) {
+      if (scanCandidates[si] == PDB_PCF8574_ADDR) {
+        continue;
+      }
       if (i2cDevicePresent(scanCandidates[si])) {
         lcd1Addr = scanCandidates[si];
         p1 = true;
@@ -696,39 +811,15 @@ void setup() {
     }
   }
   g_lcd1Ok = p1;
-  if (p1) {
-    uint8_t rows = LCD_ROWS;
-    bool split = (bool)LCD_16X1_SPLIT_ROW;
-    if (LCD_AUTO_PROMOTE_16X2_IF_SINGLE && LCD_COLS == 16 && rows == 1) {
-      rows = 2;
-      split = false;
-    }
-    g_lcd1.begin(lcd1Addr, LCD_COLS, rows, split);
-  }
-  g_lcdStatus.begin("", 0);
-#if VIRTUAL_MENU_ENABLED
-  g_irMenu.reset();
-  g_irMenu.showHome();
+  if (p1) g_lcd1.begin(lcd1Addr);
 #endif
-  if (BOOT_STATUS_ENABLED && lcdHubAny()) {
-    bootUiStep(F("SentryBOT S3"), F("N16R8 BOOT"), BOOT_SPLASH_MS);
-    bootInfo("lcd1", g_lcd1Ok);
-    bootUiStep(F("LCD1"), g_lcd1Ok ? F("OK") : F("MISSING"), g_lcd1Ok ? BOOT_STATUS_OK_MS : BOOT_STATUS_FAIL_MS);
-
-    bool imuOk = robot.imu.isReady();
-    bootInfo("imu", imuOk);
-    bootUiStep(F("IMU"), imuOk ? F("OK") : F("MISSING"), imuOk ? BOOT_STATUS_OK_MS : BOOT_STATUS_FAIL_MS);
-
-#if SERVO_USE_PCA9685
-    bool pcaOk = i2cDevicePresent(PCA9685_ADDR);
-    bootInfo("pca9685", pcaOk);
-    bootUiStep(F("SERVO"), pcaOk ? F("PCA9685 OK") : F("PCA MISSING"), pcaOk ? BOOT_STATUS_OK_MS : BOOT_STATUS_FAIL_MS);
-#else
-    bootInfo("servo_direct", true);
-    bootUiStep(F("SERVO"), F("PWM GPIO42/47"), BOOT_STATUS_OK_MS);
-#endif
-  }
-#endif
+  const bool pdbOk = g_power.snapshot().ads_ok && g_power.snapshot().pcf_ok;
+  bootInfo("lcd1", g_lcd1Ok);
+  bootInfo("imu", robot.imu.isReady());
+  bootInfo("pdb", pdbOk);
+  bootStep(1, 5, "Guc karti", pdbOk, "Denge");
+  bootStep(2, 5, "Denge", robot.imu.isReady(), "Kafa servo");
+  bootStep(3, 5, "Kafa servo", robot.servos.driverOk(), "Sensorler");
 
 #if RFID_ENABLED
   g_rfid.begin(RFID_SS_PIN, RFID_RST_PIN);
@@ -751,17 +842,20 @@ void setup() {
 #if IR_HW_ENABLED
   g_irHw.begin(IR_PIN);
 #endif
+  settingsApplyAll();
 #if DS18_ENABLED
   g_ds18.begin(DS18_PIN);
 #endif
-#if VIRTUAL_MENU_ENABLED && LCD_ENABLED
-  g_irMenu.setLcdPrint([](const String &top, const String &bottom) { g_lcdStatus.showTo(LCD_TGT_1, top, bottom, true); });
-  g_irMenu.reset();
+#if I2C_SCAN_ENABLED
+  I2cScan::report(SERIAL_IO, false); // spare-socket sensors + unknown devices
 #endif
+  g_menu.begin();
+  bootStep(4, 5, "Sensorler", true, "Wi-Fi");
 
   g_statusLed.setState(LED_WIFI_CONNECTING);
   g_statusLed.renderImmediate();
   g_webServer.begin();
+  bootStep(5, 5, "Wi-Fi", g_webServer.isNetworkReady(), "");
 
 #if BOOT_CALIBRATION_PROMPT
   unsigned long t0 = millis();
@@ -780,6 +874,9 @@ void setup() {
   }
 #endif
 
+#if LCD_ENABLED
+  g_lcd1.setAsync(true); // from here on LCD frames are diffed and written a few chars per loop
+#endif
   lastHeartbeatMs = millis();
   publishStateSnapshot();
   SERIAL_IO.println(F("{\"ok\":true,\"msg\":\"ready\",\"board\":\"esp32s3-n16r8\"}"));
@@ -803,15 +900,15 @@ void setup() {
       NULL,
       3,
       NULL,
-      1 // Core 1: realtime actuators & sensors; Core 0: Wi-Fi & HTTP dashboard
+      1 // Core 1: control loop (+ StepGen timer ISR); Core 0: Wi-Fi stack + webTask
   );
+  xTaskCreatePinnedToCore(webTask, "SentryWeb", 10240, NULL, 1, NULL, 0);
 #endif
 }
 
 void loop() {
 #if defined(ARDUINO_ARCH_ESP32)
-  g_webServer.tick();
-  vTaskDelay(pdMS_TO_TICKS(2));
+  vTaskDelay(pdMS_TO_TICKS(1000)); // work lives in controlTask (Core 1) and webTask (Core 0)
 #else
   g_webServer.tick();
   stepControlLoopIteration();

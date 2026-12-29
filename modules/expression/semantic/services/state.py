@@ -70,6 +70,7 @@ class ExpressionState:
     energy: str = "normal"
     speaking: bool = False
     listening: bool = False
+    thinking: bool = False
     confidence: float = 0.5
     source: str = "system"
     reason: str = "boot"
@@ -130,10 +131,9 @@ class SemanticExpressionEngine(ExpressionStateEventsMixin):
                 next_state.attention = _choice(payload.get("attention"), _ALLOWED_ATTENTION, next_state.attention)
             if "energy" in payload:
                 next_state.energy = _choice(payload.get("energy"), _ALLOWED_ENERGY, next_state.energy)
-            if "speaking" in payload:
-                next_state.speaking = bool(payload.get("speaking"))
-            if "listening" in payload:
-                next_state.listening = bool(payload.get("listening"))
+            for activity in ("speaking", "listening", "thinking"):
+                if activity in payload:
+                    setattr(next_state, activity, bool(payload.get(activity)))
             if "confidence" in payload:
                 next_state.confidence = _float01(payload.get("confidence"), next_state.confidence)
             next_state.source = str(payload.get("source") or source or "api")[:80]

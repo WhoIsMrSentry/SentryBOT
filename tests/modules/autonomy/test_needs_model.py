@@ -42,3 +42,32 @@ def test_update_grows_stimulation_and_drains_rest():
     needs = mood.get_needs()
     assert needs["stimulation"] > 30.0
     assert needs["rest"] < 70.0
+
+
+def test_loneliness_grows_alone_and_a_talk_takes_it_away():
+    mood = MoodManager({"defaults": {"mood": {"needs": {"social": {"initial": 50, "growth_per_s": 0.1,
+                        "growth_in_company_per_s": 0.0, "talk_relief": 25}}}}}, social_db=None)
+    mood.last_update -= 100.0
+    mood.update()
+    assert 59.0 < mood.get_needs()["social"] < 61.0
+    mood.last_update -= 100.0
+    mood.update(company=True)
+    assert 59.0 < mood.get_needs()["social"] < 61.0
+    mood.talked_with_somebody()
+    assert mood.get_needs()["social"] < 40.0
+
+
+def test_feelings_come_to_rest_from_both_sides():
+    config = {"defaults": {"mood": {"baseline": {"happiness": 55}, "half_life_s": {"happiness": 100}}}}
+    for start, halfway in ((95, 75), (15, 35)):
+        mood = MoodManager(config, social_db=None)
+        mood.state["happiness"] = start
+        mood.last_update -= 100.0
+        mood.update()
+        assert abs(mood["happiness"] - halfway) < 0.5
+
+
+def test_praise_makes_less_lonely():
+    mood = MoodManager(_cfg(), social_db=None)
+    mood.apply_affective_event("user_praise")
+    assert mood.get_needs()["social"] == 40.0

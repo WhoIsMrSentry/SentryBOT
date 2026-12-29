@@ -30,6 +30,32 @@ _THEME_SPECS: Dict[str, Dict[str, Any]] = {
             "hero-bg": "#18070e",
         },
     ),
+    "sade": dict(
+        name="sade",
+        primary="#38c8ff",
+        secondary="#7fd0e8",
+        accent="#38c8ff",
+        warning="#ffd166",
+        error="#ff5d5d",
+        success="#4ad462",
+        background="#0d1317",
+        surface="#1f2a31",
+        panel="#141c21",
+        foreground="#eef3f5",
+    ),
+    "robot": dict(
+        name="robot",
+        primary="#f2b632",
+        secondary="#38c8ff",
+        accent="#f2b632",
+        warning="#ffd166",
+        error="#ff5d5d",
+        success="#4ad462",
+        background="#17120a",
+        surface="#33281a",
+        panel="#211a0f",
+        foreground="#f7f1e6",
+    ),
     "posting": dict(
         name="posting",
         primary="#458588",
@@ -252,6 +278,7 @@ class _LazyThemeMapping(Mapping[str, "Theme"]):
 THEMES: Mapping[str, "Theme"] = _LazyThemeMapping(_THEME_SPECS)
 
 DEFAULT_THEME_NAME = "sentry-crimson"
+_TITLES = {"sade": "Sade", "robot": "Robot", "sentry-crimson": "Sentry"}
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = _REPO_ROOT / "config" / "tui_theme.txt"
 
@@ -276,6 +303,10 @@ def save_theme_name(name: str, config_path: Path | None = None) -> None:
             target.write_text(name, encoding="utf-8")
         except Exception:
             pass
+
+
+def theme_title(name: str) -> str:
+    return _TITLES.get(name, name.replace("-", " ").title())
 
 
 def get_theme_names() -> List[str]:

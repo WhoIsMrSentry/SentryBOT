@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import subprocess
 import sys
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 try:
@@ -30,6 +29,7 @@ try:
     PICAM_AVAILABLE = True
 except Exception as exc:
     PICAM_IMPORT_ERROR = repr(exc)
+    _path_before = list(sys.path)
     for path in ("/usr/lib/python3/dist-packages", "/usr/local/lib/python3/dist-packages"):
         if os.path.isdir(path) and path not in sys.path:
             sys.path.append(path)
@@ -40,45 +40,35 @@ except Exception as exc:
         PICAM_AVAILABLE = True
         PICAM_IMPORT_ERROR = None
     except Exception as second_exc:
+        sys.path[:] = _path_before  # another Python's packages must not fill in for ours
         Picamera2 = None
         PICAM_IMPORT_ERROR = repr(second_exc)
 
-from modules.common.runtime_target import assert_raspberry_pi
-from .capture_bridge import BRIDGE_WORKER_CODE, find_system_picam_python
+from modules.common.runtime_target import assert_raspberry_pi, detect_runtime_target, is_wsl
+from modules.common.system_python import system_python_with
+from .capture_bridge import CameraBridge, CameraProcess
 from .capture_loops import CaptureLoopsMixin
-
-_SYSTEM_PICAM_LOCK = threading.Lock()
-_SYSTEM_PICAM_PYTHON: Optional[str] = None
-_SYSTEM_PICAM_PROBED = False
+from .frame_tools import Pace, apply_frame_flip, from_jpeg, to_jpeg
+from .windows_webcam import NO_FFMPEG, WindowsWebcam, windows_ffmpeg
 
 logger = logging.getLogger("camera.capture")
 MetadataListener = Callable[[Dict[str, Any]], None]
-
-
-def _resolve_system_picam_python() -> Optional[str]:
-    """Lazily locate system picamera2 interpreter on first start (avoids import delay)."""
-    global _SYSTEM_PICAM_PYTHON, _SYSTEM_PICAM_PROBED, PICAM_AVAILABLE, PICAM_IMPORT_ERROR
-    with _SYSTEM_PICAM_LOCK:
-        if not _SYSTEM_PICAM_PROBED:
-            _SYSTEM_PICAM_PYTHON = find_system_picam_python()
-            _SYSTEM_PICAM_PROBED = True
-            if Picamera2 is None and _SYSTEM_PICAM_PYTHON is not None:
-                PICAM_AVAILABLE = True
-                PICAM_IMPORT_ERROR = None
-        return _SYSTEM_PICAM_PYTHON
 
 
 @dataclass
 class CaptureConfig:
     size: Tuple[int, int] = (1280, 720)
     pixel_format: str = "RGB888"
-    frame_rate: int = 30
     target_fps: int = 30
-    backend: str = "picamera2"
+    backend: str = "auto"  # the camera of a Pi when there is one, else the webcam; "opencv": only the webcam
     source: Union[int, str] = 0
     jpeg_quality: int = 80
     flip: str = "none"
     camera_num: int = 0
+    frozen_after_s: float = 3.0  # a picture older than this is not what the camera sees now
+    imx500: Optional[Dict[str, Any]] = None  # Imx500Config for the bridge: read there what the camera recognised
+    bridge: Dict[str, Any] = field(default_factory=dict)  # restart_waits_s, silence_s, first_picture_s
+    webcam: Dict[str, Any] = field(default_factory=dict)  # name, ffmpeg, first_picture_s: only in WSL
 
 
 CAMERA_CAPTURE_LAZY_OPEN_CONTRACT = True
@@ -151,18 +141,13 @@ class FramePublisher:
             if self._frame_bytes is not None:
                 return self._frame_bytes
             if self._raw_frame is not None and cv2 is not None:
-                try:
-                    ok, encoded = cv2.imencode(
-                        ".jpg",
-                        self._raw_frame,
-                        [int(cv2.IMWRITE_JPEG_QUALITY), int(max(1, min(100, self._jpeg_quality)))],
-                    )
-                    if ok:
-                        self._frame_bytes = encoded.tobytes()
-                        return self._frame_bytes
-                except Exception:
-                    pass
-            return None
+                self._frame_bytes = to_jpeg(self._raw_frame, self._jpeg_quality) or None
+            return self._frame_bytes
+
+    @property
+    def age_s(self) -> Optional[float]:
+        with self._lock:
+            return max(0.0, time.time() - self._frame_ts) if self._frame_ts else None
 
     def wait_for_frame(
         self,
@@ -189,7 +174,7 @@ class FramePublisher:
                 "has_frame": (self._frame_bytes is not None) or (self._raw_frame is not None),
                 "frame_count": self._frame_count,
                 "subscribers": self._subscribers,
-                "last_frame_age_s": max(0.0, time.time() - self._frame_ts) if self._frame_ts else None,
+                "last_frame_age_s": self.age_s,
             }
 
 
@@ -200,9 +185,8 @@ class CameraCapture(CaptureLoopsMixin):
         self._state_lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._stderr_thread: Optional[threading.Thread] = None
         self._picam: Optional[Any] = None
-        self._proc: Optional[subprocess.Popen] = None
+        self._bridge: Optional[CameraProcess] = None
         self._cv2_cap: Optional[Any] = None
         self._listeners_lock = threading.RLock()
         self._metadata_listeners: List[MetadataListener] = []
@@ -217,8 +201,29 @@ class CameraCapture(CaptureLoopsMixin):
         return bool(self._thread is not None and self._thread.is_alive())
 
     @property
+    def bridged(self) -> bool:
+        """The camera of the Pi runs in the system's own Python, which also reads the AI camera."""
+        return isinstance(self._bridge, CameraBridge)
+
+    @property
+    def stands_still(self) -> bool:
+        """It is the webcam of a computer: it does not turn with the robot's head."""
+        here = self.running and self._picam is None and not self.bridged
+        return here and not detect_runtime_target().is_raspberry_pi
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error or (self._bridge.error if self._bridge is not None else "")
+
+    @property
     def gave_up(self) -> bool:
-        return bool(self._last_error and not self.running)
+        return bool(self.last_error and not self.running)
+
+    @property
+    def sees(self) -> bool:
+        """There is a picture, and it is from now."""
+        age = self.pub.age_s
+        return bool(self.running and age is not None and age <= self.cfg.frozen_after_s)
 
     def subscribe_metadata(self, listener: MetadataListener) -> Callable[[], None]:
         with self._listeners_lock:
@@ -232,26 +237,13 @@ class CameraCapture(CaptureLoopsMixin):
         return unsubscribe
 
     def _effective_fps(self) -> int:
-        return max(1, int(getattr(self.cfg, "target_fps", 0) or self.cfg.frame_rate or 30))
+        return max(1, int(self.cfg.target_fps))
 
-    def _drain_bridge_stderr(self, proc: subprocess.Popen) -> None:
-        stderr = proc.stderr
-        if stderr is None:
-            return
-        try:
-            for raw_line in iter(stderr.readline, b""):
-                if self._stop.is_set():
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                if "ERROR" in line:
-                    self._last_error = line
-                    logger.warning("Picamera2 bridge stderr: %s", line)
-                else:
-                    logger.debug("Picamera2 bridge stderr: %s", line)
-        except Exception:
-            pass
+    def _run(self, name: str, loop: Callable[..., None], *args: Any) -> None:
+        self._stop.clear()
+        self._last_error = ""
+        self._thread = threading.Thread(target=loop, args=args, name=name, daemon=True)
+        self._thread.start()
 
     def start(self) -> bool:
         with self._state_lock:
@@ -260,136 +252,113 @@ class CameraCapture(CaptureLoopsMixin):
             assert_raspberry_pi()
 
             fps = self._effective_fps()
-            backend_pref = str(getattr(self.cfg, "backend", "picamera2") or "picamera2").strip().lower()
-            try_picam = backend_pref not in {"opencv", "opencv_v4l2", "v4l2", "cv2"}
-
-            if try_picam and Picamera2 is not None:
-                if cv2 is None:
-                    raise RuntimeError(f"OpenCV JPEG encoder unavailable: {CV2_IMPORT_ERROR}")
-                try:
-                    camera = Picamera2(int(self.cfg.camera_num))
-                    controls = {"FrameRate": float(fps)}
-                    configuration = camera.create_video_configuration(
-                        main={"size": tuple(self.cfg.size), "format": str(self.cfg.pixel_format)},
-                        controls=controls,
-                        buffer_count=6,
-                        queue=True,
-                    )
-                    camera.configure(configuration)
-                    camera.start()
-                    self._picam = camera
-                    self._stop.clear()
-                    self._last_error = ""
-                    self._thread = threading.Thread(target=self._capture_loop, name="picamera2-capture", daemon=True)
-                    self._thread.start()
+            backend_pref = str(self.cfg.backend or "auto").strip().lower()
+            if backend_pref not in {"opencv", "opencv_v4l2", "v4l2", "cv2"}:
+                if self._start_picamera(fps) or self._start_bridge(fps):
                     return True
-                except Exception as exc:
-                    logger.warning("In-process Picamera2 start failed: %s; trying bridge...", exc)
+            if self._start_opencv(fps) or self._start_windows_webcam(fps):
+                return True
 
-            sys_py = _resolve_system_picam_python() if try_picam else None
-            if sys_py is not None:
-                try:
-                    self._stop.clear()
-                    self._last_error = ""
-                    args = [
-                        sys_py,
-                        "-c",
-                        BRIDGE_WORKER_CODE,
-                        str(self.cfg.camera_num),
-                        str(self.cfg.size[0]),
-                        str(self.cfg.size[1]),
-                        str(fps),
-                        str(self.cfg.jpeg_quality),
-                        str(self.cfg.flip),
-                        str(self.cfg.pixel_format),
-                    ]
-                    self._proc = subprocess.Popen(
-                        args,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        bufsize=0,
-                    )
-                    self._stderr_thread = threading.Thread(
-                        target=self._drain_bridge_stderr,
-                        args=(self._proc,),
-                        name="picamera2-bridge-stderr",
-                        daemon=True,
-                    )
-                    self._stderr_thread.start()
-                    self._thread = threading.Thread(
-                        target=self._bridge_capture_loop,
-                        name="picamera2-bridge-capture",
-                        daemon=True,
-                    )
-                    self._thread.start()
-                    logger.info("Picamera2 system bridge capture started via %s", sys_py)
-                    return True
-                except Exception as exc:
-                    logger.warning("Picamera2 system bridge start failed: %s; trying cv2...", exc)
-
-            if cv2 is not None:
-                source = getattr(self.cfg, "source", None)
-                cap_target = int(self.cfg.camera_num) if source in (None, "") else source
-                try:
-                    cap = cv2.VideoCapture(cap_target)
-                    if cap.isOpened():
-                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.size[0])
-                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.size[1])
-                        cap.set(cv2.CAP_PROP_FPS, fps)
-                        self._cv2_cap = cap
-                        self._stop.clear()
-                        self._last_error = ""
-                        self._thread = threading.Thread(target=self._cv2_capture_loop, name="cv2-capture", daemon=True)
-                        self._thread.start()
-                        logger.info("OpenCV VideoCapture started for source %s", cap_target)
-                        return True
-                    cap.release()
-                except Exception as exc:
-                    logger.warning("OpenCV VideoCapture start failed: %s", exc)
-
+            reason = NO_FFMPEG if is_wsl() else str(PICAM_IMPORT_ERROR or "No suitable camera backend")
             if os.environ.get("SENTRYBOT_ALLOW_PC_FALLBACK") == "1" or os.environ.get("SENTRYBOT_PROFILE") in {"pc", "pc-test"}:
-                self._last_error = str(PICAM_IMPORT_ERROR or "No suitable camera backend")
-                logger.warning("Camera hardware unavailable (PC/WSL fallback mode): %s", self._last_error)
+                self._last_error = reason
+                logger.warning("Camera hardware unavailable (PC/WSL fallback mode): %s", reason)
                 return False
+            raise RuntimeError(f"Picamera2 unavailable: {reason}")
 
-            raise RuntimeError(f"Picamera2 unavailable: {PICAM_IMPORT_ERROR or 'No suitable camera backend'}")
+    def _start_picamera(self, fps: int) -> bool:
+        if Picamera2 is None:
+            return False
+        if cv2 is None:
+            raise RuntimeError(f"OpenCV JPEG encoder unavailable: {CV2_IMPORT_ERROR}")
+        try:
+            camera = Picamera2(int(self.cfg.camera_num))
+            configuration = camera.create_video_configuration(
+                main={"size": tuple(self.cfg.size), "format": str(self.cfg.pixel_format)},
+                controls={"FrameRate": float(fps)},
+                buffer_count=6,
+                queue=True,
+            )
+            camera.configure(configuration)
+            camera.start()
+        except Exception as exc:
+            logger.warning("In-process Picamera2 start failed: %s; trying bridge...", exc)
+            return False
+        self._picam = camera
+        self._run("picamera2-capture", self._capture_loop)
+        return True
+
+    def _start_bridge(self, fps: int) -> bool:
+        python = system_python_with("picamera2")
+        if python is None:
+            return False
+        settings = {
+            "camera_num": int(self.cfg.camera_num),
+            "size": list(self.cfg.size),
+            "pixel_format": str(self.cfg.pixel_format),
+            "fps": fps,
+            "jpeg_quality": int(self.cfg.jpeg_quality),
+            "flip": str(self.cfg.flip),
+            "imx500": self.cfg.imx500,
+        }
+        self._bridge = CameraBridge(python, settings, self.pub.set_jpeg, self._notify_metadata, **self.cfg.bridge)
+        self._run("picamera2-bridge", self._bridge.run, self._stop)
+        logger.info("Camera runs in the system's own Python (%s)", python)
+        return True
+
+    def _start_opencv(self, fps: int) -> bool:
+        if cv2 is None:
+            return False
+        target = int(self.cfg.camera_num) if self.cfg.source in (None, "") else self.cfg.source
+        try:
+            cap = cv2.VideoCapture(target)
+            if not cap.isOpened():
+                cap.release()
+                return False
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.cfg.size[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.cfg.size[1])
+            cap.set(cv2.CAP_PROP_FPS, fps)
+        except Exception as exc:
+            logger.warning("OpenCV VideoCapture start failed: %s", exc)
+            return False
+        self._cv2_cap = cap
+        self._run("cv2-capture", self._cv2_capture_loop)
+        logger.info("OpenCV VideoCapture started for source %s", target)
+        return True
+
+    def _start_windows_webcam(self, fps: int) -> bool:
+        ffmpeg = windows_ffmpeg(str(self.cfg.webcam.get("ffmpeg") or "")) if is_wsl() else None
+        if ffmpeg is None:
+            return False
+        pace = Pace(fps)
+        patience = {**self.cfg.bridge, "first_picture_s": float(self.cfg.webcam.get("first_picture_s", 20.0))}
+        self._bridge = WindowsWebcam(
+            ffmpeg, str(self.cfg.webcam.get("name") or ""), self.cfg.size,
+            lambda picture: self._publish_jpeg(picture) if pace.passes() else None, **patience,
+        )
+        self._run("windows-webcam", self._bridge.run, self._stop)
+        logger.info("The webcam of Windows is read through %s", ffmpeg)
+        return True
+
+    def _publish_jpeg(self, picture: bytes) -> None:
+        if str(self.cfg.flip or "none").lower() == "none":
+            self.pub.set_jpeg(picture)
+        else:
+            self.pub.set_raw_frame(apply_frame_flip(from_jpeg(picture), self.cfg.flip), quality=int(self.cfg.jpeg_quality))
 
     def stop(self) -> None:
         with self._state_lock:
             self._stop.set()
             self.pub.wake_all()
 
+            if self._bridge is not None:
+                self._bridge.close()  # first, or the loop would wait for the next picture
+
             thread = self._thread
             self._thread = None
             if thread and thread.is_alive():
-                thread.join(timeout=2.0)
-
-            proc = self._proc
-            self._proc = None
-            if proc is not None:
-                try:
-                    if proc.stdout is not None:
-                        try:
-                            proc.stdout.close()
-                        except Exception:
-                            pass
-                    if proc.stderr is not None:
-                        try:
-                            proc.stderr.close()
-                        except Exception:
-                            pass
-                    proc.terminate()
-                    proc.wait(timeout=1.5)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-
-            err_thread = self._stderr_thread
-            self._stderr_thread = None
-            if err_thread and err_thread.is_alive():
-                err_thread.join(timeout=1.0)
+                thread.join(timeout=5.0)
+            self._bridge = None
 
             camera = self._picam
             self._picam = None
@@ -412,9 +381,9 @@ class CameraCapture(CaptureLoopsMixin):
                     pass
 
     def status(self) -> Dict[str, Any]:
-        backend = str(getattr(self.cfg, "backend", "picamera2") or "picamera2")
-        if self._proc is not None:
-            backend = "picamera2_bridge"
+        backend = str(getattr(self.cfg, "backend", "auto") or "auto")
+        if self._bridge is not None:
+            backend = "picamera2_bridge" if self.bridged else "windows_webcam"
         elif self._cv2_cap is not None:
             backend = "opencv_v4l2"
         elif self._picam is not None:
@@ -430,11 +399,13 @@ class CameraCapture(CaptureLoopsMixin):
             "jpeg_quality": int(self.cfg.jpeg_quality),
             "running": self.running,
             "gave_up": self.gave_up,
-            "picamera2_available": bool(PICAM_AVAILABLE or _SYSTEM_PICAM_PYTHON is not None),
+            "sees": self.sees,
+            "bridge_restarts": self._bridge.restarts if self._bridge is not None else 0,
+            "picamera2_available": bool(PICAM_AVAILABLE or self.bridged),
             "picamera2_import_error": PICAM_IMPORT_ERROR,
             "opencv_available": cv2 is not None,
             "opencv_import_error": CV2_IMPORT_ERROR,
-            "last_error": self._last_error,
+            "last_error": self.last_error,
             **self.pub.status(),
         }
 
@@ -463,7 +434,8 @@ class CameraCapture(CaptureLoopsMixin):
                         await asyncio.sleep(sleep_for)
 
     async def snapshot(self) -> Optional[bytes]:
-        return await asyncio.to_thread(self.pub.get_jpeg)
+        """What the camera sees now; nothing when it stands still, an old picture would be a lie."""
+        return await asyncio.to_thread(self.pub.get_jpeg) if self.sees else None
 
 
 __all__ = [

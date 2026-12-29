@@ -139,3 +139,26 @@ def test_idle_heartbeat_does_not_run_system1_or_semantic_actions(monkeypatch):
     assert args == ("BREATHE",)
     assert kwargs["emotions"] == ["neutral"]
     assert agent.semantic_calls == []
+
+
+def test_the_heartbeat_follows_its_settings():
+    """The resting light breathes by itself; a second breath would paint a neutral colour over the mood."""
+    from types import SimpleNamespace
+
+    from modules.agent_core.services.agent_context import AgentContextMixin
+
+    def built(**idle):
+        agent = SimpleNamespace(
+            config={"idle": idle, "sensor_loop": {"enabled": False}}, world_state=SimpleNamespace(), autonomy_client=None,
+            speech_arbiter=SimpleNamespace(), _safe_float=AgentContextMixin._safe_float,
+        )
+        try:
+            AgentContextMixin._init_background_threads(agent)
+        except AttributeError:
+            pass  # only the first half of the wiring is needed here
+        return agent.idle_system
+
+    off = built(enabled=False)
+    off.start()
+    assert off.running is False
+    assert built(enabled=True, breathe_interval_s=4).breathe_interval_s == 4.0

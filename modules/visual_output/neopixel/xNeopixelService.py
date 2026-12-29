@@ -24,16 +24,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
     cfg = load_config(config_path)
 
     hw = cfg.get("hardware", {})
-    drv_cfg = NeoDriverConfig(
-        device=str(hw.get("device", "/dev/spidev0.0")),
-        num_leds=int(hw.get("num_leds", 30)),
-        speed_khz=int(hw.get("speed_khz", 800)),
-        ws2812_spi_khz=int(hw.get("ws2812_spi_khz", 2400)),
-        backend=str(hw.get("backend", "auto")),
-        order=str(hw.get("order", "GRB")),
-        max_brightness=float(hw.get("max_brightness", 0.7)),
-        max_current_ma=int(hw.get("max_current_ma", 900)),
-    )
+    drv_cfg = NeoDriverConfig.from_config(hw)
 
     preset_meta = cfg.get("presets_meta", {}) if isinstance(cfg.get("presets_meta", {}), dict) else {}
     runner = NeoRunner(

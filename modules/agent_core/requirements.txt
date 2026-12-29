@@ -1,0 +1,6 @@
+# Finds memories and short requests by meaning (scripts/setup/install_sentence_model.py)
+numpy>=1.24.0
+onnxruntime>=1.16.0
+sentencepiece>=0.2.0
+# Web search (modules/common/yahoo_search.py); without it only Wikipedia is asked
+ddgs>=9.16.1

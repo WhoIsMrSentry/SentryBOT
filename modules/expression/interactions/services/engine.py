@@ -104,18 +104,8 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
                     color: Optional[str | tuple[int, int, int]] = None,
                     emotions: Optional[list[str]] = None,
                 ) -> None:
-                    try:
-                        if hasattr(self._runner, "companion_is_active") and self._runner.companion_is_active():
-                            return
-                        rgb = self._engine._normalize_color(color)
-                        kwargs: Dict[str, Any] = {}
-                        if rgb is not None:
-                            kwargs["color"] = rgb
-                        if emotions:
-                            kwargs["emotions"] = emotions
-                        self._runner.animate(name, **kwargs)
-                    except Exception:
-                        pass
+                    if not self.companion_is_busy():
+                        self.animate(name, emotions=emotions, color=color)
 
                 def companion_mode(self, mode: str, eye_color: Any = None) -> None:
                     try:
@@ -135,6 +125,11 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
                     except Exception:
                         pass
                     return False
+
+                def companion_is_busy(self) -> bool:
+                    """No effect may be shown now; a light that cannot say it is busy whenever it is on."""
+                    busy = getattr(self._runner, "companion_is_busy", None)
+                    return bool(busy()) if callable(busy) else self.companion_is_active()
 
             self.neo = _LocalNeoAdapter(provided, self)
         else:
@@ -253,7 +248,7 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
         emotions: Optional[list[str]] = None,
     ) -> Dict[str, Any]:
         dur = max(0, int(duration_ms))
-        if not force and self._companion_controls_leds():
+        if not force and self._lights_are_busy():
             return {"ok": False, "reason": "companion_active"}
         if not force and not self._effect_allowed("manual.effect"):
             return {"ok": False, "reason": "quiet_hours"}
@@ -404,6 +399,7 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
         self._update_arduino_state(now)
         net_burst = self._detect_net_burst(now, metrics)
         companion_leds = self._companion_controls_leds()
+        lights_busy = self._lights_are_busy()
         via_expr = self._uses_expression_output()
 
         decision: Optional[Tuple[str, Any]] = None
@@ -428,7 +424,7 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
             chosen_rule, holding_active_base = self._evaluate_rules()
             effect_active = now < self._active_effect_until
 
-            if manual_effect and companion_leds:
+            if manual_effect and lights_busy:
                 decision = ("companion_release", None)
             elif manual_effect and (manual_effect.get("force") or not effect_active):
                 if via_expr:
@@ -476,10 +472,10 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
                         decision = ("expr_rule_notify", (chosen_rule, act))
                 elif "companion" in act:
                     decision = ("direct_rule_companion", (chosen_rule, act))
-                elif not companion_leds and not effect_active:
-                    if "effect" in act:
+                elif not effect_active:
+                    if "effect" in act and not lights_busy:
                         decision = ("direct_rule_effect", (chosen_rule, act))
-                    elif "base" in act:
+                    elif "base" in act and not companion_leds:
                         decision = ("direct_rule_base", (chosen_rule, act))
 
             if decision is None and not companion_leds and not effect_active:
@@ -497,6 +493,7 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
         elif kind == "expr_manual_effect":
             dur = max(0, int(payload.get("duration_ms", 800)))
             self._notify_expression("interactions.effect", payload)
+            self._play_effect(payload)
             self._schedule_lights_release(dur)
         elif kind == "direct_manual_effect":
             self._render_manual_effect(now, payload)
@@ -515,6 +512,7 @@ class InteractionEngine(EngineGuardsMixin, EngineRenderMixin):
                     self._last_base = None
                     rule_obj.stamp()
                 self._notify_expression(f"interactions.{rule_obj.id}", {"rule": rule_obj.id, "action": act})
+                self._play_effect(eff)
                 self._schedule_lights_release(dur)
         elif kind == "expr_rule_notify":
             rule_obj, act = payload

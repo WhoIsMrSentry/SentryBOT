@@ -18,7 +18,7 @@ def _snap(**kwargs):
         "dominant_need": "curiosity",
         "recommended_goal": "inspect_environment",
         "confidence": 0.7,
-        "scores": {"curiosity": 70, "social": 20, "rest": 10, "safety": 5, "boredom": 15, "energy": 70},
+        "scores": {"curiosity": 70, "social": 20, "rest": 10, "safety": 95, "boredom": 15, "energy": 70},
         "perception": {"novelty": 0.3, "hazards": []},
         "preferences": {},
         "routines": {},
@@ -177,7 +177,7 @@ def test_soft_interrupt_owner_social_displaces_waiting_inspect():
         _snap(
             dominant_need="social",
             recommended_goal="engage_owner",
-            scores={"social": 85, "curiosity": 30, "safety": 5, "rest": 10, "energy": 70},
+            scores={"social": 85, "curiosity": 30, "safety": 95, "rest": 10, "energy": 70},
             perception={"novelty": 0.1},
         ),
         owner_present=True,
@@ -210,7 +210,7 @@ def test_weak_curiosity_still_resumes_waiting_without_owner():
     decision = svc.form(
         _snap(
             dominant_need="curiosity",
-            scores={"curiosity": 40, "social": 10, "safety": 5, "rest": 10, "energy": 70},
+            scores={"curiosity": 40, "social": 10, "safety": 95, "rest": 10, "energy": 70},
             perception={"novelty": 0.2},
         ),
         owner_present=False,
@@ -238,7 +238,7 @@ def test_safety_supersede_still_works():
     decision = svc.form(
         _snap(
             dominant_need="safety",
-            scores={"safety": 90, "curiosity": 20, "social": 10, "rest": 10, "energy": 70},
+            scores={"safety": 10, "curiosity": 20, "social": 10, "rest": 10, "energy": 70},
             perception={"hazards": ["obstacle"]},
         ),
         owner_present=False,

@@ -3,8 +3,9 @@ pyyaml
 pydantic-settings
 requests
 fastapi
-uvicorn
+uvicorn>=0.32.1  # older ones do not tell that a listener hung up: streams would go on for ever
 httpx
+psutil
 textual
 pytest
 numpy

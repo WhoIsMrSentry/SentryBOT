@@ -41,3 +41,18 @@ def test_autowriter_payloads_merge_in_world_memory():
     people = mem.recent(kind="people", limit=5)["items"]
     owner = next(item for item in people if item["name"] == "owner")
     assert owner["count"] == 2
+
+
+def test_objects_from_the_camera_are_stored_by_their_name():
+    seen = [{"label": "anahtar", "distance_m": 1.5}, {"name": "kitap", "bbox": [1, 2, 3, 4]}, {"distance_m": 2}]
+    names = [p["name"] for p in WorldMemoryAutoWriter().from_vision({"new_object": True, "objects": seen})]
+    assert names == ["anahtar", "kitap"]
+
+
+def test_things_have_one_owner():
+    """The vision module stores them with their place; the brain would only add names without one."""
+    from modules.autonomy.config_loader import load_config
+
+    writer = WorldMemoryAutoWriter(load_config()["world_memory_autowrite"])
+    seen = writer.from_vision({"new_object": True, "objects": [{"label": "anahtar"}], "hazards": ["obstacle close"]})
+    assert [p["kind"] for p in seen] == ["events"]

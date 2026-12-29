@@ -43,3 +43,30 @@ def test_watchdog_lifecycle():
     wd.stop()
     assert wd.status()["active"] is False
 
+
+
+def test_a_board_that_never_answered_is_not_lost():
+    """Without a board the robot raised a red emergency six seconds after every start."""
+    tripped = []
+    wd = HardwareSafetyWatchdog(timeout_s=0.1, check_interval_s=0.02, on_estop_callback=tripped.append)
+    wd.start()
+    try:
+        time.sleep(0.3)
+        assert not tripped and wd.status()["board_seen"] is False
+        wd.feed("esp_hb")  # now it is there, and its silence counts
+        time.sleep(0.3)
+        assert len(tripped) == 1
+    finally:
+        wd.stop()
+
+
+def test_motion_is_watched_even_before_the_first_answer():
+    tripped = []
+    wd = HardwareSafetyWatchdog(timeout_s=0.1, check_interval_s=0.02, on_estop_callback=tripped.append)
+    wd.start()
+    try:
+        wd.set_motion_state(True)
+        time.sleep(0.3)
+        assert len(tripped) == 1
+    finally:
+        wd.stop()

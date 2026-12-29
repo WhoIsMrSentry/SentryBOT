@@ -53,6 +53,9 @@ class HttpClient:
             timeout=timeout or self._default_timeout,
         )
 
+    def delete(self, path: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
+        return self._request("DELETE", path, params=params, timeout=self._default_timeout)
+
     def arduino_request(
         self,
         payload: Dict[str, Any],

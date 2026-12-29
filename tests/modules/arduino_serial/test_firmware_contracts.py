@@ -99,9 +99,9 @@ def test_esp32s3_n16r8_gpio_map_is_conflict_free_and_psram_safe():
     assert _extract_int_macro(xconfig, "PIN_PI_SERVO_2") == -1
 
 
-def test_web_ui_servo_buttons_respect_mechanical_bounds_and_uses_cached_state():
+def test_web_ui_head_respects_mechanical_bounds_and_uses_cached_state():
     xconfig = _read(XMAIN_DIR / "xConfig.h")
-    index_html = _read(XMAIN_DIR / "index.h")
+    index_html = _read(XMAIN_DIR / "web" / "cockpit.html")
 
     pan_min = _extract_int_macro(xconfig, "PAN_MIN")
     pan_max = _extract_int_macro(xconfig, "PAN_MAX")
@@ -111,19 +111,18 @@ def test_web_ui_servo_buttons_respect_mechanical_bounds_and_uses_cached_state():
     assert (float(pan_min), float(pan_max)) == SERVO_BOUNDS[0]
     assert (float(tilt_min), float(tilt_max)) == SERVO_BOUNDS[1]
 
-    matches = re.findall(r"cmd:'set_servo'\s*,\s*index:(\d+)\s*,\s*deg:(\d+)", index_html)
-    assert matches, "Expected raw servo buttons in xMain/index.h"
-    for idx_s, deg_s in matches:
-        idx, deg = int(idx_s), int(deg_s)
-        lo, hi = SERVO_BOUNDS[idx]
-        assert lo <= deg <= hi, f"Button deg={deg} outside SERVO_BOUNDS[{idx}]=({lo},{hi})"
+    # the head pad is clamped to the user's limits; until they are loaded, to the mechanical ones
+    fallback = {k: float(v) for k, v in re.findall(r'val\("(panMin|panMax|tiltMin|tiltMax)"\)\?\?(\d+)', index_html)}
+    assert (fallback["panMin"], fallback["panMax"]) == SERVO_BOUNDS[0]
+    assert (fallback["tiltMin"], fallback["tiltMax"]) == SERVO_BOUNDS[1]
+    assert "pan=cl(p,z.x0,z.x1);tilt=cl(q,z.y0,z.y1)" in index_html
 
     assert "cmd:'estop'" in index_html
     assert "cmd:'estop_clear'" in index_html
     assert "cmd:'status_led'" in index_html
     assert "fetchWithTimeout" in index_html and "AbortController" in index_html
-    poll_section = index_html[index_html.index("async function pollSensors()"):]
-    assert "/request" not in poll_section
+    poll_section = index_html.split("async function pollSensors()")[1].split("\nfunction ")[0]
+    assert "/panel" in poll_section and "cmd(" not in poll_section and "/request" not in poll_section
 
 
 def test_esp32s3_webserver_rtos_ipc_and_auth():
@@ -132,7 +131,7 @@ def test_esp32s3_webserver_rtos_ipc_and_auth():
     xmain = _read(XMAIN_DIR / "xMain.ino")
 
     assert "xQueueCreate" in web_h and "xSemaphoreCreateMutex" in web_h
-    assert "checkBridgeAuth" in web_h and "constantTimeEquals" in web_h
+    assert "authorize(ctx" in web_h and "keyMatches" in web_h and "constantTimeEquals" in web_h
     assert '"/state"' in web_h and '"/healthz"' in web_h and '"/send"' in web_h and '"/request"' in web_h and '"/led"' in web_h
     assert "http_requests" in state_h and "cmd_dropped" in state_h and "led_state" in state_h
     assert "xTaskCreatePinnedToCore" in xmain and "g_webServer.begin()" in xmain
@@ -149,7 +148,8 @@ def test_xmain_firmware_safety_bugfixes_and_nonblocking_invariants():
     xbuzzer = _read(XMAIN_DIR / "peripherals" / "xBuzzer.h")
     xds18 = _read(XMAIN_DIR / "peripherals" / "xDs18b20.h")
     xlcd = _read(XMAIN_DIR / "app" / "xLcdHub.h")
-    xirmenu = _read(XMAIN_DIR / "app" / "xIrMenuController.h")
+    xmenu = _read(XMAIN_DIR / "app" / "menu" / "xMenu.h")
+    xbridge = _read(XMAIN_DIR / "app" / "xMenuBridge.h")
     xnvs = _read(XMAIN_DIR / "xNvsStorage.h")
     xproto = _read(XMAIN_DIR / "xProtocol.h")
     xconfig = _read(XMAIN_DIR / "xConfig.h")
@@ -159,7 +159,8 @@ def test_xmain_firmware_safety_bugfixes_and_nonblocking_invariants():
     assert "<esp_task_wdt.h>" in xmain
     assert "esp_task_wdt_reset()" in xmain and "esp_task_wdt_add(" in xmain
     assert "<esp_task_wdt.h>" in xstepper and "setEnable(false)" in xstepper
-    assert "setMinPulseWidth" in xstepper
+    # Steps come from the StepGen timer ISR (pulse = one 50 us tick), not from polled AccelStepper
+    assert "StepGen::command" in xstepper and "<AccelStepper.h>" not in xstepper
     assert "SentryStorage::load" in xmain
     assert "<Preferences.h>" in xnvs
     assert "clearEstop()" in xrobot and "setEnable(false)" in xrobot
@@ -173,7 +174,13 @@ def test_xmain_firmware_safety_bugfixes_and_nonblocking_invariants():
     assert "robot.writePoseLimited(pose)" in xcommands
     assert "skateKi" in xrobot and "skateKd" in xrobot
     assert "IMU_POLL_MS" in xmain
-    assert xirmenu.count("robot.isEstopped()") >= 5
+    # During an e-stop the menu takes no key but OK (= re-arm), and no action moves or lights anything.
+    assert "if (_d.estop && _page != PG_ALARM) { if (k == KEY_OK) rearm(now); return; }" in xmenu
+    assert 'case ACT_DRIVE: {' in xbridge and "requestDrive(a * v" in xbridge
+    step = xbridge.split("case ACT_STEP: {")[1].split("case ACT_CLEAR_STALL")[0]
+    assert step.index("wheelGate()") < step.index("moveByOne(")
+    head = xbridge.split("static const char *moveHead(")[1].split("\n  }\n")[0]
+    assert head.index("robot.isEstopped()") < head.index("robot.head(")
 
     # Non-blocking peripherals: interrupt ultrasonic (ESP32 branch), interrupt hall, LEDC dual buzzer, async DS18
     ultra_esp32 = xultra.split("bool measureIfDue(unsigned long intervalMs)")[1].split("#else")[0]

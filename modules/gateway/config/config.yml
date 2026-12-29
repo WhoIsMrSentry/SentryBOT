@@ -33,6 +33,15 @@ include:
   calibration: false
 speech:
   listening: false
+runtime:
+  # Every module shares one Python process. With Python's own 5 ms a busy module delays each of the
+  # others by that much at every hand-over; 0.5 ms keeps short calls short. 0 leaves Python's value.
+  thread_switch_interval_ms: 0.5
+
+# The list of what is really there and what is only simulated: in the log after start, and in /healthz.
+body_parts:
+  tell_after_s: 12     # the camera and the board need a while to answer
+  quiet_after_s: 3     # a microphone that sent nothing for this long does not count as there
 
 security:
   enabled: true
@@ -49,26 +58,16 @@ security:
     - /healthz
     - /readyz
     - /status
+    - /runtime_console/healthz
   admin_write_prefixes:
     - /config
     - /ota
     - /scheduler/jobs
-  # Hassas GET/HEAD uclari: security.enabled=true iken bu prefixlerle eslesen
-  # okuma istekleri (kamera goruntusu, son duyulan konusma, ic durum/mood,
-  # telemetri, VLM baglami, agent/autonomy/sosyal durum) trust_loopback
-  # disindan geliyorsa gecerli bir API key ister. Listede olmayan diger GET
-  # uclari geriye donuk uyumluluk icin acik kalir.
-  protected_get_prefixes:
-    - /camera
-    - /speech/last
-    - /speech/direction
-    - /speech/track
-    - /state
-    - /telemetry
-    - /vlm
-    - /agent
-    - /autonomy
-    - /social
+  # Okuma (GET/HEAD) da anahtar ister: bazi okuma adresleri is yapar, ornegin
+  # /ollama/chat cevabindaki eylemler robota uygulanir. Anahtarsiz acik kalanlar
+  # yalniz bunlar; konsol sayfasi acik, gosterdigi veri degil.
+  open_get_prefixes:
+    - /console
 
 arduino_neopixel_bridge:
   expression_lease:

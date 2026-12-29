@@ -90,7 +90,7 @@ def test_final_cancels_stale_progress():
     assert cancelled["count"] >= 1
 
 
-def test_vlm_timeout_returns_cached_context_phrase():
+def test_when_the_model_is_late_it_tells_what_is_known():
     from modules.agent_core.services.tools import ToolRegistry
     from modules.agent_core.services.world_state import WorldState
     from modules.agent_core.services.slam import TopologicalMap
@@ -105,15 +105,16 @@ def test_vlm_timeout_returns_cached_context_phrase():
     slam.current_location = "base"
     ws = WorldState()
     sf = ActionSafetyFilter()
-    tr = ToolRegistry(None, mem, slam, ws, sf)
+    tr = ToolRegistry(Mock(), mem, slam, ws, sf)
 
     with patch("requests.post", side_effect=TimeoutError("timeout")):
         ctx_resp = Mock()
         ctx_resp.status_code = 200
         ctx_resp.json.return_value = {
             "available": True,
-            "context": {"summary": "önümde bir kişi var"}
+            "context": {"summary": "bir kişi"},
+            "text": "Kamerada 1 kişi var.",
         }
         with patch("requests.get", return_value=ctx_resp):
             out = tr.ask_vlm_about_scene("çevrede kim var")
-    assert "Görüntü işleme gecikti; elimdeki son görüntüye göre" in out
+    assert "Görüntü işleme gecikti" in out and "Kamerada 1 kişi var." in out

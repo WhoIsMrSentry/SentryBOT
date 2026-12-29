@@ -24,29 +24,31 @@ DEFAULT_HIDDEN_PATHS: tuple[str, ...] = (
     "/interactions/event",
     "/interactions/effect",
     "/neopixel/animate",
+    "/neopixel/paint",
+    "/neopixel/frame",
     "/oled_faces/manual",
+    "/oled_faces/order",
+    "/oled_faces/frame",
+    "/console",
+    "/runtime_console/snapshot",
+    "/runtime_console/stream",
+    "/runtime_console/stage",
+    "/runtime_console/page",
 )
 
 _DEFAULT_CONFIG: dict[str, Any] = {
     "mode": "dashboard",
     "colors": True,
-    "show_background_requests": False,
-    "aggregate_repeated_messages": True,
-    "repeat_summary_interval_s": 30,
-    "event_history": 8,
-    "max_message_width": 92,
-    "border": "rounded",
-    "hidden_paths": list(DEFAULT_HIDDEN_PATHS),
-    "channels": {
-        "CORE": ["gateway", "run_robot", "startup", "server", "scheduler"],
-        "AUDIO": ["speech", "wakeword", "stt", "microphone", "audio", "alsa", "openwakeword"],
-        "TTS": ["speak", "tts", "piper", "glados", "voice"],
-        "VISION": ["camera", "vlm", "imx500", "qwen", "vision", "face", "object"],
-        "AI": ["agent", "llm", "ollama", "google", "gemini", "tool", "planner"],
-        "FACE": ["neopixel", "oled", "expression", "emotion", "mood"],
-        "MOVE": ["arduino", "servo", "stepper", "motor", "piservo", "animate"],
-        "MEMORY": ["memory", "rag", "recall", "relationship", "social"],
+    "max_message_width": 120,
+    "stage": {
+        "hz": 10, "slow_every_s": 1.0, "drive": {"speed": 600, "turn": 400, "ttl_ms": 500},
+        "moments": {"keep": 400, "look_every_s": 0.25},
     },
+    "tui": {
+        "hz": 8, "rows": 150, "camera_every_s": 1.0, "pan_step": 15, "tilt_step": 10,
+        "stop_seen_after_s": 2.0, "rearm_after_s": 2.0, "quit_again_s": 3.0, "closes_within_s": 15.0,
+    },
+    "hidden_paths": list(DEFAULT_HIDDEN_PATHS),
 }
 
 
@@ -98,8 +100,4 @@ def load_config(
     if mode:
         cfg["mode"] = mode.strip().lower()
     cfg["colors"] = _env_bool("SENTRYBOT_CONSOLE_COLORS", bool(cfg.get("colors", True)))
-    cfg["show_background_requests"] = _env_bool(
-        "SENTRYBOT_SHOW_BACKGROUND_REQUESTS",
-        bool(cfg.get("show_background_requests", False)),
-    )
     return cfg

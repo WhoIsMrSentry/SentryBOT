@@ -20,15 +20,15 @@ from modules.ai_provider.services.chat import OllamaChatService
 from modules.ai_provider.services.clients import (
     CircuitOpenError,
     OllamaClient,
-    PriorityInferenceLock,
 )
 from modules.ai_provider.services.google_ai_client import GoogleAIStudioClient
 from modules.ai_provider.services.tags import extract_llm_tags
 from modules.ai_provider.services.translator import OllamaTranslator
+from modules.common.model_queue import ModelQueue
 
 
 def test_priority_inference_lock_concurrent_equal_and_ordered_priorities() -> None:
-    lock = PriorityInferenceLock()
+    lock = ModelQueue()
     order: list[str] = []
     ready = threading.Barrier(4)
     holder_entered = threading.Event()

@@ -94,7 +94,7 @@ def _brain_stub():
     brain.mood = type(
         "Md",
         (),
-        {"modify": lambda self, axis, amt: None, "state": {"energy": 50.0, "happiness": 50.0}},
+        {"modify": lambda self, axis, amt: None, "talked_with_somebody": lambda self: None, "state": {"energy": 50.0, "happiness": 50.0}},
     )()
     brain.client = type(
         "C",
@@ -108,6 +108,7 @@ def _brain_stub():
     rm.observe_person = lambda *a, **k: None
     rm.add_chat = lambda *a, **k: None
     brain.relationship_memory = rm
+    brain._people_noted_at, brain._vision_cfg = {}, {}
     return brain
 
 

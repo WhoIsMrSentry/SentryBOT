@@ -5,7 +5,7 @@ class UnavailableClient:
     def __init__(self):
         self.calls = 0
 
-    def chat(self, *args, **kwargs):
+    def chat_line(self, *args, **kwargs):
         self.calls += 1
         return {"ok": False, "error": "llm_model_unavailable"}
 

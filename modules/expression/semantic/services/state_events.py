@@ -43,11 +43,11 @@ def _build_default_mappings() -> Dict[str, Dict[str, str]]:
         "oled_moods": oled_moods,
         "led_modes": {
             "idle": "breathe",
-            "user": "listen",
+            "user": "eye",
             "sound": "pulse",
             "object": "eye",
-            "sleep": "off",
-            "internal": "thinking",
+            "sleep": "eye",
+            "internal": "eye",
             "camera": "eye",
         },
     }
@@ -60,6 +60,7 @@ class ExpressionStateEventsMixin:
     """Event patch extraction and hardware target derivation for expressions."""
 
     cfg: Dict[str, Any]
+    _state: Any
 
     def _patch_for_event(self, evt: str, data: Dict[str, Any]) -> Dict[str, Any]:
         if not evt:
@@ -155,16 +156,13 @@ class ExpressionStateEventsMixin:
                 "emotion": "listening", "arousal": "high", "attention": "user",
                 "energy": "high", "listening": True, "confidence": 0.95,
             }
-        if evt in {"speech.listen.start", "speech.listening", "speech.started"}:
+        if evt in {"speech.listen.start", "speech.listening", "speech.started", "speech.user_started"}:
             return {
                 "emotion": "listening", "arousal": "medium", "attention": "user",
                 "listening": True, "confidence": 0.85,
             }
-        if evt in {"speech.listen.stop", "speech.final", "speech.transcribed"}:
-            return {
-                "emotion": "thinking", "arousal": "medium", "attention": "internal",
-                "listening": False, "confidence": 0.85,
-            }
+        if evt in {"speech.final", "speech.transcribed", "speech.listen.stop", "speech.listen.end", "speech.end"}:
+            return self._is_over("listening")
         if evt in {"speak.started", "tts.started", "speech.speaking"}:
             return {
                 "emotion": "speaking", "arousal": "medium", "attention": "user",
@@ -188,8 +186,13 @@ class ExpressionStateEventsMixin:
                 "energy": "normal", "confidence": 0.65,
             }
 
-        if evt in {"agent.thinking", "llm.thinking", "brain.thinking"}:
-            return {"emotion": "thinking", "arousal": "medium", "attention": "internal", "confidence": 0.85}
+        if evt in {"agent.processing.start", "agent.thinking", "llm.thinking", "brain.thinking"}:
+            return {
+                "emotion": "thinking", "arousal": "medium", "attention": "internal",
+                "thinking": True, "listening": False, "confidence": 0.85,
+            }
+        if evt == "agent.processing.end":
+            return self._is_over("thinking")
         if evt in {"llm.unavailable", "llm.chat_unavailable", "ollama.unavailable", "ai.unavailable"}:
             return {
                 "emotion": "thinking", "arousal": "low", "attention": "internal",
@@ -208,7 +211,7 @@ class ExpressionStateEventsMixin:
         if evt in {"autonomy.sleep", "sleep.start", "idle.sleep"}:
             return {
                 "emotion": "sleepy", "arousal": "low", "attention": "sleep",
-                "energy": "low", "speaking": False, "listening": False, "confidence": 0.9,
+                "energy": "low", "speaking": False, "listening": False, "thinking": False, "confidence": 0.9,
             }
         if evt in {"autonomy.wake", "sleep.stop", "wake.start"}:
             return {"emotion": "alert", "arousal": "medium", "attention": "idle", "energy": "normal", "confidence": 0.8}
@@ -267,10 +270,7 @@ class ExpressionStateEventsMixin:
         if evt in {"interactions.idle"}:
             return {"emotion": "neutral", "arousal": "low", "attention": "idle", "energy": "normal", "confidence": 0.55}
         if evt in {"interactions.effect"}:
-            return {
-                "emotion": "alert", "arousal": "medium", "attention": "idle",
-                "confidence": 0.7, "reason": str(data.get("name") or "effect"),
-            }
+            return {}  # an effect is something to look at, not a mood
         if evt in {"interactions.base"}:
             return {"emotion": "neutral", "arousal": "low", "attention": "idle", "confidence": 0.5}
         if evt.startswith("interactions."):
@@ -332,6 +332,13 @@ class ExpressionStateEventsMixin:
                 return {"emotion": "happy", "arousal": "high", "attention": "user", "confidence": 0.75}
         return {}
 
+    def _is_over(self, activity: str) -> Dict[str, Any]:
+        """The robot stopped listening or thinking; a mood that came meanwhile stays."""
+        patch: Dict[str, Any] = {activity: False}
+        if self._state.emotion == activity:
+            patch.update(emotion="neutral", arousal="low", attention="idle", confidence=0.75)
+        return patch
+
     def _derive_targets(self, state: Dict[str, Any]) -> Dict[str, Any]:
         configured = self.cfg.get("mappings", {}) if isinstance(self.cfg.get("mappings", {}), dict) else {}
         mappings = dict(_DEFAULT_MAPPINGS)
@@ -355,6 +362,8 @@ class ExpressionStateEventsMixin:
         elif state.get("listening"):
             led_mode = "listen"
             color = str(colors.get("listening") or color)
+        elif state.get("thinking"):
+            led_mode = "thinking"
         return {
             "led": {"mode": led_mode, "color": color, "emotion": emotion},
             "oled": {"mood": str(oled.get(emotion) or emotion), "attention": attention},

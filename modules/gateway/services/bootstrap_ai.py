@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from functools import partial
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI
+
+from modules.common.failure_log import note_failure
 
 from .bootstrap_config import (
     _agent_section,
@@ -14,6 +17,15 @@ from .bootstrap_config import (
 )
 
 logger = logging.getLogger("gateway.bootstrap.ai")
+
+
+def make_track_callback(ardu: Any) -> Callable[[float, float], Any]:
+    """Sender for moves the head arbiter has already approved, so the transport must not ask it again."""
+
+    def _track(head_pan: float, head_tilt: float) -> Any:
+        return ardu.track(head_pan=float(head_pan), head_tilt=float(head_tilt), bypass_arbiter=True)
+
+    return _track
 
 
 def _include_vlm_bridge(app: FastAPI, started: Dict[str, object], cfg: Dict[str, Any]) -> None:
@@ -32,16 +44,12 @@ def _include_vlm_bridge(app: FastAPI, started: Dict[str, object], cfg: Dict[str,
             cam_hw = False
     if hasattr(processor, "set_camera_hardware_available"):
         processor.set_camera_hardware_available(cam_hw)
+    if getattr(cam_svc, "stands_still", False) is True:  # the webcam of a PC does not turn with the head
+        processor._follow_cfg["camera_on_head"] = False
     ardu = started.get("arduino")
     if ardu is not None and hasattr(processor, "set_track_callback") and hasattr(ardu, "track"):
 
-        def _track_callback(head_pan: float, head_tilt: float, drive: int = 0):
-            try:
-                return ardu.track(head_pan=float(head_pan), head_tilt=float(head_tilt), drive=int(drive))
-            except Exception:
-                return None
-
-        processor.set_track_callback(_track_callback)
+        processor.set_track_callback(make_track_callback(ardu))
 
     if _should_autostart_services():
         vision_cfg = vcfg.get("vision", {}) if isinstance(vcfg.get("vision", {}), dict) else {}
@@ -142,7 +150,7 @@ def _include_expression(app: FastAPI, started: Dict[str, object], cfg: Dict[str,
             adapters.setdefault("head_enabled", False)
     svc = xExpressionService(config_overrides=ecfg)
     started["expression"] = svc
-    router = get_expression_router(svc.engine)
+    router = get_expression_router(svc.engine, svc.output_bridge)
     if hasattr(router, "set_arbiter"):
         router.set_arbiter(svc.arbiter)
     app.include_router(router)
@@ -290,15 +298,9 @@ def _include_speaker_id(app: FastAPI, started: Dict[str, object]) -> None:
 def _include_ollama(app: FastAPI, started: Dict[str, object]) -> None:
     from modules.ai_provider.api.router import get_router as get_ollama_router  # type: ignore
 
-    # Try to load with new ai_provider section, fallback to old ollama section for backward compatibility
-    try:
-        from modules.common.config_loader import load_ai_provider_config as load_ai_provider_cfg  # type: ignore
-        ocfg = load_ai_provider_cfg(None)
-    except KeyError:
-        # Backward compatibility: try loading with old ollama section
-        from modules.ai_provider.config_loader import load_config as load_ollama_cfg  # type: ignore
-        ocfg = load_ollama_cfg(None)
-    app.include_router(get_ollama_router(ocfg))
+    from modules.ai_provider.config_loader import load_config as load_ollama_cfg  # type: ignore
+
+    app.include_router(get_ollama_router(load_ollama_cfg(None)))
     started["ollama"] = {"kind": "router", "mounted": True, "ok": True}
     logger.info("module ollama mounted")
 
@@ -417,7 +419,7 @@ def _include_display(app: FastAPI, started: Dict[str, object]) -> None:
     from modules.visual_output.display.xDisplayService import DisplayService  # type: ignore
     from modules.visual_output.display.api.router import get_router as get_display_router  # type: ignore
 
-    dcfg = _merge_with_agent_section(load_display_cfg(None), "display")
+    dcfg = load_display_cfg(None, _agent_section("display"))
     svc = DisplayService(dcfg, state_store=started.get("state_manager"))
 
     def _on_image_ready(frame: Any, _job: Any) -> None:
@@ -508,6 +510,105 @@ def _wire_head_arbiter(started: Dict[str, object]) -> None:
             logger.debug("autonomy head_arbiter attach skipped: %s", exc)
 
 
+def _wire_soft_gaze(started: Dict[str, object]) -> None:
+    """One owner of the look: the camera says where people are, the eyes and the head follow."""
+    oled, interactions = started.get("oled_faces"), started.get("interactions")
+    if hasattr(oled, "on_gesture_event") and hasattr(interactions, "register_event_handler"):
+        interactions.register_event_handler(oled.on_gesture_event)
+    gaze: Any = getattr(started.get("vlm_bridge"), "soft_gaze", None)
+    if gaze is None or not getattr(gaze, "enabled", True):
+        return
+    if hasattr(oled, "look_at"):
+        gaze.eyes = oled.look_at
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    if brain is not None:
+        gaze.mode, brain.gaze = brain.gaze_mode, gaze
+    if _should_autostart_services():
+        gaze.start()
+        started.setdefault("_cleanup_hooks", []).append(gaze.stop)
+    logger.info("soft gaze connected (eyes: %s, brain: %s)", gaze.eyes is not None, brain is not None)
+
+
+def _look_would_wait_for_the_load(agent: Any, vision: Any) -> bool:
+    """The camera model runs where the language model does; only a second server could look meanwhile."""
+    client = getattr(vision, "vlm_client", None)
+    same_computer = getattr(client, "base_url", None) == getattr(agent, "ollama_base_url", "")
+    return same_computer and agent.warm_up.running and not client.second_url
+
+
+def _wire_camera_model(started: Dict[str, object]) -> None:
+    """The robot looks for itself only while nobody talks to it, it follows nobody and it does not sleep."""
+    vision: Any = started.get("vlm_bridge")
+    gate = getattr(vision, "model_gate", None)
+    if gate is None:
+        return
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    agent: Any = started.get("agent_core")
+    gate.nobody_needs_it = lambda: (
+        not vision._follow_active and (brain is None or brain.gaze_mode() == "free") and not _look_would_wait_for_the_load(agent, vision)
+    )
+    if hasattr(agent, "warm_up") and hasattr(brain, "companion_lines"):
+        brain.companion_lines.model_is_loading = lambda: agent.warm_up.running
+    if hasattr(agent, "attach_eyes"):
+        from modules.vlm_bridge.api.config_routes import latest_context
+
+        agent.attach_eyes(partial(latest_context, vision), gate.somebody_talks)
+    logger.info("camera model connected (brain: %s, chat: %s)", brain is not None, agent is not None)
+
+
+def _wire_owner_name(started: Dict[str, object]) -> None:
+    """The settings of the brain say who the owner is; the camera has to know it too, to look for them."""
+    owner = getattr(getattr(started.get("autonomy"), "brain", None), "owner_cfg", None) or {}
+    people: Any = getattr(started.get("vlm_bridge"), "person_identity", None)
+    if people is None or not owner.get("enabled", True) or not str(owner.get("name") or "").strip():
+        return
+    people.owner_is_called(str(owner["name"]), *(str(name) for name in owner.get("aliases") or []))
+
+
+def _wire_object_finder(started: Dict[str, object]) -> None:
+    """While nobody needs it, the camera writes down which things lie where."""
+    finder: Any = getattr(started.get("vlm_bridge"), "object_finder", None)
+    if finder is None or not _should_autostart_services():
+        return
+    finder.start()
+    started.setdefault("_cleanup_hooks", []).append(finder.stop)
+
+
+def _wire_standing_tasks(started: Dict[str, object]) -> None:
+    """ "Tell me when somebody comes", "turn on the lights when I come": the scheduler looks through the camera module, does
+    it with the tools of the brain, and tells the brain what it said."""
+    scheduler, vision, agent = started.get("scheduler"), started.get("vlm_bridge"), started.get("agent_core")
+    service: Any = getattr(scheduler, "service", None)
+    if service is None:
+        return
+    reminders, watches = service("reminders"), service("watches")
+    if hasattr(vision, "people_watch"):
+        eyes: Any = vision
+        watches.senses.people = lambda: eyes.people_watch.results() if eyes.sees() else None
+        watches.senses.faces = lambda: eyes.face_manager.known_face_names if eyes.face_manager else []
+        watches.senses.thing = _newest_sighting
+    if hasattr(agent, "world_state"):
+        from modules.agent_core.services.basic_commands import BasicCommands
+        from modules.agent_core.services.tools.watch_tools import told_to_the_model
+
+        brain: Any = agent
+        watches.senses.battery = lambda: brain.world_state.get_state().get("battery_percent")
+        brain.world_state.waits_for = lambda: told_to_the_model(watches.all(), list(watches.happened))
+        reminders.remember = brain.remember_own_words
+        reminders.answer = BasicCommands(brain.tool_registry).look_up
+        orders = BasicCommands(brain.tool_registry)
+        watches.hands.can, watches.hands.do = orders.can_wait, orders.carry_out
+    logger.info("standing tasks connected (camera: %s, brain: %s)", vision is not None, agent is not None)
+
+
+def _newest_sighting(name: str) -> Optional[Dict[str, Any]]:
+    from modules.cognitive_memory import get_default
+
+    db = get_default()
+    found = db.things.find(name) if db is not None else []
+    return max(found, key=lambda thing: thing["seen_at"], default=None)
+
+
 def _wire_wakeword_interactions(started: Dict[str, object]) -> None:
     wakeword = started.get("wakeword")
     autostart = bool(started.pop("_wakeword_autostart_pending", False)) if isinstance(started, dict) else False
@@ -515,23 +616,12 @@ def _wire_wakeword_interactions(started: Dict[str, object]) -> None:
         return
     actions = getattr(wakeword, "actions", None)
     if actions is not None:
-        attach = getattr(actions, "attach_services", None)
-        if callable(attach):
-            attach(
-                interactions_engine=started.get("interactions"),
-                speech_service=started.get("speech"),
-                speak_service=started.get("speak"),
-                agent_service=started.get("agent_core"),
-            )
-        else:
-            if started.get("interactions") is not None:
-                actions._interactions_engine = started.get("interactions")
-            if started.get("speech") is not None:
-                actions._speech_service = started.get("speech")
-            if started.get("speak") is not None:
-                actions._speak_service = started.get("speak")
-            if started.get("agent_core") is not None:
-                actions._agent_service = started.get("agent_core")
+        actions.attach_services(
+            interactions=started.get("interactions"),
+            speech=started.get("speech"),
+            speak=started.get("speak"),
+            agent=started.get("agent_core"),
+        )
         logger.info("wakeword wired to speech/speak/agent/interactions engines (in-process 0ms barge-in)")
     speak = started.get("speak")
     if speak is not None and hasattr(wakeword, "attach_speak_service"):
@@ -547,6 +637,27 @@ def _wire_wakeword_interactions(started: Dict[str, object]) -> None:
             logger.warning("wakeword background start failed: %s", exc)
     elif hasattr(wakeword, "start_background") and not isinstance(wakeword, dict):
         logger.info("wakeword auto-start skipped (autostart disabled)")
+
+
+def _wire_ears(started: Dict[str, object]) -> None:
+    """Once the robot is called it falls silent, gives up its old answer and listens, however it was called."""
+    speech: Any = started.get("speech")
+    ears = getattr(speech, "ears", None)
+    if ears is None:
+        return
+    speak: Any = started.get("speak")
+    brain: Any = getattr(started.get("autonomy"), "brain", None)
+    if hasattr(speak, "keep_quiet"):
+        ears.on_change(lambda called, _understood: speak.keep_quiet(ears.longest_s if called else 0.0))
+    if brain is not None:
+        ears.on_change(brain.called)
+        speech.on_stop_word = brain.obey_stop_word
+    learner: Any = getattr(started.get("agent_core"), "memory_consolidator", None)
+    camera_model: Any = getattr(started.get("vlm_bridge"), "model_gate", None)
+    for user in (learner, camera_model):  # the PC answers one request at a time, and now it is needed for an answer
+        if user is not None:
+            ears.on_change(lambda *_, user=user: user.somebody_talks())
+    logger.info("ears wired: %s", "only after the wake word" if ears.needs_wakeword else "always listening")
 
 
 def _wire_speech_interactions(started: Dict[str, object], cfg: Dict[str, Any]) -> None:
@@ -584,21 +695,10 @@ def _wire_vlm_autonomy(started: Dict[str, object]) -> None:
         ):
 
             def _forward_vlm_event(event_type: str, data: Dict[str, Any]) -> None:
-                system1_events = {"face_emotion", "owner_seen", "new_person", "hazard_detected", "scene_changed"}
-                if event_type in system1_events and hasattr(brain, "handle_system1_vision_event"):
-                    try:
-                        executor = getattr(brain, "_worker_executor", None)
-                        if executor is not None:
-                            executor.submit(brain.handle_system1_vision_event, event_type, dict(data))
-                        else:
-                            brain.handle_system1_vision_event(event_type, data)
-                    except Exception:
-                        logger.debug("System 1 vision event dispatch failed", exc_info=True)
                 try:
-                    if hasattr(brain, "client") and hasattr(brain.client, "emit_agent_event"):
-                        brain.client.emit_agent_event(event_type, data)
-                except Exception:
-                    logger.debug("VLM agent event forwarding failed", exc_info=True)
+                    brain.perceive(event_type, data)
+                except Exception as exc:
+                    note_failure("camera event for the brain", exc, logger)
 
             vlm_bridge.event_bus.subscribe_all(_forward_vlm_event)
             logger.info("vlm event bus -> agent event bridge mounted")
@@ -634,6 +734,9 @@ def _wire_multimodal_identity(started: Dict[str, object]) -> None:
 
         try:
             vlm_bridge.event_bus.subscribe_all(_on_vlm_face)
+            watch: Any = getattr(vlm_bridge, "people_watch", None)
+            if watch is not None:  # the events come once per arrival, but what a face proves fades after seconds
+                watch.on_recognised.append(lambda name, sure: resolver.observe_face(person_id=name, confidence=sure))
             logger.info("vlm_bridge face events wired to ActiveSpeakerResolver")
         except Exception as exc:
             logger.debug("vlm_bridge face wiring to resolver failed: %s", exc)

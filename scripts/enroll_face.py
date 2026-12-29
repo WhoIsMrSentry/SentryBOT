@@ -69,10 +69,11 @@ def main() -> int:
         face_detector = FaceManager()
 
         def _score_enrollment_frame(candidate):
-            roi = face_detector._extract_largest_face_roi(candidate)
-            if roi is not None:
-                return True, float(roi.shape[0] * roi.shape[1])
-            return False, 0.0
+            faces = face_detector.find_faces(candidate)
+            if not faces:
+                return False, 0.0
+            x1, y1, x2, y2 = faces[0]["bbox"]
+            return True, float((x2 - x1) * (y2 - y1))
 
         print("[INFO] Scanning for face across live frames (up to 5 seconds)...")
         frame = capture_live_face_frame(
@@ -82,7 +83,7 @@ def main() -> int:
             frame_selector=_score_enrollment_frame,
             prefer_gateway=True,
         )
-        if frame is not None and face_detector._extract_largest_face_roi(frame) is not None:
+        if frame is not None and face_detector.find_faces(frame):
             print("[INFO] Face detected and ready for enrollment.")
 
     if frame is None:
@@ -94,10 +95,10 @@ def main() -> int:
     from modules.vlm_bridge.services.person_identity import PersonIdentity
 
     face_mgr = FaceManager()
-    success = face_mgr.register_face(name, frame)
+    learned = face_mgr.learn(name, [frame])
 
-    if not success:
-        print(f"[ERROR] No face detected in frame or descriptor extraction failed for '{name}'. Ensure face is well-lit and facing the camera.", file=sys.stderr)
+    if not learned["ok"]:
+        print(f"[ERROR] '{name}' was not enrolled ({learned['reason']}). Exactly one well-lit face has to look at the camera.", file=sys.stderr)
         return 4
 
     person_id = PersonIdentity()

@@ -1,6 +1,25 @@
 from __future__ import annotations
+
+import logging
 from typing import Any, Dict, Optional
+
 from fastapi import APIRouter, Body, Query, Response
+from yaml import YAMLError
+
+from modules.common.config_loader import resolve_agent_cfg_path
+from modules.common.yaml_values import save_values
+
+logger = logging.getLogger("config_center.runtime")
+
+
+def _kept(key: str, value: Any) -> bool:
+    """Write it into agent.yaml too, so that the robot starts with it the next time."""
+    try:
+        save_values(resolve_agent_cfg_path(), {key: value})
+        return True
+    except (OSError, KeyError, ValueError, YAMLError) as exc:
+        logger.warning("%s is changed until the robot is switched off, agent.yaml was not written: %s", key, exc)
+        return False
 
 
 def get_runtime_router(runtime_registry: Any) -> APIRouter:
@@ -48,7 +67,10 @@ def get_runtime_router(runtime_registry: Any) -> APIRouter:
             module, name = key.split(".", 1)
         except ValueError:
             return {"ok": False, "error": "invalid_key"}
-        return reg.set(module, name, body.get("value"), actor=actor, source=source)
+        result = reg.set(module, name, body.get("value"), actor=actor, source=source)
+        if result.get("ok") and body.get("keep") is True:
+            result["kept"] = _kept(key, result.get("value"))
+        return result
 
     @r.get("/runtime/audit")
     def runtime_audit(limit: int = Query(50, ge=1, le=500)):

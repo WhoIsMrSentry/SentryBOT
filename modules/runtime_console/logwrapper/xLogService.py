@@ -36,30 +36,24 @@ def _ensure_log_dir(path: str) -> None:
         os.makedirs(directory, exist_ok=True)
 
 
-def _console_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+def _console_handlers(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The story is always kept, the web console shows it too; the terminal prints it or raw lines or nothing."""
     console_cfg = cfg.get("console") or {}
     mode = str(os.getenv("SENTRYBOT_CONSOLE_MODE", console_cfg.get("mode", "dashboard"))).lower()
     level = cfg.get("console_level", "INFO")
-    if mode in {"off", "none", "silent", "tui"}:
-        return {"class": "logging.NullHandler", "level": level}
+    kept = {"story": {"()": "modules.runtime_console.story.StoryHandler", "level": "INFO"}}
+    if not cfg.get("enable_console", True) or mode in {"off", "none", "silent", "tui"}:
+        return kept
     if mode == "dashboard":
         return {
-            "()": "modules.runtime_console.dashboard.RuntimeConsoleLogHandler",
-            "level": level,
-            "mode": mode,
-            "colors": bool(console_cfg.get("colors", True)),
-            "show_background_requests": bool(console_cfg.get("show_background_requests", False)),
-            "aggregate_repeated_messages": bool(console_cfg.get("aggregate_repeated_messages", True)),
-            "repeat_summary_interval_s": int(console_cfg.get("repeat_summary_interval_s", 30)),
-            "event_history": int(console_cfg.get("event_history", 8)),
-            "max_message_width": int(console_cfg.get("max_message_width", 92)),
-            "border": str(console_cfg.get("border", "rounded")),
+            "story": {
+                "()": "modules.runtime_console.dashboard.RuntimeConsoleLogHandler",
+                "level": "INFO",
+                "colors": bool(console_cfg.get("colors", True)),
+                "max_message_width": int(console_cfg.get("max_message_width", 120)),
+            }
         }
-    return {
-        "class": "logging.StreamHandler",
-        "level": level,
-        "stream": "ext://sys.stdout",
-    }
+    return {**kept, "console": {"class": "logging.StreamHandler", "level": level, "stream": "ext://sys.stdout"}}
 
 
 def init_logging(overrides: Optional[Dict[str, Any]] = None) -> None:
@@ -102,10 +96,9 @@ def init_logging(overrides: Optional[Dict[str, Any]] = None) -> None:
     }
     root_handlers.append(memory_name)
 
-    # Console handler
-    if cfg.get("enable_console", True):
-        handlers["console"] = _console_config(cfg)
-        root_handlers.append("console")
+    console = _console_handlers(cfg)
+    handlers.update(console)
+    root_handlers.extend(console)
 
     # Main Sentry log file (DEBUG level - comprehensive truth log)
     if cfg.get("enable_file", True):
@@ -282,8 +275,7 @@ def init_logging(overrides: Optional[Dict[str, Any]] = None) -> None:
 
     logging.getLogger("uvicorn.access").addFilter(ef)
     for handler in logging.getLogger().handlers:
-        handler_name = handler.__class__.__name__
-        if handler_name in {"StreamHandler", "RuntimeConsoleLogHandler"}:
+        if handler.__class__.__name__ == "StreamHandler":
             handler.addFilter(ef)
 
 

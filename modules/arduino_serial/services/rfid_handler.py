@@ -6,10 +6,11 @@ from typing import Any, Dict, Optional
 
 
 class RfidHandlerMixin:
-    """RFID state tracking, authorization and validation methods."""
+    """What the body noticed last: the card on the reader (tracking, authorization) and the key of the remote."""
 
     _rfid_lock: threading.Lock
     _last_rfid: Optional[tuple[str, float]]
+    _last_ir: Optional[tuple[str, float]] = None
     cfg: Dict[str, Any]
 
     def get_last_rfid(self) -> Optional[Dict[str, Any]]:
@@ -64,6 +65,15 @@ class RfidHandlerMixin:
             return
         with self._rfid_lock:
             self._last_rfid = (normalized, time.time())
+
+    def get_last_ir(self) -> Optional[Dict[str, Any]]:
+        """The key somebody pressed on the remote control, "UNKNOWN" when the board was not taught that remote."""
+        last = self._last_ir
+        return None if last is None else {"key": last[0], "seen_at": last[1]}
+
+    def _record_ir(self, key: Any) -> None:
+        if isinstance(key, str) and key.strip():
+            self._last_ir = (key.strip().upper(), time.time())
 
     @staticmethod
     def _normalize_uid(uid: Optional[str]) -> Optional[str]:

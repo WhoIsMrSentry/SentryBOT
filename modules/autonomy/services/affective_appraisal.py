@@ -70,9 +70,6 @@ class AffectiveAppraisal:
             if clean:
                 self.rules[str(event).strip().lower()] = clean
 
-    def known_events(self):
-        return sorted(self.rules.keys())
-
     def appraise(self, event: str, intensity: float = 1.0) -> Dict[str, float]:
         """Return scaled mood deltas for an event (empty dict if unknown)."""
         deltas = self.rules.get(str(event).strip().lower())

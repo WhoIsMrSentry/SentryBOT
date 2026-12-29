@@ -9,7 +9,7 @@ try:
 except Exception:
     requests = None
 
-from modules.voice.speech.services.wake_phrase import is_wakeword_echo_transcript, strip_wakewords
+from modules.voice.speech.services.wake_phrase import is_wakeword_echo_transcript
 
 logger = logging.getLogger("wakeword.actions")
 _HTTP_SESSION: Any | None = None
@@ -55,14 +55,6 @@ def _get_json(url: str, timeout: float = 0.2) -> dict:
     return {}
 
 
-def _normalize_command_text(text: str, wakeword: str = "") -> str:
-    lowered = strip_wakewords(str(text or ""))
-    extra = str(wakeword or "").strip().lower()
-    if extra:
-        lowered = lowered.replace(extra, " ").strip()
-    return " ".join(lowered.split())
-
-
 def _is_wakeword_only(text: str, wakeword: str = "") -> bool:
     return is_wakeword_echo_transcript(text, wakeword=wakeword, recent_wakeword=True)
 
@@ -91,6 +83,11 @@ class WakewordActions:
         self._speak_service: Any | None = None
         self._agent_service: Any | None = None
 
+    def attach_services(self, *, interactions: Any, speech: Any, speak: Any, agent: Any) -> None:
+        """Neighbours in this process are called directly, the others over HTTP."""
+        self._interactions_engine, self._speech_service = interactions, speech
+        self._speak_service, self._agent_service = speak, agent
+
     def interrupt_robot_speech(self) -> None:
         if self._speak_service is not None and hasattr(self._speak_service, "stop"):
             try:
@@ -100,15 +97,15 @@ class WakewordActions:
         else:
             _post_json(self.speak_stop_url)
 
-        if self._agent_service is not None and hasattr(self._agent_service, "interrupt"):
+        if self._agent_service is not None and hasattr(self._agent_service, "drop_answer"):
             try:
-                self._agent_service.interrupt()
+                self._agent_service.drop_answer("wake word")
             except Exception as exc:
-                logger.debug("direct agent_service interrupt failed: %s", exc)
+                logger.warning("the running answer was not cancelled: %s", exc)
         else:
             _post_json(self.agent_interrupt_url)
 
-    def start_speech(self, wakeword: str = "") -> None:
+    def start_speech(self, wakeword: str = "", heard_at: float = 0.0) -> None:
         if self._speech_service is not None:
             if hasattr(self._speech_service, "set_stt_suppressed"):
                 try:
@@ -117,9 +114,9 @@ class WakewordActions:
                     pass
             if hasattr(self._speech_service, "on_wakeword_triggered"):
                 try:
-                    self._speech_service.on_wakeword_triggered(wakeword)
-                except Exception:
-                    pass
+                    self._speech_service.on_wakeword_triggered(wakeword, heard_at)
+                except Exception as exc:
+                    logger.error("the ears did not open after the wake word: %s", exc)
             if hasattr(self._speech_service, "start_background"):
                 try:
                     self._speech_service.start_background()

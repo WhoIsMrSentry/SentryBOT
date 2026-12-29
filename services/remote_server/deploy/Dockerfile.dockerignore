@@ -1,0 +1,11 @@
+# Only what the server needs goes into the image; keys, faces and memories of the robot never do
+**
+!modules/**
+!services/remote_server/**
+!scripts/setup/**
+!config/agent.yaml
+**/__pycache__
+**/.env
+**/data
+**/*.sqlite3
+services/remote_server/deploy

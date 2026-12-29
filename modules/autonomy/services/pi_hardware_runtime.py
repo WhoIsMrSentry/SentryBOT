@@ -1,7 +1,6 @@
 
 from __future__ import annotations
 import glob
-import importlib.util
 import os
 import platform
 import socket
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from modules.common.model_asset_truth import collect_asset_truth
 from modules.common.runtime_target import detect_runtime_target
+from modules.common.system_python import system_python_with
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -31,7 +31,7 @@ class PiHardwareRuntime:
         model = target.model
         pi = target.is_raspberry_pi
         video_devices = sorted(glob.glob(str(self.cfg.get("camera_device_glob") or "/dev/video*")))
-        picamera2 = importlib.util.find_spec("picamera2") is not None
+        picamera2 = system_python_with("picamera2") is not None  # the camera bridge runs in that Python
         libcamera = bool(Path("/usr/bin/libcamera-hello").exists()) or bool(os.environ.get("LIBCAMERA_LOG_LEVEL"))
         assets = collect_asset_truth(_REPO_ROOT)
         esp = self._esp_status()

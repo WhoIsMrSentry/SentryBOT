@@ -17,8 +17,8 @@ class FakeSerial:
     def set_pose(self, pose, duration_ms=None, source="autonomy"):
         self.sent.append({"cmd": "set_pose", "pose": pose, "duration_ms": duration_ms})
 
-    def set_servo(self, index, deg, source="autonomy"):
-        self.sent.append({"cmd": "set_servo", "index": index, "deg": deg})
+    def track(self, head_pan=None, head_tilt=None, source="autonomy"):
+        self.sent.append({"cmd": "track", "head_pan": head_pan, "head_tilt": head_tilt})
 
 
 def test_multimodal_animation_triggers_oled_and_neopixel(monkeypatch):

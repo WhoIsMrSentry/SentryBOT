@@ -75,7 +75,7 @@ def test_goal_selector_exposes_typed_plan():
             "dominant_need": "exploration",
             "recommended_goal": "look_around_and_learn",
             "confidence": 0.8,
-            "scores": {"exploration": 82, "curiosity": 70, "safety": 5, "social": 10, "rest": 10, "energy": 70},
+            "scores": {"exploration": 82, "curiosity": 70, "safety": 95, "social": 10, "rest": 10, "energy": 70},
             "perception": {"novelty": 0.5},
         },
         now=100.0,

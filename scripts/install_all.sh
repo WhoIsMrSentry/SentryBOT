@@ -1,301 +1,112 @@
 #!/usr/bin/env bash
-# install_all.sh — Complete SentryBOT dependency installer
-# Run on Raspberry Pi 5 as sentrybot user (not root for pip parts)
-# Usage: bash install_all.sh [--insecure] [--skip-system] [--skip-models]
+# SentryBOT'un Raspberry Pi 5'e kurulumu: tek komut, istenildiği kadar yeniden çalıştırılabilir.
+#   bash scripts/install_all.sh [--skip-system] [--skip-models] [--insecure]
+# Normal kullanıcıyla çalıştırılır; yönetici izni gereken yerde kendisi sorar (sudo).
 
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-INSECURE=""
+USAGE="Kullanım: bash scripts/install_all.sh [--skip-system] [--skip-models] [--insecure]"
+INSECURE=()
 SKIP_SYSTEM=""
 SKIP_MODELS=""
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --insecure)
-            INSECURE="--insecure"
-            shift
-            ;;
-        --skip-system)
-            SKIP_SYSTEM="--skip-system"
-            shift
-            ;;
-        --skip-models)
-            SKIP_MODELS="--skip-models"
-            shift
-            ;;
-        -h|--help)
-            echo "Usage: bash scripts/install_all.sh [--insecure] [--skip-system] [--skip-models]"
-            exit 0
-            ;;
-        *)
-            echo "ERROR: Unknown option '$1'" >&2
-            echo "Usage: bash scripts/install_all.sh [--insecure] [--skip-system] [--skip-models]" >&2
-            exit 2
-            ;;
+for option in "$@"; do
+    case "$option" in
+        --insecure) INSECURE=(--insecure) ;;
+        --skip-system) SKIP_SYSTEM=1 ;;
+        --skip-models) SKIP_MODELS=1 ;;
+        -h|--help) echo "$USAGE"; exit 0 ;;
+        *) echo "HATA: bilinmeyen seçenek '$option'" >&2; echo "$USAGE" >&2; exit 2 ;;
     esac
 done
+if [[ "$EUID" -eq 0 ]]; then
+    echo "HATA: sudo olmadan çalıştır; yoksa dosyalar yönetici hesabının olur." >&2
+    exit 2
+fi
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
+is_pi() { grep -qa "Raspberry Pi" /proc/device-tree/model 2>/dev/null; }
 
-echo "======================================"
-echo "  SentryBOT Full Dependency Installer"
-echo "======================================"
-echo "Repo: $REPO_ROOT"
-echo "User: $(whoami)"
-echo "Date: $(date)"
-echo ""
-
-# -------------------------------------------------------------------
-# 1. SYSTEM PACKAGES (apt) — run once, needs sudo
-# -------------------------------------------------------------------
-install_system_packages() {
-    if [[ "$SKIP_SYSTEM" == "--skip-system" ]]; then
-        echo "[SKIP] System packages (--skip-system)"
-        return
-    fi
-
-    echo "[1/5] Installing system packages (apt)..."
+system_packages() {
+    echo "[1/6] Sistem paketleri..."
     sudo apt-get update -y
-
-    # Core build tools & Python (Bookworm / Pi OS compatible)
+    # Compiler and headers are for the few packages without a ready-made file for the Pi (webrtcvad, spidev)
     sudo apt-get install -y \
-        python3 python3-pip camera-devices \
-        python3-venv python3-dev \
-        build-essential cmake pkg-config \
-        libopenblas-dev libatlas-base-dev \
-        libjpeg-dev libpng-dev libtiff-dev \
-        libavcodec-dev libavformat-dev libswscale-dev \
-        libv4l-dev libxvidcore-dev libx264-dev \
-        libgtk-3-dev libcanberra-gtk3-module \
-        gfortran \
-        libhdf5-dev libhdf5-serial-dev \
-        python3-pyqt5 \
-        v4l-utils \
-        i2c-tools \
-        git curl wget unzip \
-        certifi ca-certificates
-
-    # IMX500 firmware & picamera2 deps
-    sudo apt-get install -y \
-        libcamera-dev libcamera-apps \
-        imx500-firmware \
-        rpicam-apps \
-        || echo "Warning: Some camera packages may not be available on this OS version"
-
-    # Audio
-    sudo apt-get install -y \
-        alsa-utils pulseaudio \
-        libasound2-dev portaudio19-dev \
-        libsndfile1
-
-    echo "✓ System packages done"
-}
-
-# -------------------------------------------------------------------
-# 2. PYTHON VENV & PIP DEPENDENCIES
-# -------------------------------------------------------------------
-setup_venv_and_pip() {
-    echo "[2/5] Setting up Python venv & pip deps..."
-
-    # Create venv if not exists
-    if [[ ! -d ".venv" ]]; then
-        python3 -m venv .venv
+        python3 python3-venv python3-dev build-essential pkg-config \
+        git curl wget unzip ca-certificates \
+        alsa-utils pulseaudio-utils portaudio19-dev libportaudio2 libsndfile1 \
+        v4l-utils i2c-tools
+    # The camera stays with the system's own Python; modules/camera reaches it through capture_bridge.py
+    if is_pi; then
+        sudo apt-get install -y python3-picamera2 python3-opencv imx500-all rpicam-apps
     fi
-
-    # Activate
-    source .venv/bin/activate
-
-    # Upgrade pip/setuptools/wheel
-    pip install --upgrade pip setuptools wheel
-
-    # Core requirements files (if they exist)
-    for req in requirements.txt requirements-pi.txt requirements-cpu.txt; do
-        if [[ -f "$req" ]]; then
-            echo "Installing $req..."
-            pip install -r "$req"
-        fi
-    done
-
-    # PyTorch CPU wheels use dedicated index URL without affecting PyPI packages
-    pip install --no-cache-dir \
-        --index-url https://download.pytorch.org/whl/cpu \
-        torch==2.4.0 \
-        torchvision==0.19.0
-
-    # Core ML / Vision / TUI deps
-    pip install --no-cache-dir \
-        numpy==1.26.4 \
-        opencv-python-headless==4.10.0.84 \
-        Pillow==10.4.0 \
-        pyyaml==6.0.1 \
-        requests==2.32.3 \
-        httpx \
-        textual \
-        fastapi==0.112.0 \
-        uvicorn[standard]==0.30.5 \
-        pydantic==2.8.2 \
-        pydantic-settings==2.4.1 \
-        ollama==0.4.2 \
-        onnxruntime==1.19.2 \
-        onnx==1.16.1 \
-        ultralytics==8.2.100 \
-        supervision==0.21.0 \
-        filterpy==1.4.5 \
-        scipy==1.13.1 \
-        scikit-learn==1.5.1 \
-        transformers==4.44.0 \
-        huggingface-hub==0.24.5 \
-        tokenizers==0.19.1 \
-        accelerate==0.33.0 \
-        safetensors==0.4.4
-
-    # Audio / Speech
-    pip install --no-cache-dir \
-        SpeechRecognition \
-        pyaudio==0.2.14 \
-        webrtcvad==2.0.10 \
-        soundfile==0.12.1 \
-        librosa==0.10.2 \
-        openwakeword==0.4.1 \
-        piper-tts==1.2.0 \
-        piper-phonemize==1.0.1 \
-        faster-whisper==1.0.3
-
-    # Hardware / Serial / GPIO
-    pip install --no-cache-dir \
-        pyserial==3.5 \
-        pigpio==1.78 \
-        smbus2==0.4.3 \
-        adafruit-blinka==9.4.5 \
-        adafruit-circuitpython-pca9685==3.3.10 \
-        adafruit-circuitpython-motor==3.3.10 \
-        RPi.GPIO==0.7.1
-
-    # Config / Utils
-    pip install --no-cache-dir \
-        python-dotenv==1.0.1 \
-        watchdog==4.0.1 \
-        psutil==5.9.8 \
-        colorlog==6.8.2 \
-        tqdm==4.66.5 \
-        rich==13.7.1 \
-        click==8.1.7
-
-    echo "✓ Python dependencies done"
 }
 
-# -------------------------------------------------------------------
-# 3. PIPER TTS MODELS
-# -------------------------------------------------------------------
-install_piper_models() {
-    if [[ "$SKIP_MODELS" == "--skip-models" ]]; then
-        echo "[SKIP] Piper models (--skip-models)"
+connections() {
+    echo "[2/6] Işık, ekran ve ses bağlantıları, izinler..."
+    local group
+    for group in audio video gpio i2c spi dialout; do
+        if getent group "$group" >/dev/null; then sudo usermod -aG "$group" "$(id -un)"; fi
+    done
+    if ! is_pi; then echo "Raspberry Pi değil, bağlantılar atlandı."; return; fi
+    sudo raspi-config nonint do_spi 0   # lights (NeoPixel, GPIO 10)
+    sudo raspi-config nonint do_i2c 0   # face (OLED, GPIO 2 and 3)
+    sudo python3 scripts/setup/pi_sound_card.py
+}
+
+python_311() {
+    # openWakeWord needs tflite-runtime on Linux, and that exists for the Pi only up to Python 3.11
+    export PATH="$HOME/.local/bin:$PATH"
+    if [[ -d .venv ]] || command -v uv >/dev/null || python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))'; then
         return
     fi
-
-    echo "[3/5] Installing Piper TTS models..."
-
-    source .venv/bin/activate
-    python scripts/setup/install_piper_models.py --turkish ${INSECURE:+"--insecure"}
-    python scripts/setup/install_piper_models.py --glados ${INSECURE:+"--insecure"} 2>/dev/null || true
-
-    echo "✓ Piper models done"
+    echo "Sistemde $(python3 --version) var, robot 3.11 ister; onu getiren uv kuruluyor..."
+    python3 -m venv "$HOME/.local/share/sentrybot-uv"
+    "$HOME/.local/share/sentrybot-uv/bin/pip" install --quiet uv
+    mkdir -p "$HOME/.local/bin"
+    ln -sf "$HOME/.local/share/sentrybot-uv/bin/uv" "$HOME/.local/bin/uv"
 }
 
-# -------------------------------------------------------------------
-# 4. CAMERA / IMX500 FIRMWARE
-# -------------------------------------------------------------------
-install_camera_firmware() {
-    echo "[4/5] Setting up Camera / IMX500..."
-
-    # Check if IMX500 firmware exists
-    if [[ ! -f /usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk ]]; then
-        echo "IMX500 firmware not found, attempting to install..."
-        sudo apt-get install -y imx500-firmware 2>/dev/null || (
-            echo "Could not install via apt, downloading manually..."
-            sudo mkdir -p /usr/share/imx500-models
-            cd /tmp
-            wget -q "https://github.com/raspberrypi/imx500-firmware/raw/main/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk" \
-                -O imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk || true
-            if [[ -f imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk ]]; then
-                sudo cp imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk /usr/share/imx500-models/
-                echo "✓ IMX500 firmware installed"
-            else
-                echo "⚠ Could not download IMX500 firmware"
-            fi
-        )
-    else
-        echo "✓ IMX500 firmware already present"
-    fi
-
-    # Test picamera2 (PWD remains REPO_ROOT)
-    source "$REPO_ROOT/.venv/bin/activate"
-    python -c "import picamera2; print('✓ picamera2 OK')" 2>/dev/null || {
-        echo "Installing picamera2..."
-        pip install picamera2==0.3.24
-    }
-
-    echo "✓ Camera setup done"
+python_packages() {
+    echo "[3/6] Python paketleri..."
+    python_311
+    # One list per module (modules/**/requirements.txt), the same one the PC and CI use. No torch:
+    # nothing on the robot needs it, and it would fill the memory of a 4 GB Pi.
+    bash scripts/install_all_requirements.sh --profile pi
 }
 
-# -------------------------------------------------------------------
-# 5. AUDIO / PERMISSIONS / FINISH
-# -------------------------------------------------------------------
-setup_audio_permissions() {
-    echo "[5/5] Configuring audio & permissions..."
-
-    # Add user to audio/gpio/video groups
-    sudo usermod -a -G audio,gpio,video,i2c,spi $(whoami) 2>/dev/null || true
-
-    # ALSA config for plughw:0,0
-    if [[ ! -f ~/.asoundrc ]]; then
-        cat > ~/.asoundrc <<'EOF'
-pcm.!default {
-    type asym
-    playback.pcm "plughw:0,0"
-    capture.pcm "plughw:0,0"
+model() {  # name, script, options: one that fails to download does not stop the rest
+    local name="$1"; shift
+    .venv/bin/python "$@" "${INSECURE[@]}" || echo "UYARI: $name indirilemedi, kurulumu sonra yeniden çalıştır."
 }
-ctl.!default {
-    type hw
-    card 0
+
+models() {
+    echo "[4/6] Sesler, konuşma tanıma ve cümle anlamı..."
+    model "Türkçe ses" scripts/setup/install_piper_models.py --turkish
+    model "İngilizce ses" scripts/setup/install_piper_models.py --glados
+    model "EMA sesi" scripts/setup/install_ema_model.py
+    model "Konuşma tanıma" scripts/setup/install_stt_model.py
+    model "Cümle anlamı" scripts/setup/install_sentence_model.py
 }
+
+sound_default() {
+    echo "[5/6] Varsayılan ses aygıtı..."
+    if [[ -e ~/.asoundrc ]]; then echo "~/.asoundrc zaten var, değişmedi."; return; fi
+    printf '%s\n' \
+        'pcm.!default { type asym; playback.pcm "plughw:0,0"; capture.pcm "plughw:0,0" }' \
+        'ctl.!default { type hw; card 0 }' > ~/.asoundrc
+}
+
+[[ -n "$SKIP_SYSTEM" ]] || { system_packages; connections; }
+python_packages
+[[ -n "$SKIP_MODELS" ]] || models
+if is_pi; then sound_default; fi
+
+echo "[6/6] Eksik var mı?"
+.venv/bin/python tools/pi_runtime_readiness.py || true
+cat <<'EOF'
+
+Kurulum bitti. Sırayla:
+  1. sudo reboot                               ışık, ekran, ses ve izinler o zaman açılır
+  2. .venv/bin/python sentrybot.py             robotu dene
+  3. sudo bash tools/pi_systemd_install.sh     Pi açılınca kendisi başlasın
 EOF
-        echo "✓ Created ~/.asoundrc"
-    fi
-
-    # Test audio devices
-    echo "Audio devices:"
-    arecord -l 2>/dev/null | head -10 || echo "No capture devices found"
-    aplay -l 2>/dev/null | head -10 || echo "No playback devices found"
-
-    echo ""
-    echo "======================================"
-    echo "  INSTALLATION COMPLETE"
-    echo "======================================"
-    echo ""
-    echo "Next steps:"
-    echo "  1. Reboot (for group changes): sudo reboot"
-    echo "  2. Test: source .venv/bin/activate && python -m sentrybot"
-    echo "  3. Check config: cat config/agent.yaml | grep -A5 'esp_base_url'"
-    echo ""
-}
-
-# -------------------------------------------------------------------
-# MAIN
-# -------------------------------------------------------------------
-main() {
-    echo "Starting full SentryBOT installation..."
-    echo "Args: INSECURE=${INSECURE} SKIP_SYSTEM=${SKIP_SYSTEM} SKIP_MODELS=${SKIP_MODELS}"
-    echo ""
-
-    install_system_packages
-    setup_venv_and_pip
-    install_piper_models
-    install_camera_firmware
-    setup_audio_permissions
-
-    echo "All done! ✓"
-}
-
-main "$@"

@@ -4,8 +4,8 @@
 
 ## Mimari & Keşif
 - **Tek kart denetleyici:** ESP32-S3-WROOM-1 N16R8 (`arduino/firmware/xMain/`) + Wi-Fi HTTP (`esp_http`, `sentrybot-2.local:8080`) / USB Type-C NDJSON fallback.
-- **Sistem 1 / Router:** `modules/agent_core/services/system1_cascade.py` (`system1_rules` → `system1_embed` `models/e5-small-onnx` + `System1Engine` affect/filler/policy kabuğu).
-- **Görsel Çıktı & Üretim:** Donanımdan bağımsız `modules/visual_output/display` + PC tarafı ComfyUI sunucusu `services/remote_image_server`.
+- **Sistem 1 / Router:** `modules/agent_core/services/system1_cascade.py` (`system1_rules` → `system1_embed` `models/multilingual-e5-small` + `System1Engine` affect/filler/policy kabuğu).
+- **Görsel Çıktı & Üretim:** Donanımdan bağımsız `modules/visual_output/display` + tek uzak sunucu `services/remote_server` (beyin, ses, resim; tek adres, tek anahtar).
 - **Kod keşfi:** Modül, sınıf, endpoint ve çağrı zincirleri için öncelikle `codebase-memory` MCP araçlarını (`search_graph`, `trace_path`, `get_code_snippet`) kullan.
 
 ## Kritik Kurallar

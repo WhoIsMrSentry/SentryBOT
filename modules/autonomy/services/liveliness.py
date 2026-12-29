@@ -24,21 +24,25 @@ class LivelinessScheduler:
         self.base_period_ms = int(cfg.get("period_ms", 4500))
         self.refresh_interval_s = float(cfg.get("refresh_interval_s", 20.0))
         self.max_amplitude_deg = float(cfg.get("max_amplitude_deg", 12.0))
+        self.while_watching_deg = float(cfg.get("while_watching_deg", 1.5))
         self._last_sent_ts = 0.0
         self._last_params: Optional[Dict[str, Any]] = None
 
-    def plan(self, *, energy: float = 50.0, dominant_emotion: str = "neutral") -> Dict[str, Any]:
+    def plan(
+        self, *, energy: float = 50.0, dominant_emotion: str = "neutral", watching: bool = False
+    ) -> Dict[str, Any]:
         """Compute liveliness parameters from current mood.
 
         Base behaviour: a calm breathing whose amplitude scales gently with
         energy. Emotion-specific shaping is layered on in :meth:`_modulate`.
+        While it looks at somebody (``watching``) the head only breathes.
         """
         e = _clamp(float(energy), 0.0, 100.0)
         amp = self.base_amplitude_deg * (0.6 + (e / 100.0) * 0.8)
         period = float(self.base_period_ms)
         mode = "breathe"
         amp, period, mode = self._modulate(dominant_emotion, amp, period, mode)
-        amp = _clamp(amp, 0.0, self.max_amplitude_deg)
+        amp = _clamp(amp, 0.0, self.while_watching_deg if watching else self.max_amplitude_deg)
         return {"mode": mode, "amplitude_deg": round(amp, 1), "period_ms": int(period)}
 
     # Per-canonical-emotion shaping: (amplitude_mul, period_mul, mode).

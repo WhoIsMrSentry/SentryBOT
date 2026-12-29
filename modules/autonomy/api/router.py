@@ -126,18 +126,11 @@ def get_router(brain: AutonomyBrain | Any) -> APIRouter:
     def speech_final(payload: SpeechFinalPayload):
         if not payload.final:
             return {"ok": True, "handled": False, "reason": "not_final"}
-        if hasattr(brain, "interaction_occurred"):
-            brain.interaction_occurred(source="speech")
         voice_speaker = ""
         if isinstance(payload.voice_speaker, dict):
             voice_speaker = str(payload.voice_speaker.get("name") or "")
-        handled = brain.on_speech_final(
-            payload.text,
-            payload.language,
-            ts=float(payload.ts or 0.0),
-            voice_speaker=voice_speaker,
-        )
-        return {"ok": True, "handled": handled}
+        brain.hear(payload.text, payload.language, ts=float(payload.ts or 0.0), voice_speaker=voice_speaker)
+        return {"ok": True, "handled": True}
 
     @router.post("/apply_actions")
     def apply_actions(payload: ActionPayload):

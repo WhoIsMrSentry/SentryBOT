@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <WebServer.h>
+#include <Update.h>
 #include <ArduinoJson.h>
 #include <math.h>
 #include <string.h>
@@ -13,7 +14,10 @@
 #include <freertos/semphr.h>
 
 #include "../xConfig.h"
+#include "../xProtocol.h"
 #include "../index.h"
+#include "xPanelJson.h"
+#include "../app/xEventLog.h"
 #include "xRobotState.h"
 
 #if defined(ARDUINOJSON_VERSION_MAJOR) && ARDUINOJSON_VERSION_MAJOR >= 7
@@ -68,6 +72,14 @@ public:
   }
 
   void tick() {
+    if (_radioOffRequested && !_radioOff) radioOff();
+    if (_radioOff) return;
+    if (_setupApRequested) {
+      _setupApRequested = false;
+      _setupAp = true;
+      WiFi.disconnect();
+      startSoftAp(false);
+    }
     _server.handleClient();
     if (HTTP_PORT != 80) {
       _serverCompat80.handleClient();
@@ -86,8 +98,9 @@ public:
       bool staConn = (WiFi.status() == WL_CONNECTED);
       if (staConn) {
         _staLostSinceMs = 0;
+        if (_apActive) stopSoftAp(); // fallback AP only while the STA link is down
         if (!_mdnsStarted) ensureMdnsStarted();
-      } else if (strlen(WIFI_SSID) > 0) {
+      } else if (strlen(WIFI_SSID) > 0 && !_setupAp) {
         if (_staLostSinceMs == 0) _staLostSinceMs = now;
         // Enable fallback SoftAP if STA stays down >= 12s so Cockpit stays reachable
 #if WIFI_AP_FALLBACK_ENABLED
@@ -107,7 +120,26 @@ public:
     }
   }
 
+  // Low-power state (battery policy cut the Pi): Wi-Fi off for good, applied on the next tick().
+  void requestRadioOff() { _radioOffRequested = true; }
+  // Menu "Kurulum agi ac": only the robot's own network until the next start.
+  void requestSetupAp() { _setupApRequested = true; }
+
   QueueHandle_t cmdQueue() const { return _cmdQueue; }
+  // An e-stop must not wait behind queued commands: the control loop looks at this flag first.
+  // 0 = none, 1 = from the Pi / a script, 2 = from the web cockpit, 3 = a firmware update starts.
+  uint8_t takeEstopRequest() {
+    uint8_t who = _estopRequested;
+    if (who) _estopRequested = 0;
+    return who;
+  }
+  // True once after a new firmware was written: the control loop saves everything and restarts.
+  bool takeRestartRequest() {
+    const bool r = _restartRequested;
+    _restartRequested = false;
+    return r;
+  }
+  bool isUpdating() const { return Update.isRunning() || _restartRequested; }
   bool isStaConnected() const { return WiFi.status() == WL_CONNECTED; }
   bool isApActive() const { return _apActive; }
   bool isNetworkReady() const { return isStaConnected() || _apActive; }
@@ -121,6 +153,14 @@ private:
   bool _mdnsStarted{false};
   volatile bool _mdnsNeedsRefresh{false};
   bool _apActive{false};
+  volatile bool _radioOffRequested{false};
+  volatile bool _setupApRequested{false};
+  bool _setupAp{false};
+  RobotState::Panel _panel; // web task only: too big for its stack
+  volatile uint8_t _estopRequested{0};
+  volatile bool _restartRequested{false};
+  const char *_updateError{"no_file"}; // null = the running or finished upload is fine
+  bool _radioOff{false};
   unsigned long _lastWifiCheckMs{0};
   unsigned long _lastReconnectMs{0};
   unsigned long _staLostSinceMs{0};
@@ -135,19 +175,51 @@ private:
     return diff == 0;
   }
 
-  static bool checkBridgeAuth(WebServer &ctx) {
+  static bool tokenConfigured() {
+    const char *t = BRIDGE_AUTH_TOKEN;
+    return t && t[0] != '\0';
+  }
+
+  static bool keyMatches(WebServer &ctx) {
     const char *expected = BRIDGE_AUTH_TOKEN;
-    if (!expected || expected[0] == '\0') return true;
-    if (ctx.hasHeader("X-API-Key") && constantTimeEquals(ctx.header("X-API-Key"), expected)) {
-      return true;
-    }
+    if (ctx.hasHeader("X-API-Key") && constantTimeEquals(ctx.header("X-API-Key"), expected)) return true;
     if (ctx.hasHeader("Authorization")) {
       String auth = ctx.header("Authorization");
-      if (auth.startsWith("Bearer ") && constantTimeEquals(auth.substring(7), expected)) {
-        return true;
-      }
+      if (auth.startsWith("Bearer ") && constantTimeEquals(auth.substring(7), expected)) return true;
     }
-    ctx.send(401, "application/json", "{\"ok\":false,\"error\":\"unauthorized\"}");
+    return false;
+  }
+
+  // Commands that move hardware, switch power, light lasers or clear an e-stop.
+  static bool isPrivilegedCmd(const char *cmd) {
+    static const char *const kPrivileged[] = {
+      "set_servo", "set_pose", "stepper", "move", "drive", "track", "policy", "home", "zero_now",
+      "zero_set", "stepper_cfg", "pid_enable", "pid_set", "pid_save", "pid_load", "pid_reset",
+      "pid_clear_stall", "tune", "liveliness", "calibrate", "cal", "stand", "sit", "imu_cal",
+      "encoder_calibrate", "eeprom_save", "eeprom_load", "laser", "estop_clear", "ir_key",
+      "power_rail", "power_pi_off", "power_cal", "fan", "settings_set", "menu_act", "update"};
+    if (!cmd || !cmd[0]) return false;
+    for (const char *k : kPrivileged) {
+      if (strcmp(cmd, k) == 0) return true;
+    }
+    return false;
+  }
+
+  // Token set: every POST needs it (X-API-Key or Bearer), except "estop": anyone on the network may
+  // stop the robot, only the owner may arm it again (estop_clear is privileged). Token empty:
+  // read/status commands still work (Web Cockpit), privileged ones are refused with a log line.
+  static bool authorize(WebServer &ctx, const char *cmd) {
+    if (cmd && strcmp(cmd, "estop") == 0) return true;
+    if (tokenConfigured()) {
+      if (keyMatches(ctx)) return true;
+      ctx.send(401, "application/json", "{\"ok\":false,\"error\":\"unauthorized\"}");
+      return false;
+    }
+    if (!isPrivilegedCmd(cmd)) return true;
+    SERIAL_IO.print(F("{\"warn\":\"http_cmd_refused_no_token\",\"cmd\":\""));
+    SERIAL_IO.print(cmd);
+    SERIAL_IO.println(F("\",\"hint\":\"set BRIDGE_AUTH_TOKEN in local_config.h\"}"));
+    ctx.send(403, "application/json", "{\"ok\":false,\"error\":\"auth_token_not_configured\"}");
     return false;
   }
 
@@ -179,10 +251,12 @@ private:
 
   void startSoftAp(bool withSta) {
 #if WIFI_AP_FALLBACK_ENABLED
+    if (strlen(WIFI_AP_PASS) < 8) { // never an open access point
+      SERIAL_IO.println(F("{\"warn\":\"wifi_ap_disabled\",\"reason\":\"WIFI_AP_PASS (>= 8 chars) not set in local_config.h\"}"));
+      return;
+    }
     WiFi.mode(withSta ? WIFI_AP_STA : WIFI_AP);
-    bool apOk = (strlen(WIFI_AP_PASS) >= 8)
-        ? WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS)
-        : WiFi.softAP(WIFI_AP_SSID);
+    bool apOk = WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
     _apActive = apOk;
     if (apOk) {
       ensureMdnsStarted();
@@ -198,6 +272,25 @@ private:
 #else
     (void)withSta;
 #endif
+  }
+
+  void stopSoftAp() {
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    _apActive = false;
+    SERIAL_IO.println(F("{\"info\":\"wifi_ap_stopped\",\"reason\":\"sta_connected\"}"));
+  }
+
+  void radioOff() {
+    _radioOff = true;
+    MDNS.end();
+    _mdnsStarted = false;
+    WiFi.softAPdisconnect(true);
+    WiFi.disconnect(true, false);
+    WiFi.mode(WIFI_OFF);
+    _apActive = false;
+    g_robotState.setWifiStatus(false, false, String(""), 0);
+    SERIAL_IO.println(F("{\"info\":\"wifi_off\",\"reason\":\"low_power\"}"));
   }
 
   void setupWiFi() {
@@ -254,14 +347,91 @@ private:
     s.on("/led", HTTP_POST, [this, &s]() { handleLed(s); });
     s.on("/healthz", HTTP_GET, [this, &s]() { handleHealthz(s); });
     s.on("/state", HTTP_GET, [this, &s]() { handleState(s); });
+    s.on("/events", HTTP_GET, [this, &s]() { handleEvents(s); });
+    s.on("/settings", HTTP_GET, [this, &s]() { handleSettings(s); });
+    s.on("/panel", HTTP_GET, [this, &s]() { sendPanel(s, _panel); });
+    s.on("/info", HTTP_GET, [this, &s]() { sendInfo(s, _panel); });
+    s.on("/log", HTTP_GET, [this, &s]() { if (authorize(s, "log")) g_eventLog.send(s); });
+    s.on("/update", HTTP_POST, [this, &s]() { finishUpdate(s); }, [this, &s]() { receiveUpdate(s); });
   }
 
   void handleRoot(WebServer &ctx) {
-    ctx.send(200, "text/html; charset=utf-8", INDEX_HTML);
+    ctx.sendHeader("Content-Encoding", "gzip");
+    ctx.sendHeader("Cache-Control", "no-cache");
+    ctx.send_P(200, "text/html; charset=utf-8", (const char *)COCKPIT_GZ, sizeof(COCKPIT_GZ));
+  }
+
+  // POST /update (multipart, one .bin): motors off first, then the file goes to the spare app slot.
+  void receiveUpdate(WebServer &ctx) {
+    HTTPUpload &up = ctx.upload();
+    if (up.status == UPLOAD_FILE_START) {
+      _updateError = startUpdate(ctx);
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+      if (!_updateError && Update.write(up.buf, up.currentSize) != up.currentSize) failUpdate("write_failed");
+    } else if (up.status == UPLOAD_FILE_END) {
+      if (!_updateError && !Update.end(true)) failUpdate("bad_image");
+    } else {
+      failUpdate("upload_aborted");
+    }
+  }
+
+  const char *startUpdate(WebServer &ctx) {
+    if (!tokenConfigured()) return "auth_token_not_configured";
+    if (!keyMatches(ctx)) return "unauthorized";
+    _estopRequested = 3;
+    for (uint8_t i = 0; i < 50 && !g_robotState.get().estop; ++i) vTaskDelay(pdMS_TO_TICKS(10));
+    if (!g_robotState.get().estop) return "motors_still_on";
+    return Update.begin(UPDATE_SIZE_UNKNOWN) ? nullptr : "no_update_space";
+  }
+
+  void failUpdate(const char *why) {
+    if (!_updateError) _updateError = why;
+    if (Update.isRunning()) Update.abort();
+  }
+
+  // Runs after the upload (or at once when the request carried no file).
+  void finishUpdate(WebServer &ctx) {
+    if (!authorize(ctx, "update")) return;
+    if (_updateError) {
+      ctx.send(400, "application/json", String(F("{\"ok\":false,\"error\":\"")) + _updateError + F("\"}"));
+    } else {
+      ctx.send(200, "application/json", "{\"ok\":true}");
+      _restartRequested = true;
+    }
+    _updateError = "no_file";
+  }
+
+  // The settings table with labels, limits and current values: the web form is built from it.
+  void handleSettings(WebServer &ctx) {
+    String out;
+    if (ctx.hasArg("values")) { // {"home":0,"speed":600,...}
+      StringPrint sp(700);
+      writeSettingValues(sp);
+      ctx.send(200, "application/json", sp.str());
+      return;
+    }
+    out.reserve(7000);
+    out = F("{\"ok\":true,\"settings\":[");
+    for (uint8_t i = 0; i < SETTING_COUNT; ++i) {
+      const SettingDef &d = SETTING_DEFS[i];
+      const unsigned int dec = d.step < 1.0f ? 2 : 0;
+      if (i) out += ',';
+      out += String(F("{\"key\":\"")) + d.key + F("\",\"label\":\"") + d.web + F("\",\"group\":\"") + d.group +
+             F("\",\"value\":") + String(g_settings.get((SettingId)i), dec) + F(",\"def\":") + String(d.def, dec) +
+             F(",\"min\":") + String(d.lo, dec) + F(",\"max\":") + String(d.hi, dec) + F(",\"step\":") + String(d.step, dec) +
+             F(",\"unit\":\"") + webUnit(d.unit) + F("\",\"options\":\"") + (d.webOpts ? d.webOpts : "") + F("\"}");
+    }
+    out += F("]}");
+    ctx.send(200, "application/json", out);
+  }
+
+  static String webUnit(const char *u) {
+    String s = u;
+    s.replace("`", "\u00B0");
+    return s;
   }
 
   void handleSend(WebServer &ctx) {
-    if (!checkBridgeAuth(ctx)) return;
     g_robotState.incHttpRequests();
     if (!ctx.hasArg("plain")) {
       ctx.send(400, "application/json", "{\"ok\":false,\"error\":\"no payload\"}");
@@ -275,7 +445,9 @@ private:
       ctx.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_json\"}");
       return;
     }
+    if (!authorize(ctx, reqDoc["cmd"] | "")) return;
 
+    flagEstop(reqDoc);
     CmdRequestMsg msg{};
     strlcpy(msg.line, cleanLine.c_str(), sizeof(msg.line));
     msg.wantReply = false;
@@ -290,7 +462,6 @@ private:
   }
 
   void handleRequest(WebServer &ctx) {
-    if (!checkBridgeAuth(ctx)) return;
     g_robotState.incHttpRequests();
     if (!ctx.hasArg("plain")) {
       ctx.send(400, "application/json", "{\"ok\":false,\"error\":\"no payload\"}");
@@ -304,12 +475,19 @@ private:
       ctx.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_json\"}");
       return;
     }
+    if (!authorize(ctx, reqDoc["cmd"] | "")) return;
 
+    flagEstop(reqDoc);
     executeSyncCommand(ctx, cleanLine);
   }
 
+  void flagEstop(JsonDocument &reqDoc) {
+    if (strcmp(reqDoc["cmd"] | "", "estop") != 0) return;
+    _estopRequested = strcmp(reqDoc["src"] | "", "web") == 0 ? 2 : 1;
+  }
+
   void handleLed(WebServer &ctx) {
-    if (!checkBridgeAuth(ctx)) return;
+    if (!authorize(ctx, "status_led")) return;
     g_robotState.incHttpRequests();
     if (!ctx.hasArg("plain")) {
       ctx.send(400, "application/json", "{\"ok\":false,\"error\":\"no payload\"}");
@@ -377,6 +555,32 @@ private:
     ctx.send(200, "application/json", reply.json);
   }
 
+  // GET /events?since=<seq>: recent ESP events (estop, power, fuse, RFID, stall...) for the Pi.
+  void handleEvents(WebServer &ctx) {
+    uint32_t since = ctx.hasArg("since") ? (uint32_t)strtoul(ctx.arg("since").c_str(), nullptr, 10) : 0;
+    String lines[RobotState::EVENT_RING];
+    uint32_t seqs[RobotState::EVENT_RING];
+    uint8_t count = 0;
+    uint32_t newest = g_robotState.eventsSince(since, lines, seqs, count);
+    String out;
+    out.reserve(64 + count * 160);
+    out += F("{\"ok\":true,\"seq\":");
+    out += String(newest);
+    out += F(",\"dropped\":");
+    out += (newest > since + RobotState::EVENT_RING) ? F("true") : F("false");
+    out += F(",\"events\":[");
+    for (uint8_t i = 0; i < count; ++i) {
+      if (i) out += ',';
+      out += F("{\"seq\":");
+      out += String(seqs[i]);
+      out += F(",\"event\":");
+      out += lines[i];
+      out += '}';
+    }
+    out += F("]}");
+    ctx.send(200, "application/json", out);
+  }
+
   void handleHealthz(WebServer &ctx) {
     RobotData st = g_robotState.get();
     bool netOk = st.wifi_connected || st.wifi_ap_active;
@@ -411,6 +615,12 @@ private:
     doc["cmd_errors"] = st.cmd_errors;
     doc["cmd_dropped"] = st.cmd_dropped;
     doc["rssi"] = st.wifi_rssi;
+    doc["power_src"] = powerSourceName(st.power.src);
+    doc["power_policy"] = powerPolicyName(st.power.policy);
+    if (st.power.valid) doc["v_in"] = roundf(st.power.v_in * 100.0f) / 100.0f;
+    else doc["v_in"] = nullptr;
+    if (st.power.soc_valid) doc["soc"] = roundf(st.power.soc * 10.0f) / 10.0f;
+    else doc["soc"] = nullptr;
 
     String response;
     serializeJson(doc, response);
@@ -420,7 +630,7 @@ private:
   void handleState(WebServer &ctx) {
     RobotData st = g_robotState.get();
 
-    SentryJsonDoc<1536> doc;
+    SentryJsonDoc<2560> doc;
     doc["ok"] = !st.estop || st.wifi_connected || st.wifi_ap_active;
     doc["link_alive"] = st.link_alive;
     doc["hb_timed_out"] = st.hb_timed_out;
@@ -478,6 +688,10 @@ private:
     doc["reset_reason"] = st.reset_reason;
     doc["event_seq"] = st.event_seq;
     doc["last_event"] = st.last_event_json;
+
+    StringPrint powerJson(640);
+    writePowerJson(powerJson, st.power);
+    doc["power"] = serialized(powerJson.str());
 
     String response;
     serializeJson(doc, response);

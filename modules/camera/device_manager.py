@@ -195,12 +195,7 @@ class CameraDeviceManager:
                     self._close_device()
             
             return True
-    
-    def get_references(self) -> Dict[str, DeviceRef]:
-        """Get current references (copy)."""
-        with self._refs_lock:
-            return dict(self._refs)
-    
+
     def has_reference(self, owner: str) -> bool:
         """Check if owner has a reference."""
         with self._refs_lock:
@@ -230,29 +225,9 @@ class CameraDeviceManager:
             "Camera ownership registered (mode=%s, hardware owned by capture pipeline)",
             target_mode.value,
         )
-    
-    def _configure_standard(self) -> None:
-        """Configure for standard OpenCV/OpenCV mode."""
-        config = self._picam2.create_video_configuration(
-            main={"size": (self._config.width, self._config.height), "format": self._config.format},
-            controls={"FrameRate": self._config.fps},
-        )
-        self._picam2.configure(config)
-    
-    def _configure_onsensor(self) -> None:
-        """Configure for IMX500 on-sensor inference."""
-        # IMX500 requires specific configuration
-        config = self._picam2.create_video_configuration(
-            main={"size": (self._config.width, self._config.height), "format": "RGB888"},
-            controls={"FrameRate": self._config.fps},
-        )
-        self._picam2.configure(config)
+
         # IMX500 runner would be initialized separately
-    
-    def _configure_hybrid(self) -> None:
-        """Configure for hybrid mode (local capture + remote processing)."""
-        self._configure_standard()
-    
+
     def _close_device(self) -> None:
         """Release ownership (hardware lifecycle belongs to capture)."""
         if self._state == DeviceState.CLOSED:
@@ -335,39 +310,7 @@ class CameraDeviceManager:
     # =========================================================================
     # Streaming
     # =========================================================================
-    
-    def start_streaming(self, frame_callback: Callable[[Any], None]) -> bool:
-        """Start continuous frame streaming.
-        
-        Args:
-            frame_callback: Function to call with each frame
-            
-        Returns:
-            True if streaming started
-        """
-        with self._state_lock:
-            if self._streaming:
-                logger.warning("Streaming already active")
-                return False
-            
-            if self._state != DeviceState.OPEN:
-                raise RuntimeError(f"Device not open (state={self._state.value})")
-            
-            self._stop_stream.clear()
-            self._frame_publisher = frame_callback
-            self._streaming = True
-            self._state = DeviceState.STREAMING
-            
-            self._stream_thread = threading.Thread(
-                target=self._stream_loop,
-                name="camera-stream",
-                daemon=True,
-            )
-            self._stream_thread.start()
-            
-            logger.info("Camera streaming started")
-            return True
-    
+
     def stop_streaming(self) -> bool:
         """Stop frame streaming."""
         with self._state_lock:
@@ -383,61 +326,11 @@ class CameraDeviceManager:
             self._state = DeviceState.OPEN
             logger.info("Camera streaming stopped")
             return True
-    
-    def _stream_loop(self) -> None:
-        """Background streaming loop."""
-        while not self._stop_stream.is_set():
-            try:
-                if self._picam2 and hasattr(self._picam2, 'capture_array'):
-                    frame = self._picam2.capture_array()
-                    if self._frame_publisher:
-                        self._frame_publisher(frame)
-                time.sleep(1.0 / self._config.fps)
-            except Exception as e:
-                logger.error("Stream loop error: %s", e)
-                if self._errors < self._max_recovery_attempts:
-                    self._errors += 1
-                    time.sleep(0.5)
-                else:
-                    logger.error("Too many stream errors, stopping")
-                    break
-    
-    def capture_frame(self) -> Optional[Any]:
-        """Capture a single frame."""
-        with self._picam2_lock:
-            if self._picam2:
-                try:
-                    return self._picam2.capture_array()
-                except Exception as e:
-                    logger.error("Frame capture failed: %s", e)
-        return None
-    
-    # =========================================================================
-    # IMX500 Integration
-    # =========================================================================
-    
-    def set_imx500_runner(self, runner: Any) -> None:
-        """Set IMX500 runner for on-sensor inference."""
-        with self._state_lock:
-            self._imx500_runner = runner
-            logger.info("IMX500 runner attached")
-    
-    def get_imx500_runner(self) -> Optional[Any]:
-        """Get IMX500 runner."""
-        return self._imx500_runner
-    
+
     # =========================================================================
     # Callbacks
     # =========================================================================
-    
-    def on_mode_change(self, callback: Callable[[CameraMode, CameraMode], None]) -> Callable[[], None]:
-        """Register mode change callback. Returns unregister function."""
-        self._mode_change_callbacks.append(callback)
-        def unregister():
-            if callback in self._mode_change_callbacks:
-                self._mode_change_callbacks.remove(callback)
-        return unregister
-    
+
     def on_error(self, callback: Callable[[Exception], None]) -> Callable[[], None]:
         """Register error callback."""
         self._error_callbacks.append(callback)

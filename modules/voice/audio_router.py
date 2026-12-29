@@ -7,6 +7,7 @@ Solves ALSA EBUSY when multiple modules try to open the same I2S device.
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import re
 import threading
@@ -93,6 +94,18 @@ def _portaudio_device(device: Any) -> Any:
 # Protocols & Types
 # =============================================================================
 
+class SoundChunk(bytes):
+    """Raw sound that knows the wall time at which its last sample was heard."""
+
+    heard_at: float = 0.0
+
+    @classmethod
+    def at(cls, data: bytes, heard_at: float) -> "SoundChunk":
+        chunk = cls(data)
+        chunk.heard_at = heard_at
+        return chunk
+
+
 class AudioConsumer(Protocol):
     """Interface for audio frame consumers."""
     
@@ -140,7 +153,8 @@ class SharedVAD:
         self._lock = threading.Lock()
         self._last_voice_time: float = 0
         self._is_speaking: bool = False
-    
+        self._energy: float = 0.0
+
     def process(self, frame: np.ndarray) -> bool:
         """Check if frame contains voice. Returns True if voice detected."""
         # Simple energy-based VAD
@@ -153,6 +167,7 @@ class SharedVAD:
         
         with self._lock:
             now = time.time()
+            self._energy = max(float(energy), self._energy * 0.8)  # falls slowly, so that a meter can follow
             if has_voice:
                 self._last_voice_time = now
                 self._is_speaking = True
@@ -160,6 +175,13 @@ class SharedVAD:
                 self._is_speaking = False
             return self._is_speaking
     
+    @property
+    def level(self) -> float:
+        """How loud it is, 0 (-60 dB, a silent room) to 1 (-15 dB, somebody talks close by)."""
+        with self._lock:
+            energy = self._energy
+        return min(1.0, max(0.0, (20.0 * math.log10(max(energy, 1e-6)) + 60.0) / 45.0))
+
     @property
     def is_speaking(self) -> bool:
         with self._lock:
@@ -202,6 +224,11 @@ class AudioCapture:
         self._frames_captured = 0
         self._frames_dropped = 0
         self._last_frame_time = 0.0
+
+    @property
+    def level(self) -> Optional[float]:
+        """How loud the microphone hears the room, 0 to 1; None while it hears nothing at all."""
+        return self._vad.level if self._running and time.time() - self._last_frame_time < 1.0 else None
 
     def register_consumer(
         self,
@@ -589,7 +616,7 @@ class AudioCapture:
                 closed.set()
 
             def on_audio_frame(self, frame: np.ndarray, timestamp: float) -> None:
-                data = frame.tobytes()
+                data = SoundChunk.at(frame.tobytes(), timestamp)
                 try:
                     chunk_q.put_nowait(data)
                 except queue.Full:
@@ -622,6 +649,7 @@ class AudioCapture:
             "last_frame_time": self._last_frame_time,
             "consumers": consumers,
             "vad_speaking": self._vad.is_speaking,
+            "level": self.level,
         }
 
 

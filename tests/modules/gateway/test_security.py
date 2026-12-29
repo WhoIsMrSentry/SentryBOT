@@ -25,18 +25,7 @@ _EXEMPT_PREFIXES = [
     "/status",
 ]
 _ADMIN_WRITE_PREFIXES = ["/config", "/ota", "/scheduler/jobs"]
-_PROTECTED_GET_PREFIXES = [
-    "/camera",
-    "/speech/last",
-    "/speech/direction",
-    "/speech/track",
-    "/state",
-    "/telemetry",
-    "/vlm",
-    "/agent",
-    "/autonomy",
-    "/social",
-]
+_OPEN_GET_PREFIXES = ["/console"]
 
 _API_KEY = "unit-test-secret-key"
 _ADMIN_KEY = "unit-test-admin-key"
@@ -57,7 +46,7 @@ def _security_config(**overrides) -> dict:
         "admin_keys": [_ADMIN_KEY],
         "exempt_prefixes": list(_EXEMPT_PREFIXES),
         "admin_write_prefixes": list(_ADMIN_WRITE_PREFIXES),
-        "protected_get_prefixes": list(_PROTECTED_GET_PREFIXES),
+        "open_get_prefixes": list(_OPEN_GET_PREFIXES),
     }
     sec.update(overrides)
     return sec
@@ -161,12 +150,41 @@ def test_protected_get_with_invalid_key_is_unauthorized(monkeypatch):
     assert resp.status_code == 401
 
 
-# Backward compatibility: GET prefixes not in protected_get_prefixes stay open -
-def test_unlisted_get_prefix_remains_open_for_backward_compat(monkeypatch):
+# Reading is closed unless it is listed: a chat answer read with GET can move the robot.
+def test_reading_needs_a_key_unless_it_is_listed(monkeypatch):
     app = _build_app(monkeypatch)
+    app.get("/console")(lambda: {"ok": True})
+    app.get("/consoles")(lambda: {"ok": True})
     client = TestClient(app, client=_REMOTE_ADDR)
-    resp = client.get("/foo/open")
-    assert resp.status_code == 200
+    assert client.get("/foo/open").status_code == 401
+    assert client.get("/foo/open", headers={"X-API-Key": _API_KEY}).status_code == 200
+    assert client.get("/console").status_code == 200
+    assert client.get("/consoles").status_code == 401, "only the listed address, not what begins like it"
+
+
+def test_the_real_settings_close_every_address_that_acts_or_tells():
+    policy = gw_service._build_security_policy(gw_service.load_config())
+    assert policy["enabled"] is True
+    open_to_all = policy["exempt_prefixes"] + policy["open_get_prefixes"]
+    for path in ("/ollama/chat", "/logs", "/profiles", "/config/get", "/camera/snap", "/state/get", "/runtime_console/snapshot"):
+        assert not gw_service._is_under(path, open_to_all), path
+    assert gw_service._is_under("/console/static/app.js", open_to_all)
+
+
+def test_reading_settings_needs_a_key_but_not_the_admin_key(monkeypatch):
+    app = _build_app(monkeypatch)
+    app.get("/config/list")(lambda: {"ok": True})
+    client = TestClient(app, client=_REMOTE_ADDR)
+    assert client.get("/config/list").status_code == 401
+    assert client.get("/config/list", headers={"X-API-Key": _API_KEY}).status_code == 200
+
+
+def test_example_key_of_the_template_opens_nothing(monkeypatch):
+    example = "replace-with-strong-gateway-api-key"
+    monkeypatch.setenv("SENTRY_API_KEY", example)
+    cfg = {"security": {"enabled": True, "api_keys": ["changeme"]}}
+    assert gw_service._build_security_policy(cfg)["valid_keys"] == set()
+    assert any("no api_keys" in line for line in gw_service._check_insecure_defaults(cfg))
 
 
 # (e) existing write-protection (POST) behavior is unaffected -------------------

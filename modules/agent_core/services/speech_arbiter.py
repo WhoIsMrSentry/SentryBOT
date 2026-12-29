@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger("agent.speech_arbiter")
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])(?<!\d\.)\s+|(?<=\d\.)\s+(?=[^\s\da-zçğıöşü])")  # "3. kat" is no end
 
 
 def split_sentences(text: str, max_chars: int = 160, max_chunks: int = 8) -> List[str]:
@@ -62,6 +62,7 @@ class SpeechItem:
     tone: Optional[Dict[str, Any]] = None
     trace_id: str = ""
     voice: str = ""
+    prepared: bool = False
 
     @property
     def expired(self) -> bool:
@@ -69,7 +70,9 @@ class SpeechItem:
 
 
 class SpeechArbiter:
-    def __init__(self, speak_fn: Optional[Callable[..., Any]] = None, max_queue_size: int = 10) -> None:
+    def __init__(
+        self, speak_fn: Optional[Callable[..., Any]] = None, max_queue_size: int = 10, dedup_window_s: float = 5.0
+    ) -> None:
         self._speak_fn = speak_fn
         self._max_queue = max(3, int(max_queue_size))
         self._lock = threading.RLock()
@@ -79,11 +82,13 @@ class SpeechArbiter:
         self._interrupt_flag = threading.Event()
         self._interrupt_seq: int = 0
         self._worker: Optional[threading.Thread] = None
+        self._prepare_fn: Optional[Callable[..., Any]] = None
+        self._look_ahead = threading.Event()
         self._current_item: Optional[SpeechItem] = None
         self._tts_state_callback: Optional[Callable[[bool], Any]] = None
         self._stop_playback_fn: Optional[Callable[[], Any]] = None
         self._recent_texts: Dict[str, float] = {}
-        self._dedup_window_s = 5.0
+        self._dedup_window_s = float(dedup_window_s)
         self.tts_active = threading.Event()
 
     def start(self) -> None:
@@ -92,15 +97,21 @@ class SpeechArbiter:
         self._stop_event.clear()
         self._worker = threading.Thread(target=self._run, daemon=True, name="speech_arbiter")
         self._worker.start()
+        threading.Thread(target=self._run_ahead, daemon=True, name="speech_ahead").start()
 
     def stop(self) -> None:
         self._stop_event.set()
         self._processing.set()
+        self._look_ahead.set()
         if self._worker:
             self._worker.join(timeout=2.0)
 
     def set_speak_fn(self, fn: Callable[..., Any]) -> None:
         self._speak_fn = fn
+
+    def set_prepare_fn(self, fn: Callable[..., Any]) -> None:
+        """`fn` gets the same arguments as the speak function, but only voices the text without playing it."""
+        self._prepare_fn = fn
 
     def set_tts_state_callback(self, fn: Callable[[bool], Any]) -> None:
         self._tts_state_callback = fn
@@ -171,6 +182,7 @@ class SpeechArbiter:
                 self._queue.remove(lowest)
             self._queue.append(item)
         self._processing.set()
+        self._look_ahead.set()
         return item.item_id
 
     def enqueue_progress(
@@ -262,6 +274,7 @@ class SpeechArbiter:
         text: str,
         language: str = "",
         trace_id: str = "",
+        voice: str = "",
     ) -> Optional[str]:
         """Queue a short-lived System 1 acknowledgment above routine progress."""
         return self.enqueue(
@@ -271,6 +284,7 @@ class SpeechArbiter:
             language=language,
             max_age_s=4.0,
             trace_id=trace_id,
+            voice=voice,
         )
 
     def cancel_by_token(self, cancel_token: str) -> int:
@@ -283,9 +297,16 @@ class SpeechArbiter:
             return before - len(self._queue)
 
     def cancel_progress(self) -> int:
+        return self._cancel_category("progress")
+
+    def cancel_filler(self) -> int:
+        """Drop a waiting word that has not been spoken yet; the answer is here."""
+        return self._cancel_category("system1_filler")
+
+    def _cancel_category(self, category: str) -> int:
         with self._lock:
             before = len(self._queue)
-            self._queue = [item for item in self._queue if item.category != "progress"]
+            self._queue = [item for item in self._queue if item.category != category]
             return before - len(self._queue)
 
     def clear_queue(self) -> int:
@@ -325,6 +346,29 @@ class SpeechArbiter:
                     break
                 self._dispatch(item, pop_seq=pop_seq)
 
+    def _run_ahead(self) -> None:
+        while not self._stop_event.is_set():
+            self._look_ahead.wait(timeout=0.5)
+            self._look_ahead.clear()
+            # Let the sentence that is up now reach the voice first; it is the one somebody waits for.
+            if not self.tts_active.is_set() or self._stop_event.wait(0.1):
+                continue
+            item = self._next_unprepared()
+            if item is None or self._prepare_fn is None:
+                continue
+            try:
+                self._prepare_fn(**self._voice_args(item))
+            except Exception:
+                logger.debug("could not voice the next sentence ahead", exc_info=True)
+
+    def _next_unprepared(self) -> Optional[SpeechItem]:
+        with self._lock:
+            waiting = sorted(self._queue, key=lambda item: (-item.priority, item.created_at))
+            if not waiting or waiting[0].prepared:
+                return None
+            waiting[0].prepared = True
+            return waiting[0]
+
     def _pop_next(self) -> Optional[SpeechItem]:
         item, _ = self._pop_next_with_seq()
         return item
@@ -348,6 +392,11 @@ class SpeechArbiter:
             except Exception:
                 logger.debug("tts state callback failed", exc_info=True)
 
+    @staticmethod
+    def _voice_args(item: SpeechItem) -> Dict[str, Any]:
+        optional = {"tone": item.tone, "language": item.language, "trace_id": item.trace_id, "voice": item.voice}
+        return {"text": item.text, **{key: value for key, value in optional.items() if value}}
+
     def _dispatch(self, item: SpeechItem, pop_seq: Optional[int] = None) -> None:
         if item.expired or not self._speak_fn:
             return
@@ -365,18 +414,10 @@ class SpeechArbiter:
             self._recent_texts = {text: ts for text, ts in self._recent_texts.items() if ts > cutoff}
 
         self._set_tts_active(True)
+        self._look_ahead.set()
         try:
             logger.info("SpeechArbiter dispatching speech: '%s' (lang=%s)", item.text, item.language or "auto")
-            kwargs: Dict[str, Any] = {"text": item.text}
-            if item.tone:
-                kwargs["tone"] = item.tone
-            if item.language:
-                kwargs["language"] = item.language
-            if item.trace_id:
-                kwargs["trace_id"] = item.trace_id
-            if item.voice:
-                kwargs["voice"] = item.voice
-            self._speak_fn(**kwargs)
+            self._speak_fn(**self._voice_args(item))
         except Exception:
             logger.warning("TTS dispatch failed", exc_info=True)
         finally:

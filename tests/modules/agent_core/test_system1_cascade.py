@@ -86,7 +86,8 @@ def test_onnx_semantic_router_indirect_turkish_and_affect():
     d_cam = eng.decide("masanın üstünde ne var kontrol et")
     assert d_cam is not None
     assert d_cam.target_module == "camera"
-    assert d_cam.is_direct_command is True
+    assert d_cam.suggested_tool == "ask_vlm_about_scene"
+    assert d_cam.is_direct_command is False  # it looks, then the language model answers
 
     # Semantic affect classification (disgust & joy)
     d_disgust = eng.decide("midem bulandı çok iğrenç kokuyor")
@@ -245,14 +246,23 @@ def test_cascade_exposes_autonomy_sensor_and_router_attributes():
     dm.state = {"last_speech_text": "robot dur"}
     dm.scene_register = None
     dm.config = cfg
-    events = []
-    dm.client = type("C", (), {"push_interaction_event": lambda _s, ev, p=None: events.append(ev)})()
+    stops = []
+    dm.client = type("C", (), {"stop_motion": lambda _s: stops.append(True) or True})()
     dm.mood = type("M", (), {"modify": lambda *_a: None, "satisfy_need": lambda *_a: None})()
     dm.memory = type("Mem", (), {"add_event": lambda *_a: None})()
     dm._think_system1_reflexes()
     assert dm.state.get("system1_last_target") == "emergency_stop"
-    assert "motor.stop" in events
+    assert stops == [True]
     System1CascadeEngine._instance = None
+
+
+def test_what_the_camera_shows_does_not_reach_the_fast_decision():
+    """Measured: with the scene added to the words, "müziği durdur" was read as an emergency stop."""
+    import inspect
+
+    for engine in (System1CascadeEngine, System1Engine):
+        for decide in (engine.decide_with_context, engine.should_fast_path):
+            assert "visual_context" not in inspect.signature(decide).parameters
 
 
 def test_embed_singleton_applies_late_config_before_load():
@@ -263,7 +273,7 @@ def test_embed_singleton_applies_late_config_before_load():
     try:
         eng_default = System1EmbedEngine.get_instance()
         assert eng_default.threshold_module == 0.55
-        eng_cfg = System1EmbedEngine.get_instance({"threshold_module": 0.48, "model_path": "models/e5-small-onnx"})
+        eng_cfg = System1EmbedEngine.get_instance({"threshold_module": 0.48, "model_path": "models/multilingual-e5-small"})
         assert eng_cfg is eng_default
         assert eng_cfg.threshold_module == 0.48
     finally:

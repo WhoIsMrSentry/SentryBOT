@@ -32,17 +32,6 @@ class GoogleAIStudioClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = request_timeout
 
-    @classmethod
-    def is_rate_limited(cls, api_key: str = "") -> bool:
-        return False
-
-    @classmethod
-    def rate_limit_remaining_s(cls, api_key: str = "") -> int:
-        return 0
-
-    def _is_rate_limited(self) -> bool:
-        return False
-
     def create_model(self, name: str, modelfile: str) -> bool:
         logger.warning("Google provider is disabled; use local Ollama.")
         return False

@@ -1,18 +1,22 @@
 """Shared headless web search and SSRF-safe HTML text extractor.
 
 Runs without any headless browser (Chromium/Playwright) for Raspberry Pi 5.
-Optionally uses `ddgs` / `trafilatura` / `beautifulsoup4` when installed and
-always works with standard-library HTML parsing + `requests`.
+Searches through `ddgs` (see `yahoo_search`) and Wikipedia; reads pages with `trafilatura` / `beautifulsoup4`
+when installed and always with standard-library HTML parsing + `requests`.
 """
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from html.parser import HTMLParser
 import ipaddress
 import logging
 import re
 import socket
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, unquote, urlparse
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+from modules.common.yahoo_search import search_yahoo
 
 logger = logging.getLogger("common.web_extractor")
 
@@ -272,50 +276,6 @@ def fetch_url_text(
         return {"ok": False, "url": url, "error": str(exc), "text": ""}
 
 
-class _DDGResultHTMLParser(HTMLParser):
-    """Minimal stdlib parser for DuckDuckGo HTML / Lite fallback search."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.results: List[Dict[str, str]] = []
-        self._cur: Optional[Dict[str, str]] = None
-        self._capture: str = ""
-        self._buf: List[str] = []
-
-    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        attr_map = dict(attrs)
-        cls = str(attr_map.get("class") or "")
-        if tag == "a" and ("result__a" in cls or "result-link" in cls):
-            href = unquote(str(attr_map.get("href") or ""))
-            if "uddg=" in href:
-                qs = parse_qs(urlparse(href).query)
-                href = qs.get("uddg", [href])[0]
-            self._cur = {"title": "", "url": href, "snippet": ""}
-            self._capture = "title"
-            self._buf = []
-        elif tag in {"a", "td", "div", "span"} and "result__snippet" in cls and self._cur is not None:
-            self._capture = "snippet"
-            self._buf = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if not self._capture or self._cur is None:
-            return
-        text = " ".join("".join(self._buf).split()).strip()
-        if self._capture == "title":
-            self._cur["title"] = text
-        elif self._capture == "snippet":
-            self._cur["snippet"] = text
-            if self._cur.get("title") or self._cur.get("url"):
-                self.results.append(self._cur)
-            self._cur = None
-        self._capture = ""
-        self._buf = []
-
-    def handle_data(self, data: str) -> None:
-        if self._capture:
-            self._buf.append(data)
-
-
 _SEARCH_FILLER_TOKENS = frozenset({
     "kimdir", "nedir", "nerede", "nasıl", "nasil", "ne", "kim", "yaratıcı", "yaratici",
     "yaratıcın", "yaraticin", "yaratıcının", "yaraticinin", "internette", "internetten",
@@ -333,41 +293,6 @@ def _simplify_search_query(query: str) -> str:
     if simplified and simplified.lower() != str(query or "").strip().lower():
         return simplified
     return ""
-
-
-def _ddgs_text_with_backend(query: str, max_results: int, backend: str) -> List[Dict[str, str]]:
-    from ddgs import DDGS  # type: ignore
-
-    raw = list(DDGS().text(query, max_results=max_results, backend=backend) or [])
-    return [
-        {
-            "title": str(r.get("title", "")).strip(),
-            "url": str(r.get("href", "") or r.get("url", "")).strip(),
-            "snippet": str(r.get("body", "") or r.get("snippet", "")).strip(),
-        }
-        for r in raw
-        if isinstance(r, dict)
-    ]
-
-
-def _search_ddgs_pkg(query: str, max_results: int) -> Optional[List[Dict[str, str]]]:
-    queries = [query]
-    simplified = _simplify_search_query(query)
-    if simplified:
-        queries.append(simplified)
-
-    # Prefer reliable backends first; fall back cleanly when DuckDuckGo/Brave rate-limit (202/429)
-    for q in queries:
-        for backend in ("bing", "auto", "yandex"):
-            try:
-                hits = _ddgs_text_with_backend(q, max_results, backend)
-                if hits:
-                    return hits
-            except ImportError:
-                return None
-            except Exception as exc:
-                logger.debug("ddgs backend=%s failed for %r: %s", backend, q[:60], exc)
-    return None
 
 
 def _wiki_hit_relevant(query: str, title: str, snippet: str) -> bool:
@@ -420,52 +345,63 @@ def _search_wikipedia_api(query: str, max_results: int, timeout_s: float) -> Lis
     return []
 
 
+_Hits = List[Dict[str, str]]
+_BETTER_SOURCE_S = 1.0  # a better source gets this long once another one has an answer
+
+
+def _found(answer: "Future[Optional[_Hits]]") -> Optional[_Hits]:
+    try:
+        return answer.result()
+    except Exception as exc:
+        logger.debug("a search source failed: %r", exc)
+        return None
+
+
+def _best_answer(searches: List[Callable[[], Optional[_Hits]]], timeout_s: float) -> Tuple[int, _Hits]:
+    """Ask every source at once, best source first in the list. Returns its number and what it found."""
+    pool = ThreadPoolExecutor(max_workers=len(searches), thread_name_prefix="web-search")
+    answers = [pool.submit(search) for search in searches]
+    pool.shutdown(wait=False)
+    ends_at, somebody_knows = time.monotonic() + timeout_s, False
+    while True:
+        open_ones = [answer for answer in answers if not answer.done()]
+        found = next(((number, hits) for number, answer in enumerate(answers) if answer.done() and (hits := _found(answer))), None)
+        better_may_come = any(not answer.done() for answer in answers[: found[0]]) if found else bool(open_ones)
+        if found and not somebody_knows:
+            somebody_knows, ends_at = True, min(ends_at, time.monotonic() + _BETTER_SOURCE_S)
+        left_s = ends_at - time.monotonic()
+        if not better_may_come or left_s <= 0.0:
+            return found or (-1, [])
+        wait(open_ones, timeout=left_s, return_when=FIRST_COMPLETED)
+
+
 def search_web_headless(
     query: str,
     *,
     max_results: int = 5,
     timeout_s: float = 6.0,
 ) -> Dict[str, Any]:
-    """Headless web search optimized for Raspberry Pi 5 (no Chromium/Playwright)."""
+    """Headless web search optimized for Raspberry Pi 5 (no Chromium/Playwright).
+
+    Somebody waits for the answer: every source is asked at once, and after `timeout_s` the search is over.
+    """
     q = str(query or "").strip()
     if not q:
         return {"ok": False, "error": "empty query", "results": []}
-    limit = max(1, min(10, int(max_results)))
-
-    pkg_hits = _search_ddgs_pkg(q, limit)
-    if pkg_hits:
-        return {"ok": True, "backend": "ddgs", "query": q, "results": pkg_hits[:limit]}
-
-    import requests
-
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; SentryBOT/5.0)"}
-    for endpoint in ("https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"):
-        try:
-            resp = requests.post(endpoint, data={"q": q}, headers=headers, timeout=float(timeout_s))
-            if resp.status_code == 200 and resp.text:
-                parser = _DDGResultHTMLParser()
-                parser.feed(resp.text)
-                parser.close()
-                if parser.results:
-                    return {
-                        "ok": True,
-                        "backend": "ddg_html",
-                        "query": q,
-                        "results": parser.results[:limit],
-                    }
-        except Exception as exc:
-            logger.debug("DDG HTTP endpoint %s failed: %s", endpoint, exc)
-
-    wiki_hits = _search_wikipedia_api(q, limit, float(timeout_s))
-    if wiki_hits:
-        return {"ok": True, "backend": "wikipedia_api", "query": q, "results": wiki_hits[:limit]}
-
+    limit, timeout_s = max(1, min(10, int(max_results))), float(timeout_s)
+    searches = [
+        ("yahoo", q, lambda: search_yahoo(q, limit, timeout_s)),
+        ("wikipedia_api", q, lambda: _search_wikipedia_api(q, limit, timeout_s)),
+    ]
     simplified = _simplify_search_query(q)
     if simplified:
-        wiki_hits = _search_wikipedia_api(simplified, limit, float(timeout_s))
-        if wiki_hits:
-            return {"ok": True, "backend": "wikipedia_api", "query": simplified, "results": wiki_hits[:limit]}
+        searches.insert(1, ("yahoo", simplified, lambda: search_yahoo(simplified, limit, timeout_s)))
+        searches.append(("wikipedia_api", simplified, lambda: _search_wikipedia_api(simplified, limit, timeout_s)))
 
+    number, hits = _best_answer([search for _, _, search in searches], timeout_s)
+    if hits:
+        backend, words, _ = searches[number]
+        return {"ok": True, "backend": backend, "query": words, "results": hits[:limit]}
     return {"ok": False, "backend": "none", "query": q, "results": [], "error": "No search backend returned results"}
 
 

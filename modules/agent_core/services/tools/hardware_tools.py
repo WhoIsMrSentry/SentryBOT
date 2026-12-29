@@ -66,6 +66,15 @@ def _normalize_rgb(color: Any) -> Optional[List[int]]:
     return None
 
 
+def _not_done(answer: Any) -> str:
+    """Why the board did not do it; empty when it did."""
+    if answer is None:
+        return "the board does not answer (disconnected)"
+    if isinstance(answer, dict) and answer.get("ok") is False:
+        return str(answer.get("err") or answer.get("error") or answer.get("message") or "the board refused")
+    return ""
+
+
 class HardwareToolsMixin:
     """Hardware and system tools for ToolRegistry.
 
@@ -77,8 +86,8 @@ class HardwareToolsMixin:
     def play_sound(self, name: str) -> str:
         if not self.client:
             return "Error: Hardware client disconnected."
-        resp = self.client.play_sound(name)
-        return f"Playing sound: {name}. Response: {resp}"
+        refused = _not_done(self.client.play_sound(name))
+        return f"The sound was not played: failed, {refused}" if refused else f"Playing sound: {name}."
 
     def set_lights(self, effect: str, color: Any = None) -> str:
         """Queue a light action through ActionArbiter instead of direct LED writes."""
@@ -97,7 +106,7 @@ class HardwareToolsMixin:
         rgb = _normalize_rgb(color)
         if effect_name == "OFF":
             rgb = [0, 0, 0]
-        payload: Dict[str, Any] = {"effect": effect_name}
+        payload: Dict[str, Any] = {"effect": effect_name, "order": True}
         if rgb is not None:
             payload["color"] = rgb
         result = self.queue_action(
@@ -122,7 +131,9 @@ class HardwareToolsMixin:
         try:
             from modules.arduino_serial.contract import build_lcd_cmd
 
-            self._send_arduino_request(build_lcd_cmd(top=top, bottom=bottom))
+            refused = _not_done(self._send_arduino_request(build_lcd_cmd(top=top, bottom=bottom)))
+            if refused:
+                return f"Failed to print to LCD: {refused}"
             return f"Printed to LCD: '{top}' / '{bottom}'"
         except Exception as e:
             return f"Failed to print to LCD: {e}"
@@ -141,13 +152,48 @@ class HardwareToolsMixin:
             return f"Failed to get RFID: {e}"
 
     def get_sensor_data(self) -> str:
-        bat = self.world_state.get_state().get("battery_percent", "unknown")
+        state = self.world_state.get_state()
+        level = state.get("battery_percent")
+        bat = f"{level}%" if level is not None else "not in use, plugged in" if state.get("power_source") == "adapter" else "unknown"
         dist_info = "Distance unknown"
         if self.client:
             ultra = self.client.read_sensor("ultra_read")
             if ultra and "cm" in str(ultra):
                 dist_info = f"Obstacle at {ultra}"
-        return f"Battery: {bat}%. {dist_info}"
+        return f"Battery: {bat}. {dist_info}"
+
+    def _submit_action(self, action_type: str, payload: Dict[str, Any], *, priority: int, ttl_ms: int) -> Any:
+        """What the arbiter says to an action. A kind nobody carries out is refused, not promised."""
+        kind = str(action_type or "").strip()
+        arbiter = getattr(self, "action_arbiter", None)
+        if arbiter is None:
+            wanted = {"type": kind, "priority": priority, "ttl_ms": ttl_ms, "payload": payload, "source": "agent_core"}
+            resp = self._http.post("agent/actions/queue", json_data=wanted, timeout=4.0)
+            return resp.json() if resp.status_code == 200 else {"ok": False, "reason": f"HTTP {resp.status_code}"}
+        if kind not in arbiter.action_types:
+            return {"ok": False, "reason": f"nothing carries out {kind!r}; there are {', '.join(arbiter.action_types)}"}
+        from modules.agent_core.services.action_arbiter import ActionRequest
+
+        return arbiter.submit(
+            ActionRequest(type=kind, source="agent_core", priority=int(priority), ttl_ms=int(ttl_ms), payload=dict(payload))
+        )
+
+    def play_animation(self, name: str = "dance") -> str:
+        """Dance, do a trick or play another animation; says honestly when the body cannot take part."""
+        wanted = str(name or "dance").strip().lower()
+        try:
+            data = self._submit_action("animation", {"name": wanted}, priority=70, ttl_ms=3000)
+        except Exception as exc:
+            return f"Nothing was played: failed, {exc}"
+        if data.get("reason") == "duplicate":
+            return "It plays already."
+        show = data.get("result") if isinstance(data.get("result"), dict) else {}
+        if show.get("ok"):
+            long = f"{float(show.get('duration_s') or 0):.0f} s"
+            return f"You now do this: {show.get('about', wanted)} ({long}), with head, ears, eyes and lights. The wheels stay still."
+        if show.get("status") == "running":
+            return f"The head does not move: failed, {show.get('reason')}. Only eyes, ears and lights do {show.get('about', wanted)}."
+        return f"Nothing was played: failed, {data.get('reason') or data.get('error') or 'refused'}"
 
     def queue_action(
         self,
@@ -157,40 +203,8 @@ class HardwareToolsMixin:
         payload: dict = None,
     ) -> str:
         """Submit an action to the action arbiter (in-process when bound, HTTP fallback)."""
-        if payload is None:
-            payload = {}
         try:
-            arbiter = getattr(self, "action_arbiter", None)
-            if arbiter is not None:
-                from modules.agent_core.services.action_arbiter import ActionRequest
-
-                data = arbiter.submit(
-                    ActionRequest(
-                        type=str(action_type or "").strip(),
-                        source="agent_core",
-                        priority=int(priority),
-                        ttl_ms=int(ttl_ms),
-                        payload=dict(payload),
-                    )
-                )
-            else:
-                resp = self._http.post(
-                    "agent/actions/queue",
-                    json_data={
-                        "type": action_type,
-                        "priority": priority,
-                        "ttl_ms": ttl_ms,
-                        "payload": payload,
-                        "source": "agent_core",
-                    },
-                    timeout=2.0,
-                )
-                if resp.status_code != 200:
-                    return f"Queue action failed: HTTP {resp.status_code}"
-                try:
-                    data = resp.json()
-                except Exception:
-                    return "Queue action failed: invalid JSON response"
+            data = self._submit_action(action_type, payload or {}, priority=priority, ttl_ms=ttl_ms)
             if isinstance(data, dict) and data.get("ok") is True:
                 nested = data.get("result")
                 if isinstance(nested, dict) and nested.get("ok") is False:
@@ -225,6 +239,9 @@ class HardwareToolsMixin:
             return f"Action status failed: {exc}"
 
     def cancel_action(self, action_id: str) -> str:
+        kept = "stop_telling" if str(action_id).startswith("watch_") else "cancel_reminder" if str(action_id).isdigit() else ""
+        if kept and hasattr(self, kept):  # a small model takes the wrong tool, and an unknown action counts as cancelled
+            return getattr(self, kept)(str(action_id))
         try:
             arbiter = getattr(self, "action_arbiter", None)
             if arbiter is not None:
@@ -268,19 +285,18 @@ class HardwareToolsMixin:
                 priority=80 if dir_norm == "stop" else 60,
                 payload={"direction": dir_norm, "speed": safe_speed, "steps": safe_steps},
             )
-        from modules.arduino_serial.contract import build_drive_cmd, build_simple_cmd, build_stepper_cmd
+        from modules.arduino_serial.contract import build_drive_cmd, build_turn_cmd, drive_ttl_ms
 
-        if dir_norm == "stop":
-            resp = self._send_arduino_request(build_simple_cmd("estop"))
-            return f"Emergency stop executed. Response: {resp}"
+        if dir_norm == "stop" or safe_speed == 0:
+            resp = self._send_arduino_request(build_drive_cmd(0))  # ramped stop; posture 'estop' is the e-stop
+            return f"Stop executed. Response: {resp}"
         if dir_norm in {"forward", "backward"}:
             val = safe_speed if dir_norm == "forward" else -safe_speed
-            resp = self._send_arduino_request(build_drive_cmd(val))
+            resp = self._send_arduino_request(build_drive_cmd(val, ttl_ms=drive_ttl_ms(safe_steps / safe_speed)))
             return f"Drive '{dir_norm}' speed={safe_speed}. Response: {resp}"
         sign = 1 if dir_norm == "right" else -1
-        r0 = self._send_arduino_request(build_stepper_cmd(0, "pos", sign * safe_steps, drive=safe_speed))
-        r1 = self._send_arduino_request(build_stepper_cmd(1, "pos", -sign * safe_steps, drive=safe_speed))
-        return f"Turn '{dir_norm}' steps={safe_steps} speed={safe_speed}. Response: {r0}/{r1}"
+        resp = self._send_arduino_request(build_turn_cmd(sign * safe_steps, speed=safe_speed))
+        return f"Turn '{dir_norm}' steps={safe_steps} speed={safe_speed}. Response: {resp}"
 
     def control_laser(self, state: str, target: str = "both", duration_s: float = 2.0) -> str:
         """Turn pointer laser(s) on/off with SafetyFilter duration limit."""

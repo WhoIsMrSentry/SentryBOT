@@ -1,0 +1,11 @@
+fastapi>=0.110.0
+uvicorn>=0.32.1  # older ones do not tell that the robot hung up, and Ollama would go on
+httpx>=0.27.0
+pydantic>=2.0.0
+python-multipart>=0.0.9
+requests>=2.31.0
+Pillow>=10.0.0
+PyYAML>=6.0
+# Voices: the robot's own list, so both speak alike
+-r ../../modules/voice/speak/requirements.txt
+# Copied voices (XTTS), large and only for a graphics card: pip install coqui-tts

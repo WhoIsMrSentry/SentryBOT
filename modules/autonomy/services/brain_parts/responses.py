@@ -9,6 +9,8 @@ import re
 import time
 from typing import Any, Dict, List
 
+from .animations import head_pose
+
 try:  # pragma: no cover
     pass
 except Exception:  # pragma: no cover
@@ -220,35 +222,36 @@ class ResponseTagMixin:
 
 	# --- Komut yardımcıları -------------------------------------------
 	def _servo_nod(self, strength: float = 0.5) -> None:
-		tilt = self.state.get("current_tilt", 90)
+		pan, tilt = head_pose(self)
 		delta = max(5, min(25, int(20 * strength)))
 		positions = [tilt - delta, tilt + delta, tilt]
 		for target in positions:
 			clamped = max(60, min(130, target))
 			self.state["current_tilt"] = clamped
-			self.client.move_head(self.state.get("current_pan", 90), clamped)
+			self.client.move_head(pan, clamped)
 			time.sleep(0.08)
 
 	def _servo_shake(self, strength: float = 0.5) -> None:
-		pan = self.state.get("current_pan", 90)
+		pan, tilt = head_pose(self)
 		delta = max(6, min(28, int(25 * strength)))
 		positions = [pan - delta, pan + delta, pan]
 		for target in positions:
 			clamped = max(45, min(135, target))
 			self.state["current_pan"] = clamped
-			self.client.move_head(clamped, self.state.get("current_tilt", 90))
+			self.client.move_head(clamped, tilt)
 			time.sleep(0.08)
 
 	def _servo_pan_relative(self, delta: int) -> None:
-		current = self.state.get("current_pan", 90)
+		current, tilt = head_pose(self)
 		target = max(30, min(150, current + delta))
 		self.state["current_pan"] = target
-		self.client.move_head(target, self.state.get("current_tilt", 90))
+		self.client.move_head(target, tilt)
 
 	def _servo_tilt_absolute(self, target: int) -> None:
 		clamped = max(60, min(130, target))
+		pan, _tilt = head_pose(self)
 		self.state["current_tilt"] = clamped
-		self.client.move_head(self.state.get("current_pan", 90), clamped)
+		self.client.move_head(pan, clamped)
 
 	# --- Yapılandırılmış etiketler ------------------------------------
 	def _handle_lights_block(self, attrs: Dict[str, Any]) -> None:
@@ -280,18 +283,18 @@ class ResponseTagMixin:
 		self.client.push_interaction_event("persona.lights", data)
 
 	def _handle_servo_block(self, attrs: Dict[str, Any]) -> None:
-		pan = attrs.get("pan")
-		tilt = attrs.get("tilt")
+		pan, tilt = attrs.get("pan"), attrs.get("tilt")
+		now_pan, now_tilt = head_pose(self)
 		if pan is not None:
 			pan = max(0, min(180, int(float(pan))))
 			self.state["current_pan"] = pan
 		else:
-			pan = self.state.get("current_pan", 90)
+			pan = now_pan
 		if tilt is not None:
 			tilt = max(0, min(180, int(float(tilt))))
 			self.state["current_tilt"] = tilt
 		else:
-			tilt = self.state.get("current_tilt", 90)
+			tilt = now_tilt
 		self.client.move_head(pan, tilt)
 
 	def _handle_anim_block(self, attrs: Dict[str, Any]) -> None:

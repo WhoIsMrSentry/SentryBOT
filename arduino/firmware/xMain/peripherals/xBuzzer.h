@@ -68,7 +68,12 @@ public:
 #endif
   }
 
+  void setMuted(bool on) { _muted = on; if (on) stop(); }
+  void setBoth(bool on) { _both = on; }
+
   void beepOn(BuzzerOut out, uint16_t freqHz = 2200, uint16_t ms = 60) {
+    if (_muted) return;
+    if (_both) { beepBoth(freqHz, ms); return; }
     uint8_t pin = selectPin(out);
     if (pin == 255) return;
 
@@ -97,7 +102,7 @@ public:
 
   // On ESP32-S3 independent LEDC hardware channels drive both buzzers simultaneously!
   void beepBoth(uint16_t freqHz = 2200, uint16_t ms = 60) {
-    if (_loud == 255 && _quiet == 255) return;
+    if (_muted || (_loud == 255 && _quiet == 255)) return;
 #if defined(ARDUINO_ARCH_ESP32) && BUZZER_USE_TONE
     if (_loud != 255) playEspChannel(0, freqHz, ms);
     if (_quiet != 255) playEspChannel(1, freqHz, ms);
@@ -141,6 +146,9 @@ public:
   }
 
 private:
+  bool _muted{false};
+  bool _both{false};
+
   uint8_t selectPin(BuzzerOut out) const {
     return (out == BUZZER_OUT_LOUD) ? _loud : _quiet;
   }

@@ -43,6 +43,9 @@ class FakeServiceClient:
         self._signal()
         return {"ok": True}
 
+    def chat_line(self, prompt, language):
+        return self.chat(prompt, response_lang=language)
+
     def chat(self, query, apply_actions: bool = False, source_lang=None, response_lang=None):
         # simple canned response
         return {"answer": "Ben iyiyim, teşekkürler.", "actions": None}

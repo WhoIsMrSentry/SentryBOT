@@ -45,3 +45,34 @@ def test_head_arbiter_clamping():
     last_pan, last_tilt = moves[-1]
     assert 35 <= last_pan <= 145
     assert 65 <= last_tilt <= 125
+
+
+def test_a_failed_move_takes_back_only_itself(monkeypatch):
+    arb = HeadControlArbiter({"max_rate_hz": 1000.0, "servo_deg_per_s": 60.0})
+    monkeypatch.setattr(time, "time", lambda: 100.0)
+    gaze = arb.authorize(60, 90, source="vlm_interest", priority=50)
+    monkeypatch.setattr(time, "time", lambda: 100.5)
+    animation = arb.authorize(130, 90, source="animate", priority=90)
+    arb.discard(gaze["move"])
+    assert arb.current_position == {"pan": 130, "tilt": 90}
+    assert arb.position_at(100.5)[0] == 90  # it never went towards 60
+    assert abs(arb.position_at(100.8)[0] - 108) < 0.01
+    assert arb.position_at(105.0)[0] == 130
+    monkeypatch.setattr(time, "time", lambda: 102.0)
+    assert arb.authorize(130, 90, source="animate", priority=90)["reason"] == "deadband"
+    arb.discard(animation["move"])
+    assert arb.current_position == {"pan": 90, "tilt": 90}
+    assert arb.authorize(130, 90, source="animate", priority=90)["ok"]
+
+
+def test_a_failed_move_between_two_others_leaves_their_path(monkeypatch):
+    arb = HeadControlArbiter({"max_rate_hz": 1000.0, "servo_deg_per_s": 60.0, "servo_accel_deg_s2": 240.0})
+    moves = []
+    for now, pan in ((100.0, 60), (103.0, 140), (103.2, 80)):
+        monkeypatch.setattr(time, "time", lambda now=now: now)
+        moves.append(arb.authorize(pan, 90, priority=90)["move"])
+    arb.discard(moves[1])
+    arb.discard(moves[1])  # a second time, or a number it does not know, changes nothing
+    arb.discard(None)
+    assert abs(arb.position_at(103.2)[0] - 60) < 0.1
+    assert abs(arb.position_at(106.0)[0] - 80) < 0.1

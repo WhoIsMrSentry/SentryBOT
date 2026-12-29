@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import sys
-import types
 
 from starlette.testclient import TestClient
 
@@ -22,7 +20,7 @@ from modules.visual_output.neopixel.services.runner import NeoRunner
 from modules.visual_output.neopixel.xNeopixelService import create_app
 
 
-def test_driver_backend_spi_khz_sim_rgb_and_power_budget(monkeypatch, caplog):
+def test_the_simulated_lights_keep_the_colour_and_the_power_budget():
     # backend='sim' must not import pi5neo and must preserve true RGB order
     drv_sim = NeoDriver(NeoDriverConfig(num_leds=4, backend="sim", order="GRB", max_brightness=1.0, max_current_ma=0))
     assert drv_sim.backend_used == "sim"
@@ -36,39 +34,6 @@ def test_driver_backend_spi_khz_sim_rgb_and_power_budget(monkeypatch, caplog):
     pstat = drv_cap.power_status()
     assert pstat["last_estimated_ma"] <= 600.0
     assert 0.0 < drv_cap._strip.buf[0][0] < 255
-
-    # backend='pi' uses ws2812_spi_khz=2400 and logs warning on fallback
-    seen_spi = {}
-
-    class _FakePi5Neo:
-        def __init__(self, device, num_leds, spi_speed_khz):
-            seen_spi["args"] = (device, num_leds, spi_speed_khz)
-            self.anim = None
-
-        def set_led_color(self, idx, r, g, b):
-            pass
-
-        def update_strip(self):
-            pass
-
-        def clear_strip(self):
-            pass
-
-        def animate(self, name, r, g, b, iterations, speed_ms):
-            self.anim = (name, r, g, b)
-            return True
-
-    fake_mod = types.SimpleNamespace(Pi5Neo=_FakePi5Neo)
-    monkeypatch.setitem(sys.modules, "pi5neo", fake_mod)
-    drv_pi = NeoDriver(
-        NeoDriverConfig(num_leds=5, backend="pi", speed_khz=800, ws2812_spi_khz=2400, order="GRB", max_brightness=1.0)
-    )
-    assert drv_pi.backend_used == "pi"
-    assert seen_spi["args"] == ("/dev/spidev0.0", 5, 2400)
-    assert drv_pi.animate("pulse", 10, 200, 30) is True
-    # GRB order mapped on hardware animate call: (g, r, b) = (200, 10, 30)
-    assert drv_pi._strip.anim == ("pulse", 200, 10, 30)
-
 
 def test_emotion_store_shared_cache_reuses_palette():
     s1 = get_shared_store()

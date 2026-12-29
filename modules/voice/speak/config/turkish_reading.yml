@@ -1,0 +1,16 @@
+# How the EMA voice reads what is not plain Turkish. It knows only letters, so short forms are written out.
+# Words of the robot's own (names, brands) belong in `speak.tts.piper.pronunciations` instead.
+words:                 # short forms with a reading of their own
+  "°C": " derece"
+  "°F": " fahrenhayt"
+  "°": " derece"
+  "&": " ve "
+  "+": " artı "
+  "=": " eşittir "
+units: {TL: lira, km: kilometre, m: metre, cm: santim, mm: milimetre, kg: kilo, g: gram, gr: gram, lt: litre, GB: gigabayt, MB: megabayt, KB: kilobayt, TB: terabayt, V: volt, W: vat, mA: miliamper, mAh: miliamper saat, dk: dakika, sn: saniye, sa: saat}   # used only without normalizer-tr
+turkish_letters: {a: a, b: be, c: ce, ç: çe, d: de, e: e, f: fe, g: ge, ğ: yumuşak ge, h: ha, ı: ı, i: i, j: je, k: ka, l: le, m: me, n: ne, o: o, ö: ö, p: pe, q: kü, r: re, s: se, ş: şe, t: te, u: u, ü: ü, v: ve, w: ve, x: iks, y: ye, z: ze}
+english_letters: {a: ey, b: bi, c: si, d: di, e: i, f: ef, g: ci, h: eyç, i: ay, j: cey, k: key, l: el, m: em, n: en, o: o, p: pi, q: kyu, r: ar, s: es, t: ti, u: yu, v: vi, w: dabılyu, x: eks, y: vay, z: zi}
+# Capitals without a vowel are always spelled, with English letters unless listed here. Capitals with a vowel
+# are spelled only when listed: "DUR" and "HAYIR" are words.
+turkish_acronyms: [KVKK, SGK, SSK, KDV, ÖTV, TBMM, AB, ABD, İK, TC, TCMB, BDDK, MEB, YÖK, PTT, THY, TRT, AVM, EFT, TV, İETT, KPSS, YKS, LGS, MHRS, TSE, MTA, DSİ]
+english_acronyms: [API, AI, USB, CPU, GPU, IP, ID, UI, URL, IR, IMU, OTA, OLED, IOT, SIM, VPN, PDF, PCB, I2C, SPI, UART, QR]

@@ -52,10 +52,6 @@ class OledAdapter:
         except Exception as e:
             logger.debug("OLED show_bitmap failed: %s", e)
             return False
-    
-    async def show_eyes(self, expression: str) -> bool:
-        """Alias for showing eye expression."""
-        return await self.show_bitmap(expression)
 
 
 __all__ = ["OledAdapter"]

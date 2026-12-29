@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Body, Query
 from pydantic import BaseModel, Field
@@ -15,6 +15,12 @@ except Exception:
     from modules.visual_output.neopixel.emotions.loader import get_shared_store  # type: ignore
     from modules.visual_output.neopixel.services.runner import NeoRunner  # type: ignore
 
+
+
+
+def _refusal(runner: NeoRunner) -> str:
+    asked = getattr(runner, "companion_status", dict)().get("asked_for")
+    return "somebody asked for this light" if asked else "the robot is listening or talking"
 
 # Pydantic models and helpers at module scope to avoid OpenAPI forward-ref issues
 class AnimationInfo(BaseModel):
@@ -40,6 +46,17 @@ class AnimateRequest(BaseModel):
     emotions: Optional[List[str]] = Field(None, description="Optional list of emotion names to pick colors from")
     iterations: Optional[int] = Field(None, description="How many iterations/repeats")
     segment: Optional[str] = Field(None, description="Optional segment name (e.g. jewel, stick)")
+    force: bool = Field(False, description="Deactivate companion mode before applying manual animation")
+    order: bool = Field(False, description="A person asked for it: waits for the end of the conversation and stays")
+
+
+class PaintRequest(BaseModel):
+    pixels: Dict[int, Optional[str]] = Field(
+        ...,
+        min_length=1,
+        description='Light number to "#RRGGBB"; null gives the light back to the robot',
+        json_schema_extra={"example": {"7": "#FF2D55", "3": None}},
+    )
 
 
 class PromptRequest(BaseModel):
@@ -91,6 +108,11 @@ def _recommended_list(all_names: List[str]) -> List[AnimationInfo]:
     return out
 
 
+def _maybe_clear_companion(runner: NeoRunner, force: bool) -> None:
+    if force and hasattr(runner, "companion_is_active") and runner.companion_is_active():
+        runner.companion_set_mode("off")
+
+
 def _parse_color_fields(req: AnimateRequest):
     if req.r is not None and req.g is not None and req.b is not None:
         return clamp_rgb(req.r, req.g, req.b)
@@ -133,7 +155,12 @@ def get_router(runner: NeoRunner) -> APIRouter:
         payload = {"ok": True, "num_leds": runner.driver.num_leds}
         if hasattr(runner.driver, "power_status"):
             payload["power"] = runner.driver.power_status()
+            payload["simulated"] = bool(payload["power"].get("simulated"))
         return payload
+
+    @r.get("/frame")
+    def frame():
+        return {"ok": True, **runner.frame_snapshot()}
 
     @r.get("/segments")
     def segments():
@@ -144,12 +171,13 @@ def get_router(runner: NeoRunner) -> APIRouter:
         return {"ok": True, "presets": runner.list_presets(), "version": runner.preset_version()}
 
     @r.post("/preset/apply")
-    def apply_preset(name: str = Query(..., description="preset name")):
+    def apply_preset(name: str = Query(..., description="preset name"), force: bool = False):
         if runner.get_preset(name) is None:
             return {"ok": False, "error": "unknown preset", "name": name}
+        _maybe_clear_companion(runner, force)
         ok = runner.apply_preset(name)
         if not ok:
-            return {"ok": False, "error": "companion mode is active", "name": name}
+            return {"ok": False, "error": _refusal(runner), "name": name}
         return {"ok": True, "name": name}
 
     @r.get("/preset/get")
@@ -180,12 +208,17 @@ def get_router(runner: NeoRunner) -> APIRouter:
         return {"ok": True, "name": name, "persisted": bool(persist), "version": runner.preset_version()}
 
     @r.post("/clear")
-    def clear():
-        ok = runner.clear()
-        return {"ok": ok, "error": None if ok else "companion mode is active"}
+    def clear(force: bool = False, order: bool = False):
+        _maybe_clear_companion(runner, force)
+        ok = runner.animate("OFF", order=True) if order and runner.companion_is_active() else runner.clear()
+        return {"ok": ok, "error": None if ok else _refusal(runner)}
 
     @r.post("/fill")
-    def fill(r_: int = 0, g: int = 0, b: int = 0, segment: Optional[str] = None):
+    def fill(r_: int = 0, g: int = 0, b: int = 0, segment: Optional[str] = None, force: bool = False,
+             order: bool = False):
+        _maybe_clear_companion(runner, force)
+        if order and not segment and runner.companion_is_active():
+            return {"ok": runner.animate("SOLID", color=(r_, g, b), order=True)}
         if segment:
             ok = runner.fill_segment(segment, r_, g, b)
             if not ok:
@@ -194,12 +227,12 @@ def get_router(runner: NeoRunner) -> APIRouter:
                     if hasattr(runner, "_segment_ranges")
                     else any(seg["name"] == segment.strip().lower() for seg in runner.list_segments())
                 )
-                error = "companion mode is active" if exists else "unknown segment"
+                error = _refusal(runner) if exists else "unknown segment"
                 return {"ok": False, "error": error, "segment": segment}
         else:
             ok = runner.fill(r_, g, b)
             if not ok:
-                return {"ok": False, "error": "companion mode is active"}
+                return {"ok": False, "error": _refusal(runner)}
         return {"ok": True}
 
     @r.post("/segment/clear")
@@ -211,19 +244,19 @@ def get_router(runner: NeoRunner) -> APIRouter:
                 if hasattr(runner, "_segment_ranges")
                 else any(seg["name"] == name.strip().lower() for seg in runner.list_segments())
             )
-            error = "companion mode is active" if exists else "unknown segment"
+            error = _refusal(runner) if exists else "unknown segment"
             return {"ok": False, "error": error, "segment": name}
         return {"ok": True}
 
     @r.post("/rainbow")
     def rainbow(wait: float = 0.02, cycles: int = 3):
         ok = runner.rainbow(wait=wait, cycles=cycles)
-        return {"ok": ok, "error": None if ok else "companion mode is active"}
+        return {"ok": ok, "error": None if ok else _refusal(runner)}
 
     @r.post("/theater_chase")
     def theater_chase(r_: int = 255, g: int = 0, b: int = 0, wait: float = 0.05, cycles: int = 10):
         ok = runner.theater_chase(r_, g, b, wait=wait, cycles=cycles)
-        return {"ok": ok, "error": None if ok else "companion mode is active"}
+        return {"ok": ok, "error": None if ok else _refusal(runner)}
 
     @r.post("/effect")
     def run_effect(name: str = Query(..., description="effect name: rainbow|theater_chase|fill|clear")):
@@ -238,7 +271,7 @@ def get_router(runner: NeoRunner) -> APIRouter:
             ok = runner.theater_chase()
         else:
             return {"ok": False, "error": "unknown effect"}
-        return {"ok": ok, "error": None if ok else "companion mode is active"}
+        return {"ok": ok, "error": None if ok else _refusal(runner)}
 
     # Emote: parse text or list of emotions and show colors
     @r.post("/emote")
@@ -281,7 +314,7 @@ def get_router(runner: NeoRunner) -> APIRouter:
                 time.sleep(min(hold_s, 2.0))
         return {
             "ok": applied,
-            "error": None if applied else "companion mode is active",
+            "error": None if applied else _refusal(runner),
             "emotions": seq,
             "chosen": chosen,
         }
@@ -295,7 +328,7 @@ def get_router(runner: NeoRunner) -> APIRouter:
         ok = runner.show_color(*entry.color, duration=duration, clear_after=False)
         return {
             "ok": ok,
-            "error": None if ok else "companion mode is active",
+            "error": None if ok else _refusal(runner),
             "emotion": emotion,
             "name": entry.name,
             "rgb": entry.color,
@@ -303,6 +336,7 @@ def get_router(runner: NeoRunner) -> APIRouter:
 
     @r.post("/animate")
     def animate(body: AnimateRequest = Body(...)):
+        _maybe_clear_companion(runner, bool(body.force))
         color = _parse_color_fields(body)
         if body.name.strip().upper() in {"M_GRAD", "MULTI_GRADIENT", "M_WAVE", "MULTI_WAVE"}:
             if not body.emotions and color is None:
@@ -317,16 +351,26 @@ def get_router(runner: NeoRunner) -> APIRouter:
             iterations=body.iterations,
             color=color,
             segment=body.segment,
+            **({"order": True} if body.order else {}),
         )
         return {
             "ok": ok,
-            "error": None if ok else "companion mode is active",
+            "error": None if ok else _refusal(runner),
             "name": body.name,
             "emotions": body.emotions,
             "color": color,
             "iterations": body.iterations,
             "segment": body.segment,
         }
+
+    @r.post("/paint")
+    def paint(body: PaintRequest = Body(...)):
+        """Single lights in a colour of their own. They stay for a long while and show whenever the robot is at rest."""
+        colors = {index: normalize_color(text) for index, text in body.pixels.items()}
+        if any(text is not None and colors[index] is None for index, text in body.pixels.items()):
+            return {"ok": False, "error": "unknown colour"}
+        ok = runner.paint(colors)
+        return {"ok": ok, "error": None if ok else "unknown light"}
 
     @r.get("/companion/semantics")
     def companion_semantics():

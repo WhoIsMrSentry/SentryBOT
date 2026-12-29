@@ -5,7 +5,7 @@ import random
 import time
 from typing import Optional, Sequence, Tuple
 
-from modules.common.color_utils import clamp_rgb, lerp_color, normalize_color
+from modules.common.color_utils import clamp_rgb, lerp_color
 
 try:
     from .driver import NeoDriver
@@ -428,10 +428,6 @@ def stacked_bars(driver: NeoDriver, wait_ms: int = 50, color: Color | None = Non
             driver.set(i, 0, 0, 0)
         driver.show()
         time.sleep(max(0.0, wait_ms / 1000.0))
-
-
-def _parse_color_arg(arg) -> Color:
-    return normalize_color(arg) or (255, 255, 255)
 
 
 def emotional_pulse(

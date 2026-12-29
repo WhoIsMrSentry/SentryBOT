@@ -1,3 +1,5 @@
+# Defaults of the camera module. The vlm_bridge section of config/agent.yaml overrides them, and the runtime profile
+# there says which model on which computer looks at the pictures.
 server:
   # Loopback by default. Set host: 0.0.0.0 or VLM_HOST=0.0.0.0 for LAN access.
   host: 127.0.0.1
@@ -10,24 +12,53 @@ vision:
   camera_source: "http://127.0.0.1:8080/camera/video"  # Gateway camera MJPEG feed (Pi camera safe path)
   max_camera_wait_attempts: 5  # stop polling gateway camera when unavailable
   confidence_threshold: 0.5
-  face_match:
-    ratio_test: 0.78
-    min_good_matches: 5
-    min_score: 0.08
+  camera_off_after_s: 3         # no picture for this long: the robot does not see any more (not: nobody is there)
+  context_max_age_s: 45         # a hazard the model named counts this long
+  described_lasts_s: 600        # how long the last description of the room is still told, with its age
+  scene_settles_s: 2            # a change has to last this long before the model looks
+  room_looked_at_again_s: 180   # the people are the same but the room is not: a new description at most this often
+  surroundings:                 # "what is in my hand?", "what is on my right?"
+    dark_below: 12              # average brightness 0-255; darker than this it does not ask
+    remembers_s: 600            # how long the things seen last are still told, with their age
+    most_things: 12
+    somebody_lasts_s: 45        # a person without a visible face, seen by the model, counts this long as "somebody"
+  people:                       # who is there: one list for the whole robot
+    gone_after_s: 2             # out of the picture for less than this: still there, not greeted again
+    looks: 5                    # a name needs more than half of the last looks at the face ...
+    looks_to_agree: 2           # ... and at least this many
+    decide_within_s: 0.8        # then somebody is there, even if it is not known yet who
+    look_again_s: 2             # checks a known face this often
+    visit_gap_s: 300            # away for this long: coming back is another visit; closeness counts visits
+    min_face_px: 36             # smaller faces (further away) get no name
+    look_closely_every_s: 1.5   # searches the full picture for far faces; in between a smaller copy
+    expression_lasts_s: 30      # how somebody looked is forgotten after this
+    expression_certainty: 0.8   # how sure the brain may be of an expression the model names
+    face_height_m: 0.24         # to estimate how far away somebody is
+    body_height_m: 1.7
+    enroll_pictures: 6          # "learn my face": this many pictures, this far apart
+    enroll_every_s: 0.35
+  recognition:                  # YuNet finds faces, SFace compares them
+    min_likeness: 0.4           # lower: strangers get names; higher: known people get none
+    same_face: 0.55             # surely one person: such a face cannot have two names
+    min_face_score: 0.7
+    detect_width: 640           # 16 ms instead of 88 ms at 1280 (measured on the PC)
+    max_samples: 12             # samples kept for each person
   face_emotion:
-    backend: heuristic   # none | heuristic | onnx | remote
-    model_path: models/emotion-ferplus.onnx
-    min_confidence: 0.35
-    event_min_confidence: 0.80
-    event_cooldown_s: 8.0
-    remote_url: "@gateway/vlm/fer/analyze"
-    remote_timeout_s: 2.5
-    remote_fallback: heuristic
+    event_min_confidence: 0.8   # below this the brain is not told about an expression
+    event_cooldown_s: 8
   follow:
     enabled: true
     track_interval_s: 0.12
-    pan_gain_deg: 50
-    tilt_gain_deg: 32
+    hfov_deg: 66              # camera field of view, turns pixels into degrees
+    vfov_deg: 52
+    gain: 0.6                 # share of the measured error corrected per command
+    camera_on_head: true      # false when the camera is fixed to the body
+    frame_latency_s: 0.15     # age of a frame when its result is ready
+    servo_deg_per_s: 60       # firmware servo speed, used to estimate the real head angle
+    servo_accel_deg_s2: 240   # SERVO_ACCEL_DEG_S2 of the firmware
+    invert_pan: false         # set true if the head turns away from the person
+    invert_tilt: false
+    send_fail_pause_s: 2.0
     center_pan: 90
     center_tilt: 90
     min_pan: 35
@@ -35,114 +66,98 @@ vision:
     min_tilt: 65
     max_tilt: 125
     max_lost_frames: 18
-    pd_kp: 0.85
-    pd_kd: 0.12
     sweep_enabled: true
     sweep_after_lost_frames: 4
     sweep_max_steps: 12
     sweep_step_deg: 4.0
     sweep_span_deg: 24.0
+  gaze:                       # where the robot looks when nobody told it to
+    enabled: true
+    priority: 25                # every order and every gesture is more important
+    step_s: 0.05
+    eye_range_deg: 25           # the eyes are at the edge when somebody is this far to the side
+    mirror_eyes: false          # set true if the eyes look away from the person
+    head_from_deg: 8            # closer to the middle than this: the eyes alone
+    head_after_s: 0.35          # the head follows this much later than the eyes
+    lost_s: 2.5                 # out of sight for this long: gone
+    yield_s: 2.5                # leaves the head alone after an order or a gesture
+    fail_pause_max_s: 30        # the ESP does not answer: tries again after 2, 4, 8 ... s
+    aside_every_s: [4, 9]       # nobody stares: a short look past the person
+    aside_for_s: [0.5, 1.2]
+    about_every_s: [6, 18]      # nobody there: looks around at irregular moments
+    about_for_s: [1.5, 3.5]
+    about_pan_deg: 28
+    about_tilt_deg: 8
+  finding:                    # "where is my key?"
+    priority: 65                # an order: before the gaze, behind following somebody
+    search_max_s: 10            # no new direction after this long
+    look_pans: [90, 135, 45]    # where it looks when the thing is not in view
+    look_tilt: 90
+    arrive_max_s: 3
+    settle_s: 0.2               # a picture taken sooner after a turn is blurred
+    show_it_s: 5                # keeps looking at the thing it found
+    answer_tokens: 500
+    dark_below: 12              # average brightness 0-255; darker than this it does not ask
+    stock_every_s: 60           # writes down what lies around while nobody needs it; 0 = never
+    not_things: [masa, duvar, zemin, yer, tavan, pencere, perde, kapı, halı, insan, kişi]
   blind_mode:
     enabled: false
     interval_seconds: 5.0
-  # Backward-compatible flat layout. New code should consult `mode_categories`
-  # below for routing decisions (local | remote | onsensor).
   modes:
-    objects: true      # routed remote/onsensor; YOLO removed from local
-    people: true
-    faces: true
-    depth: false        # remote heavy model (e.g. MiDaS) for fallback
-    ocr: true           # text reading via remote OCR backend
-    hazards: true       # hazard detection
-    semantic_scene: true
-  # Hierarchical categorization. Modes listed under `local` should be runnable
-  # on-device with no GPU. Remote routes through the remote multimodal server.
-  # Onsensor routes through IMX500 / Pi AI Camera.
-  mode_categories:
-    local:
-      face_match: true            # ORB descriptor + bookkeeping only
-      visual_logger: true          # frame ring + screenshot only
-    remote:
-      objects: true                # YOLO / VLM detection on remote GPU
-      people: true                 # detection + age/emotion + face id
-      faces: true                  # remote face matching
-      ocr: true                    # PaddleOCR / EasyOCR / Tesseract (remote server)
-      hazards: true
-      semantic_scene: true
-      depth: false                 # heavy model, keep disabled by default
-    onsensor:
-      tiny_detect: true            # SSD MobileNet on IMX500
-      tiny_pose: false             # PoseNet on IMX500 (optional)
-  # Optional shorthand for the triple routing layers (merged into mode_categories)
-  local_modes:
-    face_match: true
-    visual_logger: true
-  remote_modes:
     objects: true
     people: true
     faces: true
+    depth: false
     ocr: true
     hazards: true
     semantic_scene: true
-  disabled_modes:
-    depth: true                    # keep MiDaS/depth off until explicitly re-enabled
+  # What the camera chip (IMX500) does; the rest follows from ``modes``.
+  mode_categories:
+    onsensor:
+      tiny_detect: true
+      tiny_pose: false
+  speaks_itself: false             # true: the camera module greets and warns too, beside the brain
   alerts:
     classes: []
     distance_threshold_m: 1.2
     announce_interval_s: 8.0
   personalization:
-    known_people:
-      Alice:
-        greeting: "HoÅŸ geldin Alice, seni gÃ¶rdÃ¼ÄŸÃ¼me sevindim."
-      Bob:
-        greeting: "Selam Bob, bugÃ¼n nasÄ±l hissediyorsun?"
     greet_cooldown_s: 30
-  liveliness:
-    heartbeat_interval_s: 30
-    idle_lookaround_s: 60
 
-# Visual context caching
 visual_context:
-  enabled: true
   cache_history_size: 5
-  importance_threshold: 0.3  # Only speak about contexts with importance >= this
 
-# Living Vision Agent configuration
-vision_llm:
+vision_llm:                     # the model that looks at pictures; one request at a time, see model_gate.py
   enabled: true
-  base_url: http://whoismrsentry.local:11434
+  provider: ollama
+  base_url: ""                  # empty: the same computer as the chat model
   model: nemotron-3.5-bolt:e4b
   timeout_s: 18
-  max_image_width: 640
+  max_image_width: 640          # the model sees 640x480 (4:3) best
   jpeg_quality: 70
-  min_interval_s: 4
-  active_question_timeout_s: 15
-  num_predict: 256                         # JSON çıktısı için yeterli
-  num_ctx: 8192                            # Sohbet/chat ile aynı runner context (reload yok)
-
-person_identity:
-  store_path: "modules/vlm_bridge/data/person_identity.json"
-  recognition_levels:
-    0: "unknown"
-    1: "seen_before"
-    2: "familiar"
-    3: "friend"
-    4: "family"
-    5: "owner"
-  owner_name: ""  # Will be set by remember_person tool
+  sharp:                        # when a person asks: in 640 a cup in the hand is lost, in 1280 it is not
+    max_image_width: 1280
+    jpeg_quality: 85
+  num_ctx: 8192                 # as for the chat model, so that nothing is loaded again
+  answer_tokens:                # the longest answer; a JSON answer that is cut off is lost
+    scene: 700
+    things: 900
+    person: 120
+    text: 700
+  gate:                         # when the robot may ask for itself; a person always goes first
+    wait_for_model_s: 6         # a question waits this long for another one
+    quiet_after_talk_s: 4       # no look of its own after somebody spoke
+    least_between_s: 5          # a newcomer is shown to the model at most this often
+    look_again_s: 60            # the scene and the things lying around at most this often
+    pause_max_s: 300            # the PC does not answer: asks after 5, 10, 20 ... s
+  second:                       # looks while the PC does not answer; filled in from remote_server in agent.yaml
+    base_url: ""
+    model: ""                   # empty: the same as on the PC
+    pc_rests_s: 60              # after this long the PC is asked again
 
 remote:
   auth_token: ""
   accept_results: true     # Allow POST /vlm/results ingestion
-
-remote_multimodal:
-  enabled: false
-  endpoint: "http://PC_IP:8091/vision/analyze"
-  ocr_endpoint: "http://PC_IP:8091/vision/ocr"  # remote OCR backend
-  timeout_s: 6.0
-  ocr_timeout_s: 10.0
-  auth_token: ""
-  ocr_languages: ["en", "tr"]
 
 robot:
   host: "localhost"  # Change to Robot IP when running remotely
@@ -151,25 +166,15 @@ ollama:
   endpoint: "http://localhost:8080/ollama/chat"
   model: nemotron-3.5-bolt:e4b
   followup_model: sentry:latest
-  timeout: 10.0
-  num_predict: 100
+  timeout: 12.0
+  num_predict: 160
 
 llm:
-  provider: "ollama"                 # ollama | google_ai_studio
-  single_model_mode: false            # Vision uses nemotron-3.5-bolt:e4b; companion chat uses sentry:latest
-  primary_model: nemotron-3.5-bolt:e4b
-  model: nemotron-3.5-bolt:e4b
-  allowed_models:
-    - sentry:latest
-    - nemotron-3.5-bolt:e4b
-  clm_fallback_enabled: false
-  clm_fallback_model: ""   # primary model uygun degilse fallback kullanilmaz
-  fallback_on_missing_model: false
-  fallback_on_error: false
+  provider: ollama              # the rest comes from the llm section of config/agent.yaml
 
-# Not:
-# - Tek model politikasinda VLM primary model tum sohbet/agent akislarina kaynaklik eder.
-# - Google provider secilirse VLM bridge llm_client, ollama modulu provider ayarini referans alir.
+google_ai_studio:               # only with provider google_ai_studio
+  base_url: "https://generativelanguage.googleapis.com"
+  request_timeout: 45
 
 speak:
   endpoint: "http://localhost:8083/speak/say"
@@ -181,5 +186,5 @@ translation:
   timeout: 1.5
 actions:
   endpoint: "http://localhost:8080/autonomy/apply_actions"
-  default_apply: true
+  default_apply: false
   timeout: 1.5

@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import yaml
+
 from modules.common.bind_host import apply_bind_host
 from modules.common.config_loader import deep_merge, load_agent_config, require_dict_section, DEFAULT_GEMINI_MODEL
 from modules.common.ollama_url import (
@@ -11,71 +13,9 @@ from modules.common.ollama_url import (
     normalize_ollama_url,
 )
 
-DEFAULT_CONFIG: Dict[str, Any] = {
-    "server": {"host": "127.0.0.1", "port": 8101},
-    "vision": {
-        "processing_mode": "local",
-        "hybrid_local_capture": True,
-        "camera_source": "http://127.0.0.1:8080/camera/video",
-        "blind_mode": {"enabled": False, "interval_seconds": 5.0},
-        "confidence_threshold": 0.5,
-        "face_match": {
-            "ratio_test": 0.72,
-            "min_good_matches": 10,
-            "min_score": 0.15,
-        },
-        "follow": {
-            "enabled": True,
-            "track_interval_s": 0.12,
-            "pan_gain_deg": 50,
-            "tilt_gain_deg": 32,
-            "center_pan": 90,
-            "center_tilt": 90,
-            "min_pan": 35,
-            "max_pan": 145,
-            "min_tilt": 65,
-            "max_tilt": 125,
-            "max_lost_frames": 18,
-        },
-    },
-    "remote": {
-        "auth_token": "changeme",
-        "accept_results": True,
-    },
-    "llm": {
-        "provider": "ollama",
-        "single_model_mode": True,
-        "primary_model": "nemotron-3.5-bolt:e4b",
-        "clm_fallback_enabled": False,
-        "clm_fallback_model": "",
-        "fallback_on_missing_model": False,
-        "fallback_on_error": False,
-    },
-    "ollama": {
-        "endpoint": "http://localhost:8080/ollama/chat",
-        "model": "nemotron-3.5-bolt:e4b",
-        "timeout": 12.0,
-        "num_predict": 160,
-    },
-    "vision_llm": {
-        "enabled": True,
-        "provider": "ollama",
-    },
-    "google_ai_studio": {
-        "api_key": "",
-        "model": DEFAULT_GEMINI_MODEL,
-        "base_url": "https://generativelanguage.googleapis.com",
-        "request_timeout": 45.0,
-    },
-    "speak": {
-        "endpoint": "http://localhost:8083/speak/say",
-    },
-    "actions": {
-        "endpoint": "http://localhost:8080/autonomy/apply_actions",
-        "default_apply": False,
-        "timeout": 1.5,
-    },
-}
+DEFAULT_CONFIG: Dict[str, Any] = yaml.safe_load(
+    (Path(__file__).parent / "config" / "config.yml").read_text(encoding="utf-8")
+)
 
 _REQUIRED_OLLAMA_MODEL = "nemotron-3.5-bolt:e4b"
 _ALLOWED_SINGLE_MODELS = frozenset({"nemotron-3.5-bolt:e4b", "sentry:latest", "qwen3.5:9b"})
@@ -87,21 +27,6 @@ def _to_float(raw: Any, fallback: float) -> float:
         return float(raw)
     except (TypeError, ValueError):
         return fallback
-
-
-def _dotenv_value(key: str) -> str:
-    dotenv_path = Path(__file__).resolve().parents[2] / ".env"
-    try:
-        if dotenv_path.is_file():
-            for line in dotenv_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                s = line.strip()
-                if s and not s.startswith("#") and "=" in s:
-                    k, _, v = s.partition("=")
-                    if k.strip() == key:
-                        return v.strip().strip('"').strip("'")
-    except Exception:
-        pass
-    return ""
 
 
 def _normalize_ollama_base_url(raw: Any) -> str:
@@ -336,9 +261,9 @@ def load_config(base_dir: Optional[str] = None, overrides: Optional[Dict[str, An
         )
 
     cfg = _enforce_policy(cfg, root_cfg, overrides=overrides)
-    from modules.gateway.url import gateway_base_from_agent_cfg, rewrite_loopback_urls
+    from modules.gateway.url import resolve_gateway_base_url, rewrite_loopback_urls
 
-    cfg = rewrite_loopback_urls(cfg, gateway_base_from_agent_cfg(root_cfg))
+    cfg = rewrite_loopback_urls(cfg, resolve_gateway_base_url(root_cfg))
     _apply_ollama_url_guard(cfg)
     return apply_bind_host(cfg, "VLM_HOST")
 

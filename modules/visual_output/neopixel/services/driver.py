@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Protocol, Tuple
+from typing import Any, Dict, List, Mapping, Protocol, Tuple
 
 from modules.common.color_utils import clamp_rgb
 
@@ -44,16 +44,39 @@ class _SimStrip:
         return False
 
 
+class _SpiStrip:
+    """The real lights on the Pi's SPI line. Raises OSError when that line is not there or not switched on."""
+
+    _LATCH_S = 0.0005  # the lights take a picture over after 0.28 ms of silence; pi5neo would wait 100 ms
+
+    def __init__(self, device: str, num_leds: int, speed_khz: int) -> None:
+        from pi5neo import EPixelType, Pi5Neo  # type: ignore
+
+        # RGB here means "send the three values as they come": NeoDriver already put them in the order of the strip
+        self._neo = Pi5Neo(device, num_leds, speed_khz, pixel_type=EPixelType.RGB, quiet_mode=True)
+        self.set_led_color = self._neo.set_led_color
+        self.clear_strip = self._neo.clear_strip
+        self.update_strip()  # pi5neo only prints that it could not open the line; sending tells
+
+    def update_strip(self) -> None:
+        self._neo.update_strip(self._LATCH_S)
+
+
 @dataclass
 class NeoDriverConfig:
     device: str = "/dev/spidev0.0"
     num_leds: int = 30
-    speed_khz: int = 800
+    speed_khz: int = 800  # light bits per second; pi5neo sends eight SPI bits for each of them
     order: str = "GRB"  # GRB | RGB | BRG
     backend: str = "auto"  # auto | pi | sim
-    ws2812_spi_khz: int = 2400
     max_brightness: float = 0.7
     max_current_ma: int = 900  # 0 disables current cap
+
+    @classmethod
+    def from_config(cls, hardware: Mapping[str, Any]) -> "NeoDriverConfig":
+        """The section `hardware` of config/config.yml."""
+        kinds = {name: type(field.default) for name, field in cls.__dataclass_fields__.items()}
+        return cls(**{name: kind(hardware[name]) for name, kind in kinds.items() if hardware.get(name) is not None})
 
 
 class NeoDriver:
@@ -71,34 +94,19 @@ class NeoDriver:
         self._last_estimated_ma: float = 0.0
         self._last_scale_factor: float = self.max_brightness
 
-        backend = str(getattr(cfg, "backend", "auto") or "auto").strip().lower()
-        spi_khz = int(getattr(cfg, "ws2812_spi_khz", 0) or getattr(cfg, "speed_khz", 2400) or 2400)
-        self.active_spi_khz = spi_khz
-
-        if backend == "sim":
-            self._strip: _StripProto = _SimStrip(self.num_leds)
-            self.backend_used = "sim"
-        elif backend == "arduino":
-            logger.info("Arduino NeoPixel backend is deprecated on host driver; using simulator buffer")
-            self._strip = _SimStrip(self.num_leds)
-            self.backend_used = "sim"
-        else:
-            try:
-                from pi5neo import Pi5Neo  # type: ignore
-
-                self._strip = Pi5Neo(cfg.device, num_leds=self.num_leds, spi_speed_khz=spi_khz)
-                self.backend_used = "pi"
-            except Exception as exc:
-                logger.warning(
-                    "Pi5Neo SPI init failed (%s, device=%s, spi_khz=%s); falling back to simulator",
-                    exc,
-                    cfg.device,
-                    spi_khz,
-                )
-                self._strip = _SimStrip(self.num_leds)
-                self.backend_used = "sim"
-
+        self.error = ""  # why the lights that were asked for are not there
+        self._strip: _StripProto = self._open(str(cfg.backend or "auto").strip().lower())
         self._is_sim = isinstance(self._strip, _SimStrip)
+        self.backend_used = "sim" if self._is_sim else "pi"
+
+    def _open(self, backend: str) -> _StripProto:
+        if backend not in {"sim", "arduino"}:
+            try:
+                return _SpiStrip(self.cfg.device, self.num_leds, int(self.cfg.speed_khz))
+            except (ImportError, OSError) as exc:
+                self.error = f"{type(exc).__name__}: {exc}"
+                logger.warning("No lights on %s (%s); they are only simulated", self.cfg.device, self.error)
+        return _SimStrip(self.num_leds)
 
     def _compute_scale_factor(self) -> float:
         b = self.max_brightness
@@ -124,12 +132,17 @@ class NeoDriver:
     def power_status(self) -> Dict[str, object]:
         return {
             "backend": self.backend_used,
-            "spi_khz": self.active_spi_khz,
+            "simulated": self._is_sim,
+            "error": self.error,
             "max_brightness": self.max_brightness,
             "max_current_ma": self.max_current_ma,
             "last_estimated_ma": self._last_estimated_ma,
             "last_scale_factor": self._last_scale_factor,
         }
+
+    def rgb_snapshot(self) -> List[List[int]]:
+        """Return a shallow copy of the current 23-LED RGB buffer."""
+        return [[int(r), int(g), int(b)] for (r, g, b) in self._rgb_buf]
 
     # Basic primitives
     def clear(self) -> None:
@@ -172,7 +185,7 @@ class NeoDriver:
         iterations: int = 0,
         speed_ms: int = 50,
     ) -> bool:
-        """Attempt hardware-accelerated animation (with power & channel-order mapping)."""
+        """Let the strip itself play an animation, where it can."""
         fn = getattr(self._strip, "animate", None)
         if not callable(fn):
             return False

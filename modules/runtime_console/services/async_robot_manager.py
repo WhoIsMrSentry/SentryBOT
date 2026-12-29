@@ -13,15 +13,18 @@ from typing import Optional
 class AsyncRobotManager:
     """Non-blocking robot process supervisor for SentryBOT."""
 
-    def __init__(self, root: Path, profile: str = "pc-test") -> None:
+    def __init__(self, root: Path, profile: str = "pc-test", closes_within_s: float = 15.0) -> None:
         self.root = root
         self.profile = profile
+        self.closes_within_s = closes_within_s
         self.process: Optional[subprocess.Popen[bytes]] = None
         self.started_at: Optional[float] = None
         self.last_status = "STOPPED"
         self.last_error = ""
         self.restart_count = 0
         self._stdout_file = None
+        self._asked_to_stop = False
+        self.had_to_kill = False  # it did not close by itself in time
 
     def _close_stdout_file(self) -> None:
         if self._stdout_file is not None:
@@ -109,6 +112,7 @@ class AsyncRobotManager:
                 stderr=stderr_target,
                 stdin=subprocess.DEVNULL,
             )
+            self._asked_to_stop = self.had_to_kill = False
             self.started_at = time.time()
             self.last_status = "RUNNING"
             self.last_error = ""
@@ -119,7 +123,18 @@ class AsyncRobotManager:
             self._close_stdout_file()
             return False
 
-    async def stop(self, timeout_s: float = 3.0) -> bool:
+    @property
+    def turned_itself_off(self) -> bool:
+        """Somebody told the robot to turn off: it ended well, and not because this console stopped it."""
+        return self.process is not None and self.process.poll() == 0 and not self._asked_to_stop
+
+    @property
+    def closing(self) -> bool:
+        return self._asked_to_stop and self.is_running
+
+    async def stop(self, timeout_s: Optional[float] = None) -> bool:
+        """Asks the robot to close and waits for it; only what does not listen is ended by force."""
+        told_before, self._asked_to_stop = self._asked_to_stop, True
         if not self.is_running or not self.process:
             self.last_status = "STOPPED"
             self.started_at = None
@@ -127,20 +142,22 @@ class AsyncRobotManager:
             return True
 
         try:
-            if os.name == "nt":
-                # Windows graceful terminate
+            if told_before:
+                pass  # a second signal would make it fall instead of close
+            elif os.name == "nt":
                 self.process.terminate()
             else:
                 self.process.send_signal(signal.SIGINT)
 
             # Wait asynchronously
             start = time.time()
-            while time.time() - start < timeout_s:
+            while time.time() - start < (self.closes_within_s if timeout_s is None else timeout_s):
                 if self.process.poll() is not None:
                     break
                 await asyncio.sleep(0.1)
 
             if self.process.poll() is None:
+                self.had_to_kill = True
                 self.process.kill()
                 await asyncio.sleep(0.1)
 
@@ -168,7 +185,7 @@ class AsyncRobotManager:
             return "RUNNING"
         self._close_stdout_file()
         self.started_at = None
-        if code == 0:
+        if code == 0 or self._asked_to_stop:
             self.last_status = "STOPPED"
             return "STOPPED"
         self.last_status = "CRASHED"

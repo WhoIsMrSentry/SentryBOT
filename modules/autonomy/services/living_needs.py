@@ -33,6 +33,9 @@ class LivingNeedsEngine:
         "rest_energy_threshold": 0.28,
         "sound_attention_hold_s": 18.0,
         "person_attention_hold_s": 45.0,
+        "tired_below_percent": 30.0,
+        "hot_above_c": 70.0,
+        "exhausted_above_c": 90.0,
     }
 
     def __init__(self, cfg: Optional[Dict[str, Any]] = None) -> None:
@@ -40,6 +43,15 @@ class LivingNeedsEngine:
         self.cfg = dict(self.DEFAULTS)
         self.cfg.update(raw)
         self._last: Dict[str, Any] = {"ok": True, "available": False, "reason": "never_ticked"}
+
+    def _tired_by_battery(self, percent: Any) -> float:
+        limit = max(1.0, float(self.cfg["tired_below_percent"]))
+        return 0.0 if percent is None else _clamp01((limit - _as_float(percent, limit)) / limit)
+
+    def _tired_by_heat(self, celsius: Any) -> float:
+        hot = float(self.cfg["hot_above_c"])
+        span = max(1.0, float(self.cfg["exhausted_above_c"]) - hot)
+        return 0.0 if celsius is None else _clamp01((_as_float(celsius, hot) - hot) / span)
 
     def tick(
         self,
@@ -72,17 +84,12 @@ class LivingNeedsEngine:
         energy = max(0.0, min(1.0, energy_raw / 100.0 if energy_raw > 1.0 else energy_raw))
 
         # Organik Homeostaz (Pil seviyesi ve Termal Yorgunluk Etkisi)
-        battery_pct = _as_float(st.get("battery_pct") or st.get("battery_level") or (st.get("battery") or {}).get("pct"), 100.0)
-        cpu_temp = _as_float(st.get("cpu_temp") or st.get("temperature") or (st.get("telemetry") or {}).get("cpu_temp"), 45.0)
-
-        # Düşük batarya (<30%): Enerji doğrudan düşer, dinlenme ihtiyacı (rest) tetiklenir
-        if battery_pct < 30.0:
-            energy *= max(0.1, battery_pct / 30.0)
-
-        # Yüksek CPU sıcaklığı (>70°C): Aşırı ısınmada halsizlik/termal yorgunluk hissi
-        if cpu_temp > 70.0:
-            thermal_penalty = min(0.5, (cpu_temp - 70.0) / 20.0)
-            energy = max(0.1, energy - thermal_penalty)
+        # Bilinmeyen bir değer yormaz: 0 yorgun değil, 1 bitkin
+        battery_tired = self._tired_by_battery(st.get("battery_percent"))
+        heat_tired = self._tired_by_heat(st.get("cpu_temp_c"))
+        energy *= max(0.1, 1.0 - battery_tired)
+        if heat_tired:
+            energy = max(0.1, energy - min(0.5, heat_tired))
 
         people_count = self._count_people(vision_map)
         objects_count = self._count_objects(vision_map)
@@ -102,10 +109,7 @@ class LivingNeedsEngine:
         if people_count == 0 and idle_s > 30:
             curiosity = max(curiosity, min(0.85, idle_s / max(1.0, float(self.cfg.get("curiosity_decay_s", 150.0)))))
         rest = _clamp01((float(self.cfg.get("rest_energy_threshold", 0.28)) - energy) / 0.28)
-        if battery_pct < 30.0:
-            rest = max(rest, _clamp01((30.0 - battery_pct) / 30.0))
-        if cpu_temp > 70.0:
-            rest = max(rest, _clamp01((cpu_temp - 70.0) / 20.0))
+        rest = max(rest, battery_tired, heat_tired)
         safety = _clamp01(hazards_count / 2.0)
         attachment = 1.0 - min(1.0, owner_absent_s / 900.0) if owner_last_seen > 0 else 0.35
 

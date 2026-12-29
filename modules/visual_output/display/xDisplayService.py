@@ -203,7 +203,7 @@ class DisplayService:
         if not self.enabled:
             raise RuntimeError("display module is disabled")
         if not self.remote.enabled:
-            raise RuntimeError("display.remote_image_gen.enabled is false; enable PC remote_image_server first")
+            raise RuntimeError("no server paints pictures: set remote_server.url and pictures in config/agent.yaml")
 
         chosen_ratio = str(aspect_ratio or self.remote_cfg.get("default_aspect_ratio", "16:9 (Widescreen)")).strip()
         chosen_mp = float(megapixels if megapixels is not None else self.remote_cfg.get("default_megapixels", 4.0))

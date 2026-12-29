@@ -19,15 +19,15 @@ class FakeSerial:
     def set_pose(self, pose: list[int], duration_ms: int | None = None, source: str = "autonomy"):
         self.sent.append({"cmd": "set_pose", "pose": pose, "duration_ms": duration_ms})
 
-    def set_servo(self, index: int, deg: float, source: str = "autonomy"):
-        self.sent.append({"cmd": "set_servo", "index": index, "deg": deg})
+    def track(self, head_pan=None, head_tilt=None, source: str = "autonomy"):
+        self.sent.append({"cmd": "track", "head_pan": head_pan, "head_tilt": head_tilt})
 
 
 class FailingSerial(FakeSerial):
     def set_pose(self, pose: list[int], duration_ms: int | None = None, source: str = "autonomy"):
         raise RuntimeError("serial unavailable")
 
-    def set_servo(self, index: int, deg: float, source: str = "autonomy"):
+    def track(self, head_pan=None, head_tilt=None, source: str = "autonomy"):
         raise RuntimeError("serial unavailable")
 
 
@@ -50,11 +50,11 @@ def test_two_value_pose_holds_ears():
     assert out == [82, 75, None, None]
 
 
-def test_run_head_only_uses_set_servo():
+def test_run_head_only_moves_both_axes_in_one_command():
     serial = FakeSerial()
     svc = xAnimateService(serial=serial)
     svc.run("blink", speed=1.0, loop=False)
-    assert any(item["cmd"] == "set_servo" for item in serial.sent)
+    assert any(item["cmd"] == "track" for item in serial.sent)
     assert all(item["cmd"] != "set_pose" for item in serial.sent)
 
 

@@ -101,3 +101,54 @@ def register_memory_routes(router: APIRouter, brain: AutonomyBrain) -> None:
         if hasattr(brain, "world_memory_rag_status"):
             return brain.world_memory_rag_status()
         return {"ok": False, "available": False, "reason": "world_memory_rag_unavailable"}
+
+    @router.get("/social/summary")
+    def get_social_summary():
+        db = getattr(brain, "social_db", None)
+        if db is None:
+            return {"ok": True, "available": False, "owner": None, "person_count": 0, "latest_mood": None, "owner_session": None}
+        try:
+            from modules.cognitive_memory.repositories.mood_snapshots import MoodSnapshotsRepo
+            from modules.cognitive_memory.repositories.owner_sessions import OwnerSessionsRepo
+            from modules.cognitive_memory.repositories.persons import PersonsRepo
+
+            persons = PersonsRepo(db)
+            moods = MoodSnapshotsRepo(db)
+            sessions = OwnerSessionsRepo(db)
+            all_people = persons.list_all()
+            return {
+                "ok": True,
+                "available": True,
+                "owner": persons.get_owner(),
+                "person_count": len(all_people),
+                "latest_mood": moods.latest(),
+                "owner_session": sessions.active(),
+            }
+        except Exception as exc:
+            return {"ok": False, "available": False, "error": str(exc)}
+
+    @router.get("/social/people")
+    def get_social_people(limit: int = 25):
+        db = getattr(brain, "social_db", None)
+        if db is None:
+            return {"ok": True, "available": False, "people": [], "count": 0}
+        try:
+            from modules.cognitive_memory.repositories.moments import MomentsRepo
+            from modules.cognitive_memory.repositories.persons import PersonsRepo
+
+            persons = PersonsRepo(db)
+            moments = MomentsRepo(db)
+            rows = persons.list_all()[: max(1, min(100, int(limit)))]
+            enriched = []
+            for p in rows:
+                item = dict(p)
+                pid = str(item.get("id") or "")
+                if pid:
+                    try:
+                        item["recent_moments"] = moments.list_for_person(pid, limit=3)
+                    except Exception:
+                        item["recent_moments"] = []
+                enriched.append(item)
+            return {"ok": True, "available": True, "people": enriched, "count": len(enriched)}
+        except Exception as exc:
+            return {"ok": False, "available": False, "error": str(exc), "people": []}

@@ -46,7 +46,7 @@ class SystemInfo:
     terminal_font: str = ""
     packages: str = ""
     python_version: str = ""
-    sentrybot_version: str = ""
+    sentrybot_version: str = "v5.0.0-autonomy"
 
 
 def get_os_name() -> str:
@@ -258,15 +258,6 @@ def get_python_version() -> str:
     return f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
 
 
-def get_sentrybot_version() -> str:
-    try:
-        from .console_constants import VERSION
-
-        return f"v5.0.0-autonomy ({VERSION})"
-    except Exception:
-        return "v5.0.0-autonomy"
-
-
 def get_system_info() -> SystemInfo:
     info = SystemInfo()
     info.os_name = get_os_name()
@@ -285,5 +276,4 @@ def get_system_info() -> SystemInfo:
     info.terminal_font = get_terminal_font()
     info.packages = get_package_count()
     info.python_version = get_python_version()
-    info.sentrybot_version = get_sentrybot_version()
     return info

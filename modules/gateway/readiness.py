@@ -1,10 +1,12 @@
 """Process-local Gateway TCP readiness and shutdown coordination."""
 from __future__ import annotations
 
+import asyncio
+import signal
 import socket
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 _LOCK = threading.RLock()
 _STATE: str = "idle"  # idle | booting | ready | stopping
@@ -45,6 +47,39 @@ def mark_gateway_idle() -> None:
     global _STATE
     with _LOCK:
         _STATE = "idle"
+
+
+def end_this_program() -> None:
+    """The same as Ctrl+C, from any thread: the services stop in order and the exit code is 0."""
+    mark_gateway_stopping()
+    signal.raise_signal(signal.SIGINT)
+
+
+async def until_the_end(stream: AsyncIterator[Any], look_every_s: float = 0.2) -> AsyncIterator[Any]:
+    """A live stream that ends when the program ends.
+
+    A console page left open kept the web server waiting for three seconds, and it then broke the stream off with a
+    page of red error text.
+    """
+    ahead: Optional["asyncio.Future[Any]"] = None
+    try:
+        while not is_gateway_stopping():
+            ahead = ahead or asyncio.ensure_future(anext(stream))
+            done, _ = await asyncio.wait({ahead}, timeout=look_every_s)
+            if done:
+                item, ahead = ahead, None
+                try:
+                    yield item.result()
+                except StopAsyncIteration:
+                    return
+    finally:
+        if ahead is not None:
+            ahead.cancel()
+            await asyncio.wait({ahead})
+            _ = ahead.cancelled() or ahead.exception()
+        close = getattr(stream, "aclose", None)
+        if callable(close):
+            await close()
 
 
 def is_gateway_stopping() -> bool:
@@ -96,5 +131,6 @@ __all__ = [
     "mark_gateway_ready",
     "mark_gateway_stopping",
     "probe_gateway_tcp",
+    "until_the_end",
     "wait_if_booting",
 ]

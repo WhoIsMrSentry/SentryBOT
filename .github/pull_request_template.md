@@ -9,7 +9,7 @@ Ne değişti ve neden değişti?
 - [ ] Test güncellemesi
 
 ## Etkilenen modüller
-Etkilenen yolları yazın (örnek: `modules/voice/speech`, `modules/visual_output/display`, `services/remote_image_server`, `arduino/firmware/xMain`).
+Etkilenen yolları yazın (örnek: `modules/voice/speech`, `modules/visual_output/display`, `services/remote_server`, `arduino/firmware/xMain`).
 
 ## Doğrulama
 - [ ] Lokal çalıştırma tamamlandı (`python scripts/run_robot.py` veya hedef modül çalıştırma)

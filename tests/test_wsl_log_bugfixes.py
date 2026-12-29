@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,7 +56,6 @@ def _make_bare_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentOr
         "translation": {"enabled": False},
     }
     agent.model = "sentry:latest"
-    agent.max_history = 10
     agent.cooldown = 0.0
     agent.last_run = 0.0
     agent.is_busy = False
@@ -209,20 +209,13 @@ def test_echo_gate_wakeword_and_turn_taking_noise_abort(monkeypatch: pytest.Monk
     assert fh._last_frame_echo_suppressed is True
     assert float(np.max(np.abs(np.frombuffer(out_echo, dtype=np.int16)))) <= 100.0
 
-    # 3. WakewordService drops echo frames during TTS playback but allows strong barge-in
+    # 3. WakewordService ignores the wake word when the robot says it itself, not when a person does meanwhile
     ww = WakewordService.__new__(WakewordService)
-    ww._vad_gate_enabled = False
-    ww._vad_min_rms = 75.0
-    ww._vad_hangover_sec = 0.6
-    ww._vad_hangover_until = 0.0
-    ww._energy_gate_passed = 0
-    ww._energy_gate_skipped = 0
-    ww._openwakeword = SimpleNamespace(_calibration_done=True)
-    ww._echo_gate = SoftwareEchoGate(suppression_gain=0.05, barge_in_ratio=3.0, hold_time_s=0.75)
-    ww.set_tts_playback_state(True, estimated_rms=1500.0)
-    assert ww._should_feed_wakeword(echo_chunk) is False
-    loud_human = np.full(480, 6000, dtype=np.int16).tobytes()
-    assert ww._should_feed_wakeword(loud_human) is True
+    assert ww.attach_speak_service(SimpleNamespace(saying="Beni çağırmak için Hey Mycroft de.")) is True
+    assert ww._robot_says_it() is True
+    for harmless in ("Bugün hava çok güzel.", "Merhaba, ben SentryBOT.", "Hey, ben Sentry!"):
+        ww.attach_speak_service(SimpleNamespace(saying=harmless))
+        assert ww._robot_says_it() is False
 
     # 4. Short noise transient (< min_speech_duration_s) resets cleanly instead of buffering 15s blank STT
     rec = Recognizer(
@@ -325,6 +318,10 @@ def test_stage_directions_markdown_and_emoji_filtered_from_tts() -> None:
     assert strip_speech_control_artifacts("🤞") == ""
     assert "Emir HAMURCU (WhoIsMrSentry)" == strip_speech_control_artifacts("Emir HAMURCU (WhoIsMrSentry)")
 
+    # The model's own markers are not read aloud
+    assert strip_speech_control_artifacts("<channel|>") == ""
+    assert strip_speech_control_artifacts("Merhaba!<|im_end|> 3 < 5 | tamam") == "Merhaba! 3 < 5 | tamam"
+
     # Streaming buffer does not split mid-parenthesis
     agent = AgentOrchestrator.__new__(AgentOrchestrator)
     chunks, rem = agent._extract_ready_sentences(
@@ -347,19 +344,14 @@ def test_stage_directions_markdown_and_emoji_filtered_from_tts() -> None:
 def test_web_search_simplifies_queries_and_rust_logs_silenced(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _simplify_search_query("Yaratıcın Emir Hamurcu kimdir") == "Emir Hamurcu"
 
-    backends_tried: list[tuple[str, str]] = []
+    def _yahoo(q: str, *_a):
+        return [{"title": q, "url": "https://example.com", "snippet": "Creator"}] if q == "Emir Hamurcu" else []
 
-    def _fake_ddgs(q: str, _max_r: int, backend: str):
-        backends_tried.append((q, backend))
-        if q == "Emir Hamurcu" and backend == "bing":
-            return [{"title": "Emir Hamurcu", "url": "https://example.com", "snippet": "Creator"}]
-        return []
-
-    monkeypatch.setattr("modules.common.web_extractor._ddgs_text_with_backend", _fake_ddgs)
+    monkeypatch.setattr("modules.common.web_extractor.search_yahoo", _yahoo)
+    monkeypatch.setattr("modules.common.web_extractor._search_wikipedia_api", lambda *_a, **_k: [])
     res = search_web_headless("Yaratıcın Emir Hamurcu kimdir", max_results=3)
     assert res["ok"] is True
     assert res["results"][0]["title"] == "Emir Hamurcu"
-    assert ("Emir Hamurcu", "bing") in backends_tried
 
     log_cfg = yaml.safe_load(
         Path("modules/runtime_console/logwrapper/config/config.yml").read_text(encoding="utf-8")
@@ -367,6 +359,35 @@ def test_web_search_simplifies_queries_and_rust_logs_silenced(monkeypatch: pytes
     mod_levels = log_cfg.get("module_levels", {})
     for noisy_mod in ("primp", "h2", "hickory_resolver", "hickory_net", "cookie_store", "ddgs"):
         assert mod_levels.get(noisy_mod) == "WARNING"
+
+
+@pytest.mark.parametrize(
+    ("yahoo", "wiki", "winner", "longest_s"),
+    [
+        ((0.2, True), (0.0, True), "yahoo", 0.6),  # the better source is only a little later
+        ((9.0, True), (0.1, True), "wikipedia_api", 1.6),  # it hangs: what is there counts
+        ((0.1, False), (0.3, True), "wikipedia_api", 0.7),
+        ((9.0, True), (9.0, True), "none", 1.9),  # nobody answers: the robot says so soon
+    ],
+)
+def test_a_web_search_asks_everybody_at_once_and_ends_in_time(monkeypatch, yahoo, wiki, winner, longest_s) -> None:
+    import threading
+
+    over = threading.Event()
+
+    def _source(name: str, after_s: float, knows: bool):
+        def _search(*_a, **_k):
+            over.wait(after_s)
+            return [{"title": name, "url": "", "snippet": ""}] if knows else []
+        return _search
+
+    monkeypatch.setattr("modules.common.web_extractor.search_yahoo", _source("yahoo", *yahoo))
+    monkeypatch.setattr("modules.common.web_extractor._search_wikipedia_api", _source("wikipedia_api", *wiki))
+    began = time.monotonic()
+    result = search_web_headless("bugün hava nasıl olacak", timeout_s=1.5)
+    took_s = time.monotonic() - began
+    over.set()
+    assert result["backend"] == winner and took_s <= longest_s
 
 
 def test_system1_safe_thresholds_and_silent_emotion_command_check(caplog: pytest.LogCaptureFixture) -> None:

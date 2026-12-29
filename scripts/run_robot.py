@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 import uvicorn  # type: ignore
 
@@ -68,6 +69,16 @@ def _stop_started_services(app) -> None:
             started["_services_stopped"] = True
 
 
+class RobotServer(uvicorn.Server):
+    """Tells the live streams that it is over; without that the server waits for every open page."""
+
+    def handle_exit(self, sig, frame) -> None:
+        from modules.gateway.readiness import mark_gateway_stopping
+
+        mark_gateway_stopping()
+        super().handle_exit(sig, frame)
+
+
 def main() -> None:
     try:
         from modules.common.logger import init_logging  # type: ignore
@@ -91,12 +102,20 @@ def main() -> None:
     from modules.gateway.xGatewayService import create_app
 
     cfg = load_config()
+    port = int(cfg["server"]["port"])
+    os.environ.setdefault("SENTRY_GATEWAY_URL", f"http://127.0.0.1:{port}")  # the modules find each other there
     app = create_app()
     host = os.environ.get("SENTRYBOT_HOST") or str(cfg["server"]["host"])
-    port = int(os.environ.get("SENTRYBOT_PORT") or cfg["server"]["port"])
 
     logger.info("SentryBOT starting on %s", target.model)
-    server = uvicorn.Server(
+    try:
+        from modules.runtime_console.services.web_snapshot import read_cached_host_metrics
+
+        lan_ip = read_cached_host_metrics().get("ip") or host
+        logger.info("Web Operations Console ready at http://%s:%d/console (local: http://localhost:%d/console)", lan_ip, port, port)
+    except Exception:
+        logger.info("Web Operations Console ready at http://localhost:%d/console", port)
+    server = RobotServer(
         uvicorn.Config(
             app,
             host=host,
@@ -108,6 +127,7 @@ def main() -> None:
         )
     )
 
+    stopping_since: list[float] = []
     shutdown_count = 0
     force_timer: threading.Timer | None = None
 
@@ -143,6 +163,7 @@ def main() -> None:
         except Exception:
             pass
         logger.info("shutdown signal received: %s", signum)
+        stopping_since.append(time.monotonic())
         server.should_exit = True
 
     signal.signal(signal.SIGINT, request_shutdown)
@@ -156,6 +177,8 @@ def main() -> None:
                 force_timer.cancel()
                 force_timer = None
         _stop_started_services(app)
+        if stopping_since:
+            logger.info("Robot stopped in %.1f s", time.monotonic() - stopping_since[0])
         logging.shutdown()
 
 

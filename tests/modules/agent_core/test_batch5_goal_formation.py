@@ -25,7 +25,7 @@ def _snap(**kwargs) -> Dict[str, Any]:
         "dominant_need": "curiosity",
         "recommended_goal": "inspect_environment",
         "confidence": 0.7,
-        "scores": {"curiosity": 70, "social": 20, "rest": 10, "safety": 5, "boredom": 15, "energy": 70},
+        "scores": {"curiosity": 70, "social": 20, "rest": 10, "safety": 95, "boredom": 15, "energy": 70},
         "perception": {"novelty": 0.2, "hazards": []},
         "preferences": {},
         "routines": {},
@@ -42,7 +42,7 @@ def test_same_need_different_context_different_goal():
         _snap(
             dominant_need="social",
             recommended_goal="engage_owner",
-            scores={"social": 80, "curiosity": 20, "safety": 5, "rest": 10, "energy": 70},
+            scores={"social": 80, "curiosity": 20, "safety": 95, "rest": 10, "energy": 70},
             perception={"novelty": 0.1},
         ),
         owner_present=True,
@@ -52,7 +52,7 @@ def test_same_need_different_context_different_goal():
         _snap(
             dominant_need="curiosity",
             recommended_goal="inspect_environment",
-            scores={"curiosity": 75, "social": 15, "safety": 5, "rest": 10, "energy": 70},
+            scores={"curiosity": 75, "social": 15, "safety": 95, "rest": 10, "energy": 70},
             perception={"novelty": 0.8, "importance": 0.8},
         ),
         owner_present=False,
@@ -74,7 +74,7 @@ def test_no_worthwhile_goal_defers():
         _snap(
             dominant_need="balance",
             recommended_goal="calm_idle",
-            scores={"curiosity": 10, "social": 10, "rest": 10, "safety": 5, "boredom": 10, "energy": 70},
+            scores={"curiosity": 10, "social": 10, "rest": 10, "safety": 95, "boredom": 10, "energy": 70},
             perception={"novelty": 0.05},
         ),
         owner_present=False,
@@ -117,7 +117,7 @@ def test_resume_beats_weak_curiosity():
     decision = svc.form(
         _snap(
             dominant_need="curiosity",
-            scores={"curiosity": 40, "social": 10, "safety": 5, "rest": 10, "energy": 70},
+            scores={"curiosity": 40, "social": 10, "safety": 95, "rest": 10, "energy": 70},
             perception={"novelty": 0.2},
         ),
         owner_present=False,
@@ -147,7 +147,7 @@ def test_urgent_safety_supersedes_valid_waiting_goal():
         _snap(
             dominant_need="safety",
             recommended_goal="pause_and_observe",
-            scores={"safety": 90, "curiosity": 20, "social": 10, "rest": 10, "energy": 70},
+            scores={"safety": 10, "curiosity": 20, "social": 10, "rest": 10, "energy": 70},
             perception={"hazards": ["obstacle"], "novelty": 0.1},
         ),
         owner_present=False,
@@ -186,7 +186,7 @@ def test_repetition_suppresses_duplicate_inspect():
     decision = svc.form(
         _snap(
             dominant_need="curiosity",
-            scores={"curiosity": 80, "social": 10, "safety": 5, "rest": 10, "energy": 70},
+            scores={"curiosity": 80, "social": 10, "safety": 95, "rest": 10, "energy": 70},
             perception={"novelty": 0.2},
         ),
         owner_present=False,
@@ -199,7 +199,7 @@ def test_quiet_hours_rejects_social_before_planning():
     decision = svc.form(
         _snap(
             dominant_need="social",
-            scores={"social": 90, "curiosity": 10, "safety": 5, "rest": 10, "energy": 70},
+            scores={"social": 90, "curiosity": 10, "safety": 95, "rest": 10, "energy": 70},
             routines={"quiet_time": True},
             preferences={"quiet_mode": True},
         ),
@@ -223,7 +223,7 @@ def test_capability_infeasibility_rejects_nav_intent():
         _snap(
             dominant_need="rest",
             recommended_goal="rest_in_safe_place",
-            scores={"rest": 90, "energy": 10, "curiosity": 5, "social": 5, "safety": 5},
+            scores={"rest": 90, "energy": 10, "curiosity": 5, "social": 5, "safety": 95},
             perception={"novelty": 0.0},
             capability_health={"capabilities": ["vision.cheap"]},
         ),
@@ -238,7 +238,7 @@ def test_budget_pressure_prefers_cheap_or_defer():
         {
             **_snap(
                 dominant_need="social",
-                scores={"social": 70, "curiosity": 20, "safety": 5, "rest": 10, "energy": 70},
+                scores={"social": 70, "curiosity": 20, "safety": 95, "rest": 10, "energy": 70},
             ),
             "budget": {"low_budget": True},
         },
@@ -330,7 +330,7 @@ def test_selector_defer_disables_auto_execute():
     out = selector.select(
         _snap(
             dominant_need="balance",
-            scores={"curiosity": 5, "social": 5, "rest": 5, "safety": 1, "boredom": 5, "energy": 70},
+            scores={"curiosity": 5, "social": 5, "rest": 5, "safety": 99, "boredom": 5, "energy": 70},
             perception={"novelty": 0.0},
         ),
         owner_present=False,

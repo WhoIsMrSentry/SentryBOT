@@ -4,6 +4,7 @@ import inspect
 import io
 import logging
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -49,6 +50,15 @@ def _load_piper_api() -> tuple[Any, Any]:
     return PiperVoice, SynthesisConfig
 
 
+def _pronounced(text: str, words: Dict[str, str]) -> str:
+    """`text` with the words that the voice would misread written the way it says them right."""
+    known = {str(word).lower(): str(said) for word, said in (words or {}).items()}
+    if not known:
+        return text
+    pattern = "|".join(re.escape(word) for word in sorted(known, key=len, reverse=True))
+    return re.sub(rf"(?<!\w)(?:{pattern})(?!\w)", lambda m: known[m.group().lower()], text, flags=re.IGNORECASE)
+
+
 class PersistentPiperModel:
     def __init__(self, cfg: Any, piper_cfg: Dict[str, Any], resolved: Dict[str, Any], synth_cancel: Optional[threading.Event] = None) -> None:
         self.model_path = str(resolved.get("model_path") or piper_cfg.get("model_path") or "").strip()
@@ -79,6 +89,8 @@ class PersistentPiperModel:
         self.voice = PiperVoice.load(self.model_path, config_path=self.config_path, use_cuda=False)
         self.model_load_ms = round((time.monotonic() - started) * 1000.0, 2)
         voice_cfg = getattr(self.voice, "config", None)
+        language = str(getattr(voice_cfg, "espeak_voice", "") or "").split("-", 1)[0]
+        self._pronunciations = (piper_cfg.get("pronunciations") or {}).get(language) or {}
         self.samplerate = int(
             getattr(voice_cfg, "sample_rate", None)
             or getattr(voice_cfg, "sample_rate_hz", None)
@@ -211,6 +223,7 @@ class PersistentPiperModel:
         text = str(text or "").strip()
         if not text:
             raise ValueError("text is empty")
+        text = _pronounced(text, self._pronunciations)
         values = self._runtime_values(runtime)
         with self._lock:
             if self._synth_cancel is not None and self._synth_cancel.is_set():

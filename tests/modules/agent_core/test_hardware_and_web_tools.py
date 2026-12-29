@@ -82,7 +82,8 @@ def test_extended_hardware_tools_route_through_arbiter_with_valid_contracts():
         for payload in orch.arduino_calls:
             assert validate_arduino_payload(payload) is None
         assert orch.arduino_calls[0] == {"cmd": "stand"}
-        assert orch.arduino_calls[1] == {"cmd": "drive", "value": 80}  # clamped to max_stepper_speed=80
+        # speed clamped to max_stepper_speed=80; 200 steps at that speed take 2.5 s
+        assert orch.arduino_calls[1] == {"cmd": "drive", "value": 80, "ttl_ms": 2500}
         assert orch.arduino_calls[2] == {"cmd": "laser", "on": True, "both": True}
         assert orch.arduino_calls[3] == {"cmd": "cute", "name": "happy"}
 
@@ -110,14 +111,15 @@ def test_ocr_and_register_face_tools(monkeypatch):
         post_mock = MagicMock()
         post_mock.side_effect = [
             SimpleNamespace(status_code=200, json=lambda: {"text": "APERTURE LABS"}),
-            SimpleNamespace(status_code=200, json=lambda: {"status": "success", "message": "Registered face for Emir"}),
+            SimpleNamespace(status_code=200, json=lambda: {"ok": True, "relationship": "owner", "face": {"ok": True, "samples": 5}}),
         ]
         monkeypatch.setattr(reg._http, "post", post_mock)
 
         ocr_res = reg.execute("read_text_ocr", {})
         assert "APERTURE LABS" in ocr_res
+        reg.heard = "yüzümü kaydet, ben Emir"
         face_res = reg.execute("register_face", {"name": "Emir"})
-        assert "Registered face for Emir" in face_res
+        assert "I recognise Emir" in face_res and post_mock.call_args.kwargs["json_data"]["face"] is True
     finally:
         reg.close()
 
@@ -150,20 +152,9 @@ def test_web_ssrf_guard_and_headless_search_and_extract(monkeypatch):
     assert "alert" not in extracted
     assert "Irrelevant image gallery" not in extracted
 
-    # Test DDG HTML search fallback without browser
-    ddg_html = """
-    <html><body>
-      <div class="result">
-        <a class="result__a" href="https://theportalwiki.com/wiki/GLaDOS">GLaDOS - Portal Wiki</a>
-        <a class="result__snippet">AI overseer of Aperture Science.</a>
-      </div>
-    </body></html>
-    """
-    monkeypatch.setattr("modules.common.web_extractor._search_ddgs_pkg", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        "requests.post",
-        lambda *_a, **_k: SimpleNamespace(status_code=200, text=ddg_html),
-    )
+    page = [{"title": "GLaDOS - Portal Wiki", "url": "https://theportalwiki.com/wiki/GLaDOS", "snippet": "AI overseer"}]
+    monkeypatch.setattr("modules.common.web_extractor.search_yahoo", lambda *_a: page)
+    monkeypatch.setattr("modules.common.web_extractor._search_wikipedia_api", lambda *_a, **_k: [])
     res = search_web_headless("GLaDOS", max_results=3)
     assert res["ok"] is True
     assert res["results"][0]["title"] == "GLaDOS - Portal Wiki"

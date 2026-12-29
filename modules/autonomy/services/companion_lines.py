@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger("autonomy.companion_lines")
+
+
+def _duration(seconds: int) -> str:
+    for unit, length_s in (("days", 86400), ("hours", 3600)):
+        if seconds >= 2 * length_s:
+            return f"{seconds // length_s} {unit}"
+    return f"{max(1, seconds // 60)} minutes"
 
 
 class CompanionLineGenerator:
@@ -20,6 +27,7 @@ class CompanionLineGenerator:
         self.llm_cooldown_s = float(cfg.get("llm_cooldown_s", 35.0))
         self.default_language = str(cfg.get("default_language", "tr"))
         self._last_llm_ts = 0.0
+        self.model_is_loading: Callable[[], bool] = lambda: False
 
     def generate(self, kind: str, **ctx: Any) -> Optional[str]:
         """Return a short companion utterance or ``None`` to use template fallback."""
@@ -32,21 +40,19 @@ class CompanionLineGenerator:
         return self._needs_line(kind, enriched)
 
     def _llm_allowed(self) -> bool:
-        return (time.time() - self._last_llm_ts) >= self.llm_cooldown_s
+        return not self.model_is_loading() and (time.time() - self._last_llm_ts) >= self.llm_cooldown_s
 
     def _llm_line(self, kind: str, ctx: Dict[str, Any]) -> Optional[str]:
-        if self.client is None or not hasattr(self.client, "chat"):
+        if self.client is None or not hasattr(self.client, "chat_line"):
             return None
         prompt = self._build_prompt(kind, ctx)
         lang = str(ctx.get("language") or self.default_language)
         try:
-            resp = self.client.chat(prompt, response_lang=lang)
-            if isinstance(resp, dict) and resp.get("ok") is False:
+            resp = self.client.chat_line(prompt, language=lang)
+            if resp is None or (isinstance(resp, dict) and resp.get("ok") is False):
                 self._last_llm_ts = time.time()
-                logger.info(
-                    "companion LLM unavailable; using template fallback: %s",
-                    resp.get("error") or resp.get("reason") or "unavailable",
-                )
+                reason = (resp or {}).get("error") or (resp or {}).get("reason") or "no answer in time"
+                logger.info("companion LLM unavailable; using template fallback: %s", reason)
                 return None
             text = ""
             if isinstance(resp, dict):
@@ -89,12 +95,17 @@ class CompanionLineGenerator:
             base += f"Speaker={speaker}. "
         if owner:
             base += "Owner is present. "
+        if ctx.get("battery_low"):
+            base += "Your battery is low, so you are tired. "
         if scene:
             base += f"Scene: {scene}. "
         if social:
             base += f"Memory: {social}. "
-        if absence > 0:
-            base += f"Owner was away {absence}s. "
+        if absence >= 60:
+            base += f"Owner was away for about {_duration(absence)}. "
+        said = [str(line) for line in ctx.get("already_said") or []][-5:]
+        if said:
+            base += f"You already said: {' | '.join(said)}. Say something different. "
         base += f"No markdown, no quotes, max 18 words, natural and warm. {lang_instruction}"
         return base
 
@@ -134,6 +145,8 @@ class CompanionLineGenerator:
             return f"I noticed something: {scene[:90].rstrip()}." if is_en else f"Şunu fark ettim: {scene[:90].rstrip()}."
         if kind == "ritual_morning":
             return "Good morning, how are you feeling today?" if is_en else "Günaydın, bugün nasıl hissediyorsun?"
+        if kind == "ritual_owner_return" and ctx.get("plain"):
+            return str(ctx["plain"])
         if kind == "ritual_owner_return":
             return "Welcome back, it feels good to see you." if is_en else "Tekrar hoş geldin, seni görmek iyi geldi."
         if social >= 70:
@@ -141,11 +154,10 @@ class CompanionLineGenerator:
             return f"{prefix}would you like to chat a bit?" if is_en else f"{prefix}biraz sohbet etmek ister misin?"
         if stim >= 75:
             return "I am feeling bored, shall we try something together?" if is_en else "Canım sıkıldı, birlikte bir şey deneyelim mi?"
-        bat = float(ctx.get("battery_pct", 100) or 100)
-        cpu = float(ctx.get("cpu_temp", 45) or 45)
-        if bat < 15:
-            return "My battery is running very low, I need rest and charging." if is_en else "Pilim çok azaldı, biraz dinlenmeye ve şarja ihtiyacım var."
-        if cpu > 75:
+        cpu = ctx.get("cpu_temp_c")
+        if ctx.get("battery_low"):
+            return "My battery is low, I am a bit tired." if is_en else "Pilim azaldı, biraz yorgunum."
+        if cpu is not None and float(cpu) > 75:
             return "My processor is running too hot, I need a moment to cool down." if is_en else "İşlemcim çok ısındı, biraz sakin kalıp soğumaya ihtiyacım var."
         if rest >= 70 or rest <= 25:
             return "I need a bit of rest, I used a lot of energy today." if is_en else "Biraz dinlenmeye ihtiyacım var, bugün çok enerji harcadım."

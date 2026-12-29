@@ -38,11 +38,14 @@ class CompanionLedRenderMixin:
     _wake_spin_wait_ms: float
     _wake_spin_frame_tick: int
     _wake_chase_pos: int
+    _speaking_level: float = 0.0
     _last_rendered_frame: Optional[Dict[int, Color]]
+    _paint: Mapping[int, Color] = {}  # lights with a colour of their own; they win over every picture
 
     if TYPE_CHECKING:
         @staticmethod
         def _bounded(value: Any, default: float) -> float: ...
+        def _kept_light(self) -> Optional[Color]: ...
 
     def _companion_indices(self) -> range:
         end = self._jewel_start + self._jewel_count
@@ -51,6 +54,7 @@ class CompanionLedRenderMixin:
         return range(self._jewel_start, min(end, self._driver.num_leds))
 
     def _commit_frame(self, pixels: Dict[int, Color]) -> None:
+        pixels = {**pixels, **self._paint}
         if getattr(self, "_last_rendered_frame", None) == pixels:
             return
         for idx, color in pixels.items():
@@ -109,8 +113,9 @@ class CompanionLedRenderMixin:
         self._commit_frame(pixels)
 
     def _render_eye_frame(self) -> None:
+        kept = self._kept_light()
         with self._lock:
-            eye = self._eye_color
+            eye = kept if kept is not None else self._eye_color
 
         self._eye_phase += self._tick_ms / max(200.0, self._eye_breathe_ms)
         pulse = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self._eye_phase * 2 * math.pi))
@@ -166,6 +171,30 @@ class CompanionLedRenderMixin:
                 ripple = 0.35 + 0.55 * (0.5 + 0.5 * math.sin((self._eye_phase * 2.0 + i * 0.35) * math.pi))
                 pixels[idx] = (int(eye[0] * ripple), int(eye[1] * ripple), int(eye[2] * ripple))
         self._commit_frame(pixels)
+
+    def _render_speaking_frame(self, level: float) -> None:
+        """Brighter with every word: the brows fill from the middle, the jewel glows."""
+        with self._lock:
+            eye = self._eye_color
+        self._speaking_level += (level - self._speaking_level) * (0.6 if level > self._speaking_level else 0.3)
+        glow = 0.12 + 0.88 * self._speaking_level
+        pixels: Dict[int, Color] = {}
+        for rel in range(self._jewel_count):
+            idx = self._jewel_start + rel
+            if idx < self._driver.num_leds:
+                pixels[idx] = self._dim(eye, glow if rel == self._center_rel else 0.7 * glow)
+        for stick in self._sticks:
+            middle = (stick.count - 1) / 2
+            for i in range(stick.count):
+                idx = stick.start + i
+                if idx < self._driver.num_leds:
+                    reach = (glow * (middle + 1) - abs(i - middle)) / max(1.0, middle)
+                    pixels[idx] = self._dim(eye, glow * max(0.05, min(1.0, reach)))
+        self._commit_frame(pixels)
+
+    @staticmethod
+    def _dim(color: Color, share: float) -> Color:
+        return int(color[0] * share), int(color[1] * share), int(color[2] * share)
 
     def _render_face_frame(self) -> None:
         now = time.monotonic()

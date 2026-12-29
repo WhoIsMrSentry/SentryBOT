@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+from modules.agent_core.services.worth_recalling import subject_words
+from modules.cognitive_memory.services.text_utils import tr_lower
 from modules.common.model_roles import (
     DEFAULT_CHAT_MODEL,
     DEFAULT_UTILITY_MODEL,
@@ -20,12 +23,16 @@ from modules.common.persona_scope import (
 
 logger = logging.getLogger("agent.persona")
 
+_ABOUT_ITSELF = re.compile(r"\b(?:sen|senin|kendin\w*|kimsin|nesin|yarat[ıi]c\w*|you|your|yourself)\b")
+
 
 class AgentPersonaMixin:
     """Manages active character persona, derived Ollama model, RAG lore, TTS voice, and isolated history."""
 
     config: Dict[str, Any]
     chat_history: List[Dict[str, Any]]
+    _ensure_history_lock: Callable[[], threading.RLock]
+    _get_history_snapshot: Callable[[], List[Dict[str, Any]]]
     persona_system_prompt: str
 
     def _init_persona_runtime(self, config: Dict[str, Any], *, configured_prompt: str = "") -> None:
@@ -83,14 +90,8 @@ class AgentPersonaMixin:
         if not isinstance(histories, dict):
             histories = {}
             self._persona_histories = histories
-        lock_fn = getattr(self, "_ensure_history_lock", None)
-        lock = lock_fn() if callable(lock_fn) else None
-        if lock is not None:
-            with lock:
-                histories[prev_pid] = [dict(m) for m in getattr(self, "chat_history", [])]
-                self.chat_history = [dict(m) for m in histories.get(new_pid, [])]
-        else:
-            histories[prev_pid] = [dict(m) for m in getattr(self, "chat_history", [])]
+        with self._ensure_history_lock():
+            histories[prev_pid] = self._get_history_snapshot()
             self.chat_history = [dict(m) for m in histories.get(new_pid, [])]
 
     def apply_persona(
@@ -241,7 +242,10 @@ class AgentPersonaMixin:
         if rag is None or not q or not hasattr(rag, "build_prompt_context"):
             return ""
         try:
-            return str(rag.build_prompt_context(q, limit=limit) or "").strip()
+            if _ABOUT_ITSELF.search(tr_lower(q)):
+                return str(rag.build_prompt_context(q, limit=limit) or "").strip()
+            about = " ".join(subject_words(q))  # something is always closest in meaning, to "thank you" too
+            return str(rag.build_prompt_context(q, limit=limit, about=about) or "").strip() if about else ""
         except Exception as exc:
             logger.debug("Persona RAG lookup skipped: %s", exc)
             return ""

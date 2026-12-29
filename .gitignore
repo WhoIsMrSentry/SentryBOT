@@ -32,8 +32,15 @@ data/*.sqlite3-*
 data/*.db
 data/*memory*.json
 data/faces.json
+owner_profile.json
+topomap_places.json
+person_identity.json
 data/voiceprints.*
 data/speaker_id.json
+data/reactions.json
+data/talk_history.json*
+data/home.json*
+data/scheduler_jobs.json
 data/piper_models/**/*.onnx
 data/piper_models/**/*.onnx.json
 scratch/*.sqlite3
@@ -46,6 +53,7 @@ sentry.log
 *.sqlite3-wal
 *.sqlite3-shm
 *.bak
+*.bak-*
 desktop.ini
 
 # AI workspace / external vendored & hardware design directories
@@ -53,6 +61,7 @@ desktop.ini
 vendor/
 circuit/
 knowledge/
+!modules/ai_provider/config/personalities/sentry/knowledge/
 
 # Large model weights (downloaded per-machine, never in git)
 models/
@@ -64,10 +73,15 @@ models/
 # Local helper scripts & generated text outputs
 *.ps1
 *.txt
+!modules/runtime_console/web/**/LICENSE*.txt
 !modules/ai_provider/config/personalities/**/persona.txt
 !modules/ai_provider/config/personalities/**/urls.txt
 !requirements.txt
-!services/remote_image_server/requirements.txt
-!services/remote_multimodal_server/requirements.txt
-!services/remote_tts_server/requirements.txt
+!services/remote_server/requirements.txt
 !modules/**/requirements.txt
+
+*.mp4
+*.jpg
+
+# tools/robot_model
+node_modules/

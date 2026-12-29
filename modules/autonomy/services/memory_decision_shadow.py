@@ -188,8 +188,3 @@ class MemoryDecisionShadow:
         if any(t in tokens for t in ["quiet", "stable", "silence", "calm"]):
             return self._mk(item, "balance", "calm_idle", "calm_idle", "low", 0.58, "memory.balance", now)
         return {}, {}
-
-    # Compatibility for tests/tools that used the old private helper name.
-    def _influence_for_item(self, item: Dict[str, Any], now: float) -> Dict[str, Any]:
-        influence, _stale = self._influence_or_stale_for_item(item, now)
-        return influence
