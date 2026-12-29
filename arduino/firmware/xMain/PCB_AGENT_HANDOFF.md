@@ -15,8 +15,8 @@ Bilgiler üç sınıfta sunulur: **Kesin Firmware Yapılandırması** (`xConfig.
 - **Dahili Durum NeoPixel (`GPIO 48`):** Kart üzerindeki adreslenebilir WS2812 RGB LED (`GPIO 48`) robotun her çalışma ve hata durumunu (`booting`, `wifi_connecting`, `standby`, `ready`, `head_track`, `skate_drive`, `calibrating`, `obstacle_avoid`, `stall_fault`, `estop_hb_timeout`, `estop`, `overheat`, `led_test`) canlı renk/animasyonla gösterir.
 - **İki Servo (Doğrudan ESP32-S3 GPIO PWM — Varsayılan; Opsiyonel PCA9685 Yedeği):** Varsayılan (`SERVO_USE_PCA9685=0`, `EBYTE_ENABLED=0`) modda **Pan (`GPIO 42`)** ve **Tilt (`GPIO 47`)** doğrudan ESP32-S3 yerleşik `LEDC` 14-bit donanım PWM kanalları (`ch 2/3`, `50 Hz`, `500–2500 us`, Buzzer `ch 0/1`'den ayrık timer) ile sürülür; kullanılmayan kulak kanalları (`PIN_PI_SERVO_1/2 = -1`) yazılımda sanal/devre dışı tutulur. Yedek `PCA9685 (0x40)` desteği yalnızca `-DSERVO_USE_PCA9685=1` ile etkinleştirilir (`CH14/15/7/8`). Servo sinyali `3.3 V`, servo gücü ise ayrı harici `5 V BEC + ortak GND` olmalıdır.
 - **İki Stepper Motor:** `GPIO 15/16` (Motor 1 STEP/DIR), `GPIO 17/18` (Motor 2 STEP/DIR) ve ortak aktif-LOW `GPIO 21 (ENABLE)`.
-- **İki Hall Enkoder (`GPIO 4`, `GPIO 5`):** Hardware interrupt tabanlı yükselen kenar sayımı (+ isteğe bağlı 12-bit ADC1 okuma) ve kapalı çevrim hız PID'i için kullanılır.
-- **MPU6050 IMU (`0x68`/`0x69`) ve 20x4 I2C LCD (`0x3F` + otomatik tarama):** Aynı I2C (`GPIO 8/9`) üzerindedir. 20x4 LCD `5 V` modülse LCD koluna `3.3 V <-> 5 V` I2C seviye çevirici konmalıdır.
+- **İki Hall Enkoder (`GPIO 4`, `GPIO 5`):** JP_H0/1 `1-2` = analog (varsayılan, firmware `HALL_ANALOG_MODE 1`: `esp_timer` ile sabit hızlı 12-bit ADC1 örnekleme, açılış medyan tabanı ± histerezis eşikleri, iki kutup); `2-3` = dijital (LM393 DO, `RISING` kesmesi + yazılım debounce, `HALL_ANALOG_MODE 0`). Kapalı çevrim hız PID'i için kullanılır.
+- **MPU6050 IMU (`0x68`/`0x69`) ve 20x4 I2C LCD (`0x3F` + otomatik tarama):** Aynı I2C (`GPIO 8/9`) üzerindedir. Otomatik tarama Güç Kartı'ndaki `PCF8574P` adresini (`PDB_PCF8574_ADDR = 0x20`, `xConfig.h`) **asla denemez**: o entegre 12 V motor, Pi 5.1 V ve Pi watchdog hatlarını anahtarlar. 20x4 LCD `5 V` modülse LCD koluna `3.3 V <-> 5 V` I2C seviye çevirici konmalıdır.
 - **MFRC522 RFID (`SPI` / FSPI):** `GPIO 12 (SCK)`, `GPIO 13 (MISO)`, `GPIO 11 (MOSI)`, `GPIO 10 (SS)`, `GPIO 14 (RST)` — artık ESP32-S3 ile **doğal `3.3 V` uyumludur**.
 - **Non-blocking HC-SR04 (`GPIO 6 TRIG`, `GPIO 7 ECHO`):** Hardware interrupt yakalamalı (`pulseIn` bloklaması yok). Sensör `5 V` ise `ECHO` hattında `5 V -> 3.3 V` seviye dönüşümü **zorunludur**.
 - **Aktif Yan Çevre Birimleri:** Çift Lazer (`GPIO 1/2`), Çift Buzzer LEDC PWM (`GPIO 39/40`), DS18B20 1-Wire 8 sensör (`GPIO 41`, `4.7 kΩ` `3.3 V` pull-up).
@@ -32,7 +32,7 @@ Bilgiler üç sınıfta sunulur: **Kesin Firmware Yapılandırması** (`xConfig.
 | `xMain.ino` | Dual-core FreeRTOS başlatma sırası (`Core 0` Web / `Core 1` Motion), WDT, güvenlik | Kesin çalışma davranışı |
 | `xRobot.h`, `xServoBus.h`, `xStepperPair.h` | Servo easing, stepper PID/rampa, IMU skate PID (`Kp/Ki/Kd`), stall, enable | Kesin çalışma davranışı |
 | `peripherals/xStatusLed.h` | `GPIO 48` dahili NeoPixel durum öncelik matrisi ve renk kodları (`Adafruit_NeoPixel`) | Kesin çalışma davranışı |
-| `net/xWebServer.h`, `index.h` | Wi-Fi STA/AP, mDNS, `/send`, `/request`, `/state`, `/healthz`, `/led`, Web Cockpit UI | Kesin protokol & arayüz davranışı |
+| `net/xWebServer.h`, `web/cockpit.html` (`index.h` ondan üretilir) | Wi-Fi STA/AP, mDNS, `/send`, `/request`, `/state`, `/healthz`, `/led`, `/panel`, `/log`, `/update`, web kokpiti | Kesin protokol & arayüz davranışı |
 | `xNvsStorage.h` | NVS Preferences kalıcı kayıtları (IMU offset, Buzzer, Hall PPR, Stepper PID) | Kesin çalışma davranışı |
 | Mekanik çizimler / Motor-Batarya datasheet | Gövde ölçüleri, kablo uzunluğu, akım, voltaj, konektör serisi | Bu devir kapsamında yok (Açık karar) |
 
@@ -150,10 +150,10 @@ Gerçek batarya gerilimi (`LiPo` / `LiFePO4` / adaptör) ve motor/servo tepe ak�
 ## 7. Firmware Davranışı, Durum LED'i (GPIO 48) ve Protokol Karşılığı
 
 ### 7.1 Dual-Core FreeRTOS Çalışması & Güvenlik
-- **Core 0:** Wi-Fi (`WIFI_STA` + opsiyonel SoftAP `SentryBOT-S3` fallback), mDNS (`sentrybot-2.local`), HTTP Web Server (`8080` & `80`) ve Modern Cockpit Web UI (`index.h`).
+- **Core 0:** Wi-Fi (`WIFI_STA` + opsiyonel SoftAP `SentryBOT-S3` fallback), mDNS (`sentrybot-2.local`), HTTP Web Server (`8080` & `80`) ve web kokpiti (`web/cockpit.html`).
 - **Core 1:** Sabit gerçek zamanlı kontrol görevi (`Sensors`, `StepperPair`, `ServoBus`, `Imu` 50 Hz, `IrMenu`, `Buzzer`, `esp_task_wdt` 3 sn watchdog). Motor adımlaması Wi-Fi trafiğinden etkilenmez.
 - **Heartbeat & Kilitlenen E-STOP:** Pi veya Web Keepalive ilk `"hb"` gönderdiğinde aktif watchdog devralır; `4500 ms` boyunca yeni `"hb"` gelmezse (`hb_timeout`) servolar bırakılır (`full off`), steppers + PID durdurulur, `ENABLE` kesilir, lazerler kapatılır ve `estop_clear` gelene kadar kilitli kalır. Web Keepalive arayüzden elle kapatıldığında `hb_stop` gönderir.
-- **Non-blocking Sensörler:** HC-SR04 `ECHO` (`GPIO 7`) ve Hall enkoderler (`GPIO 4/5`) hardware interrupt ile ölçülür; DS18B20 asenkron okunur (`750 ms` dönüşüm döngüyü kilitlemez).
+- **Non-blocking Sensörler:** HC-SR04 `ECHO` (`GPIO 7`) hardware interrupt ile, Hall enkoderler (`GPIO 4/5`) analog modda `esp_timer` örneklemesiyle (dijital modda interrupt) ölçülür; DS18B20 asenkron okunur (`750 ms` dönüşüm döngüyü kilitlemez).
 - **NVS Flash Kalibrasyon (`Preferences` `"sentrybot"`):** IMU pitch/roll offsetleri, Buzzer frekansları, Hall PPR (uint16), Stepper PID kazançları (`Kp/Ki/Kd`) wear-leveled NVS bellekte saklanır (harici EEPROM gerektirmez).
 
 ### 7.2 Onboard NeoPixel Durum Göstergesi (`GPIO 48`)

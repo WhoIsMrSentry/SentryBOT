@@ -151,6 +151,15 @@ def test_serial_out_of_order_seq_buffering() -> None:
     svc.stop()
 
 
+def test_the_last_key_of_the_remote_is_remembered() -> None:
+    svc = xArduinoSerialService(config_overrides={"transport": "esp_http", "esp_base_url": "http://127.0.0.1:9", "auto_heartbeat": False})
+    assert svc.get_last_ir() is None
+    svc._ingest_message({"ok": True, "event": "ir_rx", "key": "OK", "code": "0xE31CFF00"})
+    svc._ingest_message({"ok": True, "event": "ir_rx"})  # a broken line changes nothing
+    last = svc.get_last_ir()
+    assert last["key"] == "OK" and abs(last["seen_at"] - time.time()) < 5
+
+
 def test_rfid_authorization_windows_and_normalization() -> None:
     svc = xArduinoSerialService(
         config_overrides={

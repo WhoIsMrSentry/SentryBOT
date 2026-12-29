@@ -28,11 +28,16 @@ class SerialLoopsMixin:
     _logger: Any
     _telemetry_queue: Optional[Queue]
     _telemetry_thread: Optional[threading.Thread]
+    estop_state: Any
+    power_state: Any
 
     if TYPE_CHECKING:
         def _ensure_connected(self) -> None: ...
         def heartbeat(self) -> None: ...
+        def sync_clock(self) -> None: ...
+        def _refresh_estop_if_due(self, now: float, due: float) -> float: ...
         def _record_rfid(self, uid: Any) -> None: ...
+        def _record_ir(self, key: Any) -> None: ...
         def send(self, obj: Dict[str, Any], source: str = "autonomy", bypass_arbiter: bool = False) -> None: ...
         def _inc_metric(self, key: str, delta: int = 1) -> None: ...
 
@@ -66,19 +71,37 @@ class SerialLoopsMixin:
     def _heartbeat_loop(self) -> None:
         hb_ms = int(self.cfg.get("heartbeat_ms", 2000))
         interval_s = max(0.1, hb_ms / 1000.0)
+        clock_due = estop_due = 0.0
         while not self._stop.is_set():
             now = time.monotonic()
             if now - self._last_hb >= interval_s:
                 try:
                     self.heartbeat()
+                    clock_due = self._sync_clock_if_due(now, clock_due)
+                    # Over HTTP the event thread asks; a silent cable would only hold up other requests.
+                    if not getattr(self, "_esp_mode", False) and self.estop_state.heard:
+                        estop_due = self._refresh_estop_if_due(now, estop_due)
                 except Exception as exc:
                     if hasattr(self, "_logger") and self._logger:
                         self._logger.debug("Heartbeat cycle failed: %s", exc)
-                    if self._stop.wait(max(2.0, interval_s)):
+                    clock_due = 0.0  # the robot may have restarted: it needs the time again
+                    # Retry soon: a long back-off here would outlast the ESP heartbeat timeout.
+                    if self._stop.wait(max(0.1, interval_s * 0.5)):
                         break
                     continue
             if self._stop.wait(max(0.05, interval_s * 0.5)):
                 break
+
+    def _sync_clock_if_due(self, now: float, due: float) -> float:
+        """Send the time when it is due; returns the next due time."""
+        every = float(self.cfg.get("clock_sync_s", 0) or 0)
+        if every <= 0 or now < due:
+            return due
+        try:
+            self.sync_clock()
+        except Exception as exc:  # never counts as a lost heartbeat
+            self._logger.debug("Clock sync failed: %s", exc)
+        return now + every
 
     def _writer_loop(self) -> None:
         while not self._stop.is_set():
@@ -174,6 +197,8 @@ class SerialLoopsMixin:
             self._inc_metric("rx_count", 1)
         else:
             self._metrics["rx_count"] += 1
+        self.estop_state.learn(msg)
+        self.power_state.learn(msg)
         event_name = msg.get("event")
         if event_name == "neopixel_request":
             seq = msg.get("seq")
@@ -193,6 +218,8 @@ class SerialLoopsMixin:
         if event_name == "rfid":
             self._record_rfid(msg.get("uid"))
             self._emit_telemetry_event("arduino_rfid", {"uid": msg.get("uid")})
+        if event_name == "ir_rx":
+            self._record_ir(msg.get("key"))
         if event_name:
             for handler in list(self._event_handlers):
                 try:

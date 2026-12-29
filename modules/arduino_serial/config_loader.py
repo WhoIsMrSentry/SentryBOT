@@ -21,12 +21,24 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "esp_connect_timeout_sec": 1.5,
     "esp_pause_after_failures": 5,
     "esp_pause_sec": 120.0,
+    # Heartbeats get their own short timeout + one quick retry and ignore the failure pause,
+    # so a single slow HTTP call cannot outlast the ESP's HEARTBEAT_TIMEOUT_MS (4500).
+    "esp_heartbeat_timeout_sec": 1.0,
+    "esp_heartbeat_connect_timeout_sec": 0.6,
+    "esp_heartbeat_retries": 1,
+    # ESP events (estop, battery/fuse, RFID, stall) are polled from GET /events.
+    "esp_events_path": "/events",
+    "esp_events_poll_sec": 0.5,
+    # API key for the ESP HTTP bridge (BRIDGE_AUTH_TOKEN in local_config.h). Read from this
+    # environment variable; never put the value itself in a committed config file.
+    "esp_api_key_env": "SENTRYBOT_ESP_API_KEY",
     "port": "AUTO",  # Prefer autodetect; override via env or config
     "baudrate": 115200,
     "timeout": 0.05,  # read timeout seconds
     "write_timeout": 0.1,
     "reconnect_sec": 2.0,
     "heartbeat_ms": 800,
+    "clock_sync_s": 3600,
     "auto_heartbeat": True,
     "request_max_retries": 1,
     "request_timeout_ms": 2000,

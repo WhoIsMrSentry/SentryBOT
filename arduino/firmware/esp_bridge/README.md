@@ -9,4 +9,4 @@ onboard `GPIO 48` NeoPixel status indicator now live directly in:
 
 - **`arduino/firmware/xMain/xMain.ino`**
 - **`arduino/firmware/xMain/net/xWebServer.h`**
-- **`arduino/firmware/xMain/index.h`**
+- **`arduino/firmware/xMain/web/cockpit.html`** (packed into `index.h` by `tools/build_cockpit.py`)

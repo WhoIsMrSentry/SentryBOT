@@ -34,6 +34,7 @@ from .contract_validators import (  # noqa: F401
     _validate_tune,
     _validate_track,
     _validate_drive,
+    _validate_move,
     _validate_liveliness,
     _validate_encoder_calibrate,
     _validate_telemetry_start,
@@ -49,9 +50,37 @@ from .contract_validators import (  # noqa: F401
     _validate_menu_goto,
     _validate_temp_read,
     _validate_status_led,
+    _validate_power_rail,
+    _validate_power_pi_off,
+    _validate_power_cal,
+    _validate_fan,
     _VALIDATORS,
     validate_arduino_payload,
     validate_liveliness_cmd,
+)
+from .command_validators import (  # noqa: F401
+    POWER_RAILS,
+    POWER_CAL_RAILS,
+    POWER_PI_OFF_MIN_MS,
+    POWER_PI_OFF_MAX_MS,
+    POWER_SOURCES,
+    POWER_SOURCE_BASES,
+    POWER_POLICY_STATES,
+    POWER_BATTERY_CHEMISTRIES,
+    POWER_EVENTS,
+    POWER_FAULTS,
+    DRIVE_MAX_VALUE,
+    DRIVE_TTL_MAX_MS,
+    DRIVE_TTL_MIN_MS,
+    SETTINGS_BOUNDS,
+    STEPPER_MAX_SPEED,
+    MOVE_MAX_STEPS,
+    STEPPER_MAX_POS_STEPS,
+    POWER_TELEMETRY_KEYS,
+    I2C_SPARE_SENSORS,
+    active_power_faults,
+    validate_power_event,
+    validate_power_telemetry,
 )
 
 
@@ -171,8 +200,54 @@ def build_track_cmd(
     return payload
 
 
-def build_drive_cmd(value: Any) -> Dict[str, Any]:
-    return {"cmd": "drive", "value": value}
+def drive_ttl_ms(duration_s: float) -> int:
+    """Dead-man time for a drive that should last duration_s, inside what the firmware accepts."""
+    return int(max(DRIVE_TTL_MIN_MS, min(DRIVE_TTL_MAX_MS, float(duration_s) * 1000.0)))
+
+
+def build_drive_cmd(
+    value: Any,
+    sit: Optional[bool] = None,
+    turn: Optional[int] = None,
+    ttl_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Skate drive speed (steps/s). 0 = ramped stop (never latches); needs sit mode or sit=True.
+
+    turn: steps/s added to the left and taken from the right wheel (+ = right).
+    ttl_ms: dead-man; the wheels stop unless the command is repeated within this time.
+    """
+    payload: Dict[str, Any] = {"cmd": "drive", "value": value}
+    if turn is not None:
+        payload["turn"] = int(turn)
+    if ttl_ms is not None:
+        payload["ttl_ms"] = int(ttl_ms)
+    if sit is not None:
+        payload["sit"] = bool(sit)
+    return payload
+
+
+def build_move_cmd(
+    left: Optional[int] = None,
+    right: Optional[int] = None,
+    speed: Optional[float] = None,
+    sit: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Relative wheel move in steps (repeats add up). Cancels skate drive so nothing overrides it."""
+    payload: Dict[str, Any] = {"cmd": "move"}
+    if left is not None:
+        payload["left"] = int(left)
+    if right is not None:
+        payload["right"] = int(right)
+    if speed is not None:
+        payload["speed"] = float(speed)
+    if sit is not None:
+        payload["sit"] = bool(sit)
+    return payload
+
+
+def build_turn_cmd(steps: int, speed: Optional[float] = None, sit: Optional[bool] = None) -> Dict[str, Any]:
+    """Turn in place: positive steps = right (left wheel forward, right wheel back)."""
+    return build_move_cmd(left=int(steps), right=-int(steps), speed=speed, sit=sit)
 
 
 def build_liveliness_cmd(
@@ -276,3 +351,99 @@ def build_status_led_cmd(
     if ms is not None:
         payload["ms"] = int(ms)
     return payload
+
+
+def build_avoid_cmd(enable: bool) -> Dict[str, Any]:
+    """Build ultrasonic obstacle avoidance toggle command."""
+    return {"cmd": "avoid", "enable": bool(enable)}
+
+
+def build_ir_key_cmd(key: str, repeat: bool = False) -> Dict[str, Any]:
+    """Build a remote-control key press for the LCD menu (repeat = the key is still held)."""
+    payload: Dict[str, Any] = {"cmd": "ir_key", "key": str(key).strip().upper()}
+    if repeat:
+        payload["repeat"] = True
+    return payload
+
+
+def build_time_set_cmd(epoch: float) -> Dict[str, Any]:
+    """Give the robot the time (UTC seconds). It has no battery clock and may have no internet."""
+    return {"cmd": "time_set", "epoch": int(epoch)}
+
+
+def build_menu_act_cmd(act: str, a: int = 0, b: int = 0) -> Dict[str, Any]:
+    """Build a menu action (VALID_MENU_ACTS): Pi power, calibration, probe names, hardware test, reboot..."""
+    return {"cmd": "menu_act", "act": str(act).strip().lower(), "a": int(a), "b": int(b)}
+
+
+def build_menu_goto_cmd(menu: str) -> Dict[str, Any]:
+    """Build direct virtual LCD menu navigation command."""
+    return {"cmd": "menu_goto", "menu": str(menu).strip().lower()}
+
+
+def build_sound_both_cmd(enable: bool) -> Dict[str, Any]:
+    """Build dual buzzer output enable/disable command."""
+    return {"cmd": "sound", "both": bool(enable)}
+
+
+def build_pid_action_cmd(action: str, id_: int = 0) -> Dict[str, Any]:
+    """Build stepper PID maintenance command (pid_clear_stall, pid_status, pid_reset)."""
+    return {"cmd": str(action).strip().lower(), "id": int(id_)}
+
+
+def build_speech_cmd(text: str) -> Dict[str, Any]:
+    """Build onboard Morse buzzer speech command for ESP32-S3."""
+    return {"cmd": "speech", "text": str(text)}
+
+
+def build_encoder_calibrate_cmd(duration_ms: Optional[int] = None) -> Dict[str, Any]:
+    """Build Hall encoder PPR calibration command for ESP32-S3."""
+    payload: Dict[str, Any] = {"cmd": "encoder_calibrate"}
+    if duration_ms is not None:
+        payload["duration_ms"] = int(duration_ms)
+    return payload
+
+
+def build_power_status_cmd() -> Dict[str, Any]:
+    """Build the power board telemetry request (input V/I/W, rail currents, source, SoC)."""
+    return {"cmd": "power_status"}
+
+
+def build_power_rail_cmd(rail: str, on: bool) -> Dict[str, Any]:
+    """Build a PDB rail switch command (motor on/off, Pi on; Pi off goes through power_pi_off)."""
+    return {"cmd": "power_rail", "rail": str(rail).strip().lower(), "on": bool(on)}
+
+
+def build_power_pi_off_cmd(delay_ms: Optional[int] = None) -> Dict[str, Any]:
+    """Build a delayed Pi 5.1 V rail cut (sent by the Pi right before it halts)."""
+    payload: Dict[str, Any] = {"cmd": "power_pi_off"}
+    if delay_ms is not None:
+        payload["delay_ms"] = int(delay_ms)
+    return payload
+
+
+def build_power_cal_cmd(rail: Optional[str] = None) -> Dict[str, Any]:
+    """Build an ACS712 zero-current calibration command (default rail: motor)."""
+    payload: Dict[str, Any] = {"cmd": "power_cal"}
+    if rail is not None:
+        payload["rail"] = str(rail).strip().lower()
+    return payload
+
+
+def build_fan_cmd(duty: Optional[int] = None, auto: Optional[bool] = None) -> Dict[str, Any]:
+    """Build a body fan command: temperature-driven auto mode or a fixed duty (0-100 %)."""
+    if auto:
+        return {"cmd": "fan", "auto": True}
+    if duty is None:
+        raise ValueError("build_fan_cmd requires duty or auto=True")
+    return {"cmd": "fan", "duty": int(duty)}
+
+
+def build_settings_set_cmd(values: Dict[str, Any]) -> Dict[str, Any]:
+    """Change user settings of the ESP (saved there). Keys and ranges: SETTINGS_BOUNDS."""
+    return {"cmd": "settings_set", "set": dict(values)}
+
+
+def build_i2c_scan_cmd() -> Dict[str, Any]:
+    """Build the ESP32-S3 I2C bus inventory request (board chips, spare-socket sensors, unknowns)."""
+    return {"cmd": "i2c_scan"}

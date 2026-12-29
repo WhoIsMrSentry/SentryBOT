@@ -2,7 +2,18 @@
 #define SENTRY_PERIPHERALS_IR_KEY_READER_H
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include "../xConfig.h"
+
+// Order of LEARN_KEYS (app/menu/xMenuTypes.h).
+static const char *const IR_KEY_NAMES[] = {
+  "OK", "UP", "DOWN", "LEFT", "RIGHT", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "*", "#"};
+static constexpr uint8_t IR_KEY_COUNT = sizeof(IR_KEY_NAMES) / sizeof(IR_KEY_NAMES[0]);
+
+static inline bool isIrKeyStr(const String &k) {
+  for (const char *n : IR_KEY_NAMES) if (k == n) return true;
+  return false;
+}
 
 #if IR_HW_ENABLED
 // Requires Arduino Library: IRremote (v4+); disable LED feedback so GPIO 48 NeoPixel stays untouched
@@ -11,52 +22,68 @@
 #endif
 #include <IRremote.hpp>
 
+struct IrEvent {
+  const char *key;  // one of IR_KEY_NAMES or "UNKNOWN"
+  uint32_t code;    // raw 32-bit code (0 for a repeat)
+  bool repeat;      // the last key is still held
+};
+
 class IrKeyReader {
 public:
-  void begin(uint8_t pin){
+  void begin(uint8_t pin) {
     IrReceiver.begin(pin, DISABLE_LED_FEEDBACK);
+    loadCodes();
   }
 
-  // Returns true when a key is decoded; outKey is one of: "0".."9","*","#","UP","DOWN","LEFT","RIGHT","OK","UNKNOWN"
-  bool poll(String &outKey){
-    uint32_t ignored;
-    return poll(outKey, ignored);
-  }
-
-  // Same as poll(outKey) but also returns raw decoded data (32-bit) in outCode.
-  bool poll(String &outKey, uint32_t &outCode){
+  // Held keys send a short repeat frame every ~110 ms; it counts only right after its key.
+  bool poll(IrEvent &e, unsigned long now) {
     if (!IrReceiver.decode()) return false;
-    bool isRepeat = (IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT) != 0;
-    outCode = IrReceiver.decodedIRData.decodedRawData;
+    const bool repeat = (IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT) != 0;
+    const uint32_t code = IrReceiver.decodedIRData.decodedRawData;
     IrReceiver.resume();
-    if (isRepeat || outCode == 0) return false;
-    outKey = decodeToKey(outCode);
+    if (repeat) {
+      if (!_last || (unsigned long)(now - _lastMs) > REPEAT_WINDOW_MS) return false;
+      _lastMs = now;
+      e = {_last, 0, true};
+      return true;
+    }
+    if (code == 0) return false;
+    _last = nameOf(code);
+    _lastMs = now;
+    e = {_last ? _last : "UNKNOWN", code, false};
     return true;
   }
 
-private:
-  static String decodeToKey(uint32_t code){
-    switch (code){
-      case 0xBA45FF00UL: return "1";
-      case 0xB946FF00UL: return "2";
-      case 0xB847FF00UL: return "3";
-      case 0xBB44FF00UL: return "4";
-      case 0xBF40FF00UL: return "5";
-      case 0xBC43FF00UL: return "6";
-      case 0xF807FF00UL: return "7";
-      case 0xEA15FF00UL: return "8";
-      case 0xF609FF00UL: return "9";
-      case 0xE916FF00UL: return "*";
-      case 0xE619FF00UL: return "0";
-      case 0xF20DFF00UL: return "#";
-      case 0xE718FF00UL: return "UP";
-      case 0xF708FF00UL: return "LEFT";
-      case 0xE31CFF00UL: return "OK";
-      case 0xA55AFF00UL: return "RIGHT";
-      case 0xAD52FF00UL: return "DOWN";
-      default: return "UNKNOWN";
-    }
+  // A taught remote is stored completely or not at all.
+  void saveCodes(const uint32_t codes[IR_KEY_COUNT]) {
+    memcpy(_codes, codes, sizeof(_codes));
+    Preferences p;
+    if (!p.begin("sentryir", false)) return;
+    p.putBytes("codes", _codes, sizeof(_codes));
+    p.end();
   }
+
+private:
+  static constexpr unsigned long REPEAT_WINDOW_MS = 250;
+
+  void loadCodes() {
+    Preferences p;
+    if (!p.begin("sentryir", true)) return;
+    if (p.getBytesLength("codes") == sizeof(_codes)) p.getBytes("codes", _codes, sizeof(_codes));
+    p.end();
+  }
+
+  const char *nameOf(uint32_t code) const {
+    for (uint8_t i = 0; i < IR_KEY_COUNT; ++i) if (_codes[i] == code) return IR_KEY_NAMES[i];
+    return nullptr;
+  }
+
+  // Default: the 17-key NEC remote of the kit, replaced by "Kumanda ogret".
+  uint32_t _codes[IR_KEY_COUNT] = {
+    0xE31CFF00UL, 0xE718FF00UL, 0xAD52FF00UL, 0xF708FF00UL, 0xA55AFF00UL, 0xBA45FF00UL, 0xB946FF00UL, 0xB847FF00UL, 0xBB44FF00UL,
+    0xBF40FF00UL, 0xBC43FF00UL, 0xF807FF00UL, 0xEA15FF00UL, 0xF609FF00UL, 0xE619FF00UL, 0xE916FF00UL, 0xF20DFF00UL};
+  const char *_last{nullptr};
+  unsigned long _lastMs{0};
 };
 #endif
 

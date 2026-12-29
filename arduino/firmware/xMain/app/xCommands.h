@@ -7,8 +7,14 @@
 #include "../xProtocol.h"
 #include "../xRobot.h"
 #include "../peripherals/xStatusLed.h"
-#include "xIrMenuController.h"
 #include "xCuteBuzzer.h"
+#include "xIdleMotion.h"
+#include "xMenuBridge.h"
+#include "xMorse.h"
+#include "xPowerCommands.h"
+#include "xMotion.h"
+#include "xSettingsRuntime.h"
+#include "../peripherals/xI2cScan.h"
 
 // Globals owned by xMain.ino
 extern Robot robot;
@@ -21,15 +27,13 @@ extern bool telemetryOn;
 extern unsigned long telemetryInterval;
 extern unsigned long lastTelemetryMs;
 extern String g_lastSpeech;
+extern MorsePlayer g_morse;
 
 void triggerSafetyEstop(const __FlashStringHelper *reason);
-void clearSafetyEstop();
-void startEncoderCalibration(unsigned long durMs, bool updateLcd);
+bool clearSafetyEstop();
+void startEncoderCalibration(unsigned long durMs);
+bool startLevelCalibration(); // asynchronous, saves the offsets when it finishes
 bool isEncoderCalibrating();
-
-#if VIRTUAL_MENU_ENABLED
-extern IrMenuController g_irMenu;
-#endif
 
 #if RFID_ENABLED
 #include "../xPeripherals.h"
@@ -41,10 +45,6 @@ extern String g_lastRfid;
 #include "../peripherals/xHallEncoder.h"
 extern HallEncoder g_hall0;
 extern HallEncoder g_hall1;
-#endif
-
-#if LCD_ENABLED
-#include "xLcdHub.h"
 #endif
 
 #if ULTRA_ENABLED
@@ -74,14 +74,6 @@ extern uint16_t g_buzzerFreqQuiet;
 extern Ds18b20Manager g_ds18;
 #endif
 
-static inline bool isIrKeyStr(const String &k) {
-  if (k.length() == 1) {
-    char c = k[0];
-    return (c >= '0' && c <= '9') || c == '*' || c == '#';
-  }
-  return k == "UP" || k == "DOWN" || k == "LEFT" || k == "RIGHT" || k == "OK";
-}
-
 // Idle liveliness & head activity tracking
 bool                 g_livOn          = false;
 static float         g_livAmp         = 4.0f;
@@ -92,28 +84,34 @@ static bool          g_livMicro       = false;
 static unsigned long g_livPauseUntil  = 0;
 unsigned long        g_lastHeadBusyMs = 0;
 
-static inline void noteManualHeadCommand(float pan, float tilt) {
-  g_livPanC = constrain(pan, PAN_MIN, PAN_MAX);
-  g_livTiltC = constrain(tilt, TILT_MIN, TILT_MAX);
+void noteManualHeadCommand(float pan, float tilt) {
+  g_livPanC = Robot::limitPan(pan);
+  g_livTiltC = Robot::limitTilt(tilt);
   g_livPauseUntil = millis() + 1500UL;
   g_lastHeadBusyMs = millis();
 }
 
+void applyLiveliness(int mode) {
+  bool was = g_livOn;
+  g_livMicro = (mode == 2);
+  g_livOn = (mode > 0) && !robot.isEstopped();
+  if (was && !g_livOn && !robot.isEstopped()) robot.head(g_livTiltC, g_livPanC);
+}
+
 static inline void livelinessTick() {
   if (!g_livOn || robot.isEstopped()) return;
+  const long fadeMs = 1500;
   unsigned long now = millis();
-  if ((long)(now - g_livPauseUntil) < 0) return;
-  unsigned long period = g_livPeriodMs < 200 ? 200 : g_livPeriodMs;
-  float phase = (float)(now % period) / (float)period;
-  float s = sinf(phase * 6.2831853f);
-  float tilt = g_livTiltC + g_livAmp * s;
-  float pan = g_livPanC;
-  if (g_livMicro) {
-    float s2 = sinf(phase * 6.2831853f * 3.0f);
-    pan = g_livPanC + (g_livAmp * 0.5f) * s2;
-  }
-  robot.head(tilt, pan);
+  long since = (long)(now - g_livPauseUntil);
+  if (since < 0) return;
+  if (since > fadeMs) g_livPauseUntil = now - (since = fadeMs);
+  float pan, tilt; // grows from nothing after a move of the head
+  IdleMotion::offset(now, g_livAmp * since / fadeMs, g_livPeriodMs, g_livMicro, pan, tilt);
+  robot.head(g_livTiltC + tilt, g_livPanC + pan);
 }
+
+// "sit":true switches to the driving mode before a wheel motion.
+static inline bool wantsSit(const String &line) { return Protocol::parseJsonBoolAfter(line, F("\"sit\":"), false); }
 
 static inline void handleJson(const String &line) {
   Print &out = Protocol::replyStream();
@@ -130,12 +128,8 @@ static inline void handleJson(const String &line) {
     }
     trimmed.toUpperCase();
     if (isIrKeyStr(trimmed)) {
-#if VIRTUAL_MENU_ENABLED
-      g_irMenu.onKey(trimmed, robot);
+      g_menu.key(trimmed.c_str(), false);
       Protocol::sendOk(F("ir_key"));
-#else
-      Protocol::sendErr(F("menu_disabled"));
-#endif
       return;
     }
   }
@@ -159,6 +153,8 @@ static inline void handleJson(const String &line) {
     Protocol::sendErr(F("missing_cmd"));
     return;
   }
+
+  if (handlePowerCommand(cmd, line)) return;
 
   if (cmd == F("hello")) {
     char ledHex[10] = {0};
@@ -187,7 +183,7 @@ static inline void handleJson(const String &line) {
     out.print(robot.servos.driverOk() ? F("true") : F("false"));
     out.print(F(",\"estop\":"));
     out.print(robot.isEstopped() ? F("true") : F("false"));
-    out.print(F(",\"features\":[\"set_servo_index_deg\",\"set_pose\",\"stepper\",\"pid_enable\",\"pid_set\",\"track\",\"telemetry\",\"rfid\",\"ultra\",\"laser\",\"buzzer\",\"cute\",\"estop_clear\",\"status_led\",\"wifi_http\"]"));
+    out.print(F(",\"features\":[\"set_servo_index_deg\",\"set_pose\",\"stepper\",\"pid_enable\",\"pid_set\",\"track\",\"telemetry\",\"rfid\",\"ultra\",\"laser\",\"buzzer\",\"cute\",\"estop_clear\",\"status_led\",\"wifi_http\",\"power\",\"fan\",\"i2c_scan\",\"move\",\"drive_errors\",\"drive_ttl\",\"settings\",\"menu_act\",\"time_set\"]"));
     Protocol::endJsonReply(out);
     return;
   }
@@ -211,7 +207,8 @@ static inline void handleJson(const String &line) {
 
   if (cmd == F("estop")) {
     g_hbTimedOut = false;
-    triggerSafetyEstop(F("cmd"));
+    bool web = Protocol::parseJsonStringAfter(line, F("\"src\":")) == F("web");
+    triggerSafetyEstop(web ? F("web") : F("cmd"));
 #if BUZZER_ENABLED
     g_buzzer.beepOn(BUZZER_OUT_LOUD, g_buzzerFreqLoud, 150);
 #endif
@@ -220,13 +217,23 @@ static inline void handleJson(const String &line) {
   }
 
   if (cmd == F("estop_clear")) {
-    g_hbTimedOut = false;
-    clearSafetyEstop();
-    g_linkAlive = true;
-    g_linkEverAlive = true;
+    if (!clearSafetyEstop()) { Protocol::sendErr(estopButtonPressed() ? F("estop_button_pressed") : F("update_running")); return; }
+    if (Protocol::parseJsonStringAfter(line, F("\"src\":")) != F("web")) { // a browser is not the Pi: no heartbeat follows
+      g_linkAlive = true;
+      g_linkEverAlive = true;
+    }
     Protocol::sendOk(F("estop_cleared"));
     return;
   }
+
+  if (cmd == F("time_set")) { // clock of the Pi (UTC seconds), for a robot without internet
+    if (Clock::setFromHost((double)Protocol::parseJsonLongAfter(line, F("\"epoch\":"), 0L))) Protocol::sendOk(F("time_set"));
+    else Protocol::sendErr(F("bad_epoch"));
+    return;
+  }
+
+  if (cmd == F("settings_get")) { handleSettingsGet(); return; }
+  if (cmd == F("settings_set")) { handleSettingsSet(line); return; }
 
   if (cmd == F("status_led")) {
     String mode = Protocol::parseJsonStringAfter(line, F("\"mode\":"));
@@ -235,7 +242,7 @@ static inline void handleJson(const String &line) {
     bool hasBri = false;
     long bri = Protocol::parseJsonLongAfter(line, F("\"brightness\":"), (long)g_statusLed.brightness(), &hasBri);
     if (hasBri) {
-      g_statusLed.setBrightness((uint8_t)constrain(bri, 0L, 255L));
+      settingLive(SET_LED, constrain(bri, 0L, 255L));
     }
     if (mode == F("test")) {
       long durMs = constrain(Protocol::parseJsonLongAfter(line, F("\"ms\":"), 3000L), 300L, 15000L);
@@ -259,91 +266,49 @@ static inline void handleJson(const String &line) {
   }
 
   if (cmd == F("ir_key")) {
-#if VIRTUAL_MENU_ENABLED
     String key = Protocol::parseJsonStringAfter(line, F("\"key\":"));
     key.trim();
     key.toUpperCase();
-    if (isIrKeyStr(key)) {
-      g_irMenu.onKey(key, robot);
-      Protocol::sendOk(F("ir_key"));
-    } else {
-      Protocol::sendErr(F("bad_key"));
-    }
-#else
-    Protocol::sendErr(F("menu_disabled"));
-#endif
+    // "repeat":true = still held (wheels keep turning, lists scroll)
+    if (isIrKeyStr(key) && g_menu.key(key.c_str(), Protocol::parseJsonBoolAfter(line, F("\"repeat\":"), false))) Protocol::sendOk(F("ir_key"));
+    else Protocol::sendErr(F("bad_key"));
     return;
   }
 
   if (cmd == F("menu_goto")) {
-#if VIRTUAL_MENU_ENABLED
     String menu = Protocol::parseJsonStringAfter(line, F("\"menu\":"));
     if (menu.length() == 0) menu = Protocol::parseJsonStringAfter(line, F("\"target\":"));
     menu.trim();
     menu.toLowerCase();
-
-    if (menu == F("home"))      { g_irMenu.gotoHome(); Protocol::sendOk(F("menu_home")); return; }
-    if (menu == F("servo"))     { g_irMenu.gotoMenu(IrMenuController::MENU_SERVO,     robot); Protocol::sendOk(F("menu_servo"));     return; }
-    if (menu == F("laser"))     { g_irMenu.gotoMenu(IrMenuController::MENU_LASER,     robot); Protocol::sendOk(F("menu_laser"));     return; }
-    if (menu == F("ultra"))     { g_irMenu.gotoMenu(IrMenuController::MENU_ULTRA,     robot); Protocol::sendOk(F("menu_ultra"));     return; }
-    if (menu == F("imu"))       { g_irMenu.gotoMenu(IrMenuController::MENU_IMU,       robot); Protocol::sendOk(F("menu_imu"));       return; }
-    if (menu == F("rfid"))      { g_irMenu.gotoMenu(IrMenuController::MENU_RFID,      robot); Protocol::sendOk(F("menu_rfid"));      return; }
-    if (menu == F("sound"))     { g_irMenu.gotoMenu(IrMenuController::MENU_SOUND,     robot); Protocol::sendOk(F("menu_sound"));     return; }
-    if (menu == F("calibrate")) { g_irMenu.gotoMenu(IrMenuController::MENU_CALIBRATE, robot); Protocol::sendOk(F("menu_calibrate")); return; }
-    if (menu == F("system"))    { g_irMenu.gotoMenu(IrMenuController::MENU_SYSTEM,    robot); Protocol::sendOk(F("menu_system"));    return; }
-    if (menu == F("temps"))     { g_irMenu.gotoMenu(IrMenuController::MENU_TEMPS,     robot); Protocol::sendOk(F("menu_temps"));     return; }
-    if (menu == F("alerts"))    { g_irMenu.gotoMenu(IrMenuController::MENU_ALERTS,    robot); Protocol::sendOk(F("menu_alerts"));    return; }
-    if (menu == F("stats"))     { g_irMenu.gotoMenu(IrMenuController::MENU_STATS,     robot); Protocol::sendOk(F("menu_stats"));     return; }
-
-    Protocol::sendErr(F("bad_menu"));
-#else
-    Protocol::sendErr(F("menu_disabled"));
-#endif
+    const MenuPage page = menuPageFrom(menu.c_str());
+    if (page == PG_COUNT || page == PG_OGRET) { Protocol::sendErr(F("bad_menu")); return; } // teaching starts with "menu_act"
+    g_menu.open(page);
+    Protocol::sendOk(String(F("menu_")) + menu);
     return;
   }
 
+  if (cmd == F("menu_act")) { handleMenuAct(line); return; }
+
   if (cmd == F("lcd")) {
-#if LCD_ENABLED
-    bool overlay = Protocol::parseJsonBoolAfter(line, F("\"overlay\":"), false);
-    if (overlay && g_lcdStatus.isPinned()) {
-      Protocol::sendOk(F("lcd_skipped_pinned"));
-      return;
-    }
-    bool restore = Protocol::parseJsonBoolAfter(line, F("\"restore\":"), false);
-    if (restore) {
-      if (!g_lcdStatus.isPinned()) {
-        g_lcdStatus.invalidate();
-#if VIRTUAL_MENU_ENABLED
-        g_irMenu.showHome();
-#endif
-      }
+    // overlay = a note that must not cover the menu while somebody is using it
+    const bool busy = Protocol::parseJsonBoolAfter(line, F("\"overlay\":"), false) && g_menu.busy();
+    if (Protocol::parseJsonBoolAfter(line, F("\"restore\":"), false)) {
+      g_menu.clearText();
       Protocol::sendOk(F("lcd_restored"));
       return;
     }
-    uint8_t tgt = lcdTargetMaskFromLine(line);
-    String l1 = Protocol::parseJsonStringAfter(line, F("\"l1\":"));
-    String l2 = Protocol::parseJsonStringAfter(line, F("\"l2\":"));
-    String l3 = Protocol::parseJsonStringAfter(line, F("\"l3\":"));
-    String l4 = Protocol::parseJsonStringAfter(line, F("\"l4\":"));
-    if (l1.length() > 0 || l2.length() > 0 || l3.length() > 0 || l4.length() > 0) {
-      g_lcdStatus.show4To(tgt, l1, l2, l3, l4, true);
-      Protocol::sendOk(F("lcd_ok"));
-      return;
+    if (busy) { Protocol::sendOk(F("lcd_skipped_pinned")); return; }
+    String rows[LCD_H] = {
+      Protocol::parseJsonStringAfter(line, F("\"l1\":")), Protocol::parseJsonStringAfter(line, F("\"l2\":")),
+      Protocol::parseJsonStringAfter(line, F("\"l3\":")), Protocol::parseJsonStringAfter(line, F("\"l4\":"))};
+    if (rows[0].length() + rows[1].length() + rows[2].length() + rows[3].length() == 0) {
+      rows[1] = Protocol::parseJsonStringAfter(line, F("\"top\":"));
+      if (rows[1].length() == 0) rows[1] = Protocol::parseJsonStringAfter(line, F("\"msg\":"));
+      if (rows[1].length() == 0) { Protocol::sendErr(F("no_msg")); return; }
+      rows[2] = Protocol::parseJsonStringAfter(line, F("\"bottom\":"));
     }
-    String top = Protocol::parseJsonStringAfter(line, F("\"top\":"));
-    String bottom = Protocol::parseJsonStringAfter(line, F("\"bottom\":"));
-    if (top.length() == 0) {
-      top = Protocol::parseJsonStringAfter(line, F("\"msg\":"));
-    }
-    if (top.length() > 0) {
-      g_lcdStatus.showTo(tgt, top, bottom, true);
-      Protocol::sendOk(F("lcd_ok"));
-    } else {
-      Protocol::sendErr(F("no_msg"));
-    }
-#else
-    Protocol::sendErr(F("lcd_disabled"));
-#endif
+    g_menu.showText(rows);
+    Protocol::sendOk(F("lcd_ok"));
     return;
   }
 
@@ -371,6 +336,12 @@ static inline void handleJson(const String &line) {
     return;
   }
 
+  if (cmd == F("i2c_scan")) {
+    if (robot.isDriving()) { Protocol::sendErr(F("busy_driving")); return; }
+    I2cScan::report(out, true);
+    return;
+  }
+
   if (cmd == F("temp_read")) {
 #if DS18_ENABLED
     g_ds18.forceRead();
@@ -391,7 +362,7 @@ static inline void handleJson(const String &line) {
 
   if (cmd == F("avoid")) {
 #if ULTRA_ENABLED
-    g_avoidEnable = Protocol::parseJsonBoolAfter(line, F("\"enable\":"), false);
+    settingLive(SET_AVOID, Protocol::parseJsonBoolAfter(line, F("\"enable\":"), false) ? 1 : 0);
     Protocol::sendOk(g_avoidEnable ? F("avoid_on") : F("avoid_off"));
 #else
     Protocol::sendErr(F("ultra_disabled"));
@@ -426,23 +397,19 @@ static inline void handleJson(const String &line) {
     String outMode = Protocol::parseJsonStringAfter(line, F("\"out\":"));
     if (outMode.length() == 0) outMode = Protocol::parseJsonStringAfter(line, F("\"mode\":"));
     if (outMode == F("loud")) {
-      g_buzzerDefaultOut = BUZZER_OUT_LOUD;
-      g_song.setDefaultOut(g_buzzerDefaultOut);
-      cuteBuzzerInit();
+      settingLive(SET_SOUND_OUT, 0);
       Protocol::sendOk(F("sound_out_loud"));
       return;
     }
     if (outMode == F("quiet")) {
-      g_buzzerDefaultOut = BUZZER_OUT_QUIET;
-      g_song.setDefaultOut(g_buzzerDefaultOut);
-      cuteBuzzerInit();
+      settingLive(SET_SOUND_OUT, 1);
       Protocol::sendOk(F("sound_out_quiet"));
       return;
     }
     bool hasBoth = false;
     bool bothEn = Protocol::parseJsonBoolAfter(line, F("\"both\":"), false, &hasBoth);
     if (hasBoth) {
-      g_buzzerBothEnabled = bothEn;
+      settingLive(SET_SOUND_OUT, bothEn ? 2 : 0);
       Protocol::sendOk(bothEn ? F("sound_both_on") : F("sound_both_off"));
       return;
     }
@@ -497,15 +464,9 @@ static inline void handleJson(const String &line) {
   }
 
   if (cmd == F("speech_play")) {
-#if VIRTUAL_MENU_ENABLED
     if (g_lastSpeech.length() == 0) { Protocol::sendErr(F("no_speech")); return; }
-    String pat = g_irMenu.textToMorse(g_lastSpeech);
-    if (pat.length() == 0) { Protocol::sendErr(F("bad_text")); return; }
-    g_irMenu.startMorse(pat);
-    Protocol::sendOk(F("speech_playing"));
-#else
-    Protocol::sendErr(F("menu_disabled"));
-#endif
+    if (g_morse.start(g_lastSpeech)) Protocol::sendOk(F("speech_playing"));
+    else Protocol::sendErr(F("bad_text"));
     return;
   }
 
@@ -558,18 +519,8 @@ static inline void handleJson(const String &line) {
       }
       long durMs = Protocol::parseJsonLongAfter(line, F("\"duration_ms\":"), 0L);
       if (i == SERVO_COUNT_TOTAL) {
-        if (durMs > 0) {
-          float maxDelta = 0.0f;
-          for (int j = 0; j < SERVO_COUNT_TOTAL; j++) {
-            float d = fabs((float)pose[j] - robot.servos.get(j));
-            if (d > maxDelta) maxDelta = d;
-          }
-          if (maxDelta > 0) {
-            float speed = (maxDelta / ((float)durMs / 1000.0f));
-            robot.servos.setTemporarySpeed(speed);
-          }
-        }
         robot.writePoseLimited(pose);
+        if (durMs > 0) robot.servos.arriveWithin((float)durMs / 1000.0f);
         noteManualHeadCommand((float)pose[0], (float)pose[1]);
         Protocol::sendOk();
         return;
@@ -588,7 +539,8 @@ static inline void handleJson(const String &line) {
     else { robot.steppers.moveToOne(id, val); }
     bool hasDrive = false;
     long d = Protocol::parseJsonLongAfter(line, F("\"drive\":"), 0L, &hasDrive);
-    if (hasDrive) { robot.setDriveCmd((float)d); }
+    const char *why = hasDrive ? requestDrive((float)d, 0.0f, 0, false) : nullptr;
+    if (why) { Protocol::sendErr(String(why)); return; }
     Protocol::sendOk();
     return;
   }
@@ -617,7 +569,10 @@ static inline void handleJson(const String &line) {
     float v = Protocol::parseJsonFloatAfter(line, F("\"maxSpeed\":"), 0.0f, &hasMax);
     float a = Protocol::parseJsonFloatAfter(line, F("\"accel\":"), 0.0f, &hasAcc);
     if (hasMax) robot.steppers.setMaxSpeed(v);
-    if (hasAcc) robot.steppers.setAcceleration(a);
+    if (hasAcc) {
+      g_settings.put(SET_ACCEL, a);
+      robot.steppers.setAcceleration(a);
+    }
     Protocol::sendOk(F("stepper_cfg"));
     return;
   }
@@ -641,6 +596,7 @@ static inline void handleJson(const String &line) {
     float nKd = Protocol::parseJsonFloatAfter(line, F("\"kd\":"), curKd, &hasKd);
     if (hasKp || hasKi || hasKd) {
       robot.steppers.configurePid(id, hasKp ? nKp : curKp, hasKi ? nKi : curKi, hasKd ? nKd : curKd);
+      settingsSyncPid();
     }
     float t = Protocol::parseJsonFloatAfter(line, F("\"target\":"), 0.0f, &hasTgt);
     if (hasTgt) {
@@ -722,19 +678,36 @@ static inline void handleJson(const String &line) {
   }
 
   if (cmd == F("imu_cal")) {
-    robot.imu.calibrateLevel();
-    Protocol::sendOk(F("imu_calibrated"));
+    if (robot.isDriving()) { Protocol::sendErr(F("busy_driving")); return; }
+    if (startLevelCalibration()) Protocol::sendOk(F("imu_calibrating")); // result: imu_calibrated event
+    else Protocol::sendErr(F("imu_missing"));
     return;
   }
 
   if (cmd == F("drive")) {
-    if (robot.isEstopped()) { Protocol::sendErr(F("estopped")); return; }
-    if (Protocol::parseJsonBoolAfter(line, F("\"sit\":"), false)) {
-      robot.setModeSit();
-    }
-    long v = Protocol::parseJsonLongAfter(line, F("\"value\":"), 0L);
-    robot.setDriveCmd((float)v);
+    bool hasValue = false;
+    long v = Protocol::parseJsonLongAfter(line, F("\"value\":"), 0L, &hasValue);
+    if (!hasValue) { Protocol::sendErr(F("missing_value")); return; }
+    long turn = Protocol::parseJsonLongAfter(line, F("\"turn\":"), 0L);
+    long ttl = Protocol::parseJsonLongAfter(line, F("\"ttl_ms\":"), 0L); // dead-man, 0 = until the next command
+    if (ttl != 0 && (ttl < DRIVE_TTL_MIN_MS || ttl > DRIVE_TTL_MAX_MS)) { Protocol::sendErr(F("bad_ttl_ms")); return; }
+    if (v == 0 && turn == 0) { robot.stopMotion(); Protocol::sendOk(F("drive_stop")); return; } // never latches
+    const char *why = requestDrive((float)v, (float)turn, (unsigned long)ttl, wantsSit(line));
+    if (why) { Protocol::sendErr(String(why)); return; }
     Protocol::sendOk(F("drive_set"));
+    return;
+  }
+
+  if (cmd == F("move")) {
+    bool hasL = false, hasR = false;
+    long left = Protocol::parseJsonLongAfter(line, F("\"left\":"), 0L, &hasL);
+    long right = Protocol::parseJsonLongAfter(line, F("\"right\":"), 0L, &hasR);
+    if (!hasL && !hasR) { Protocol::sendErr(F("missing_steps")); return; }
+    const char *why = motionGate(wantsSit(line));
+    if (why) { Protocol::sendErr(String(why)); return; }
+    float speed = Protocol::parseJsonFloatAfter(line, F("\"speed\":"), 0.0f);
+    robot.moveRelative(left, right, fabsf(speed));
+    Protocol::sendOk(F("move_started"));
     return;
   }
 
@@ -760,7 +733,7 @@ static inline void handleJson(const String &line) {
   if (cmd == F("encoder_calibrate")) {
 #if HALL_ENCODER_ENABLED
     unsigned long dur = (unsigned long)constrain(Protocol::parseJsonLongAfter(line, F("\"duration_ms\":"), 5000L), 500L, 30000L);
-    startEncoderCalibration(dur, false);
+    startEncoderCalibration(dur);
     Protocol::sendOk(F("encoder_calibrating"));
 #else
     Protocol::sendErr(F("halls_disabled"));
@@ -838,8 +811,10 @@ static inline void handleJson(const String &line) {
       robot.head(tilt, pan);
       noteManualHeadCommand(pan, tilt);
     }
-    if (hasD) robot.setDriveCmd((float)drive);
-    Protocol::sendOk(F("track_ack"));
+    const char *why = nullptr;
+    if (hasD && drive != 0) why = requestDrive((float)drive, 0.0f, 0, false);
+    else if (hasD) robot.setDriveCmd(0.0f);
+    Protocol::sendOk(why ? F("track_head_only") : F("track_ack")); // drive refused (standing, rail off, ...)
     return;
   }
 
@@ -900,7 +875,10 @@ static inline void handleJson(const String &line) {
   if (cmd == F("tune")) {
     bool hasServoSpd = false;
     float sSpd = Protocol::parseJsonFloatAfter(line, F("\"servo_speed\":"), 0.0f, &hasServoSpd);
-    if (hasServoSpd && sSpd > 0.0f) robot.setServoSpeed(sSpd);
+    if (hasServoSpd && sSpd > 0.0f) {
+      g_settings.put(SET_SERVO, sSpd);
+      robot.setServoSpeed(sSpd);
+    }
 
     int pStart = -1, pEnd = -1;
     if (Protocol::findObjectBounds(line, F("\"pid\":"), pStart, pEnd)) {
@@ -911,6 +889,7 @@ static inline void handleJson(const String &line) {
       kd = Protocol::parseJsonFloatAfter(line, F("\"kd\":"), kd, nullptr, pStart, pEnd);
       robot.steppers.configurePid(0, kp, ki, kd);
       robot.steppers.configurePid(1, kp, ki, kd);
+      settingsSyncPid();
     }
 
     int sStart = -1, sEnd = -1;
@@ -933,8 +912,7 @@ static inline void handleJson(const String &line) {
   if (cmd == F("liveliness")) {
     bool enable = Protocol::parseJsonBoolAfter(line, F("\"enable\":"), false);
     if (!enable) {
-      g_livOn = false;
-      if (!robot.isEstopped()) robot.head(g_livTiltC, g_livPanC);
+      settingLive(SET_LIVE, 0);
       Protocol::sendOk(F("liveliness_off"));
       return;
     }
@@ -948,8 +926,9 @@ static inline void handleJson(const String &line) {
     if (hasPer && per > 0) g_livPeriodMs = (unsigned long)per;
     if (hasPan) g_livPanC = panC;
     if (hasTilt) g_livTiltC = tiltC;
-    g_livMicro = (Protocol::parseJsonStringAfter(line, F("\"mode\":")) == F("micro"));
-    g_livOn = true;
+    int mode = (Protocol::parseJsonStringAfter(line, F("\"mode\":")) == F("micro")) ? 2 : 1;
+    g_settings.put(SET_LIVE, mode);
+    applyLiveliness(mode);
     Protocol::sendOk(F("liveliness_on"));
     return;
   }

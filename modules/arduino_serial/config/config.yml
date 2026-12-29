@@ -11,6 +11,13 @@ esp_timeout_sec: 2.5
 esp_connect_timeout_sec: 1.5
 esp_pause_after_failures: 5   # stop HTTP spam when ESP32-S3 is offline
 esp_pause_sec: 120
+esp_heartbeat_timeout_sec: 1.0       # heartbeats: short timeout + 1 retry, exempt from the pause
+esp_heartbeat_connect_timeout_sec: 0.6
+esp_heartbeat_retries: 1
+esp_events_path: "/events"           # ESP events (estop, power, fuse, RFID) polled over HTTP
+esp_events_poll_sec: 0.5
+estop_poll_sec: 1.0                  # while stopped: how often the board is asked if it was armed again
+esp_api_key_env: SENTRYBOT_ESP_API_KEY  # env var holding BRIDGE_AUTH_TOKEN (never commit the value)
 
 # USB Type-C Serial fallback config (used only when transport=serial)
 port: /dev/serial0
@@ -21,6 +28,8 @@ reconnect_sec: 2.0
 
 # Link liveness (keeps well under ESP32-S3 HEARTBEAT_TIMEOUT_MS = 3000 ms)
 heartbeat_ms: 800
+# The robot has no battery clock: it gets the time with the first heartbeat, then this often (0 = never)
+clock_sync_s: 3600
 auto_heartbeat: true
 watchdog:
   enabled: true
