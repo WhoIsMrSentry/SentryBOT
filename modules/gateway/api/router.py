@@ -6,6 +6,10 @@ from typing import Any, Dict
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from modules.common.failure_log import failure_counts
+
+from ..services.body_parts import body_parts
+
 logger = logging.getLogger("gateway.router")
 
 # Core gateway routes are intentionally read-only; no route bypasses e-stop or
@@ -91,7 +95,7 @@ def get_router(cfg: Dict[str, Any], started: Dict[str, object]) -> APIRouter:
         startup_dict = dict(startup) if isinstance(startup, dict) else {"ok": False, "stage": "invalid"}
         modules_ok, modules = _collect_module_health(started)
         overall_ok = bool(startup_dict.get("ok", False)) and modules_ok
-        return {"ok": overall_ok, "startup": startup_dict, "modules": modules}
+        return {"ok": overall_ok, "startup": startup_dict, "modules": modules, "body": body_parts(started, cfg)}
 
     @r.get("/readyz")
     def readyz() -> JSONResponse:
@@ -131,6 +135,7 @@ def get_router(cfg: Dict[str, Any], started: Dict[str, object]) -> APIRouter:
             "started": started_names,
             "not_started": not_started,
             "boot_total_ms": started.get("_boot_total_ms"),
+            "failures": failure_counts(),
         }
 
     @r.get("/health")

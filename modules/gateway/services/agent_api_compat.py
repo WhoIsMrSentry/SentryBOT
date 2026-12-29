@@ -17,6 +17,7 @@ from modules.common.ollama_url import (  # noqa: F401
     ensure_ollama_host_env as _ensure_ollama_host_env,
     ensure_sentrybot_ollama_host_env as _sentrybot_ensure_ollama_host_env,
 )
+from modules.common.remote_server import with_key
 from .agent_core_binding import (
     _find_existing,
     _is_agent_like,
@@ -279,7 +280,7 @@ async def _ollama_tool_call(prompt: str, tools: List[Dict[str, Any]]) -> Dict[st
         "options": {"temperature": 0, "num_predict": 128},
     }
     client = get_http_client(base_url, timeout=90.0)
-    response = await client.post("/api/chat", json=body, timeout=90.0)
+    response = await client.post("/api/chat", json=body, timeout=90.0, **with_key(base_url))
     data = response.json() if response.content else {}
     message = data.get("message") or {}
     raw_tool_calls = message.get("tool_calls") or []

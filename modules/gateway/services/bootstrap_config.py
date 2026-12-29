@@ -354,6 +354,40 @@ def _register_state_manager_keys(registry: Any, state_manager: Any) -> None:
     )
 
 
+def _register_speaking_keys(registry: Any, started: Dict[str, object]) -> None:
+    """What a person changes often. Each key is called like the place of its value in config/agent.yaml."""
+    tts: Any = getattr(started.get("speak"), "tts", None)
+    if hasattr(tts, "use_voice"):
+        piper = tts._base_cfg.get("piper") or {}
+        registry.register(
+            "speak", "tts.piper.language_voices.tr", default=(piper.get("language_voices") or {}).get("tr", piper.get("voice")),
+            description="The voice that speaks Turkish.", apply_fn=lambda voice: tts.use_voice("tr", str(voice)),
+        )
+        registry.register(
+            "speak", "tts.volume", type="float", default=float(tts._base_cfg.get("volume", 1.0)), minimum=0.05, maximum=1.5,
+            description="Loudness of the robot's own voices.", apply_fn=tts.set_volume,
+        )
+    ears: Any = getattr(started.get("speech"), "ears", None)
+    if ears is not None:
+
+        def _apply_wakeword(needed: bool) -> Dict[str, Any]:
+            if needed and not getattr(started.get("wakeword"), "listening", False):
+                raise ValueError("Uyandırma sözü modülü çalışmıyor; robot sizi hiç duymazdı.")
+            ears.needs_wakeword = needed
+            return {"needs_wakeword": needed}
+
+        registry.register(
+            "speech", "wakeword_required", type="bool", default=ears.needs_wakeword,
+            description="Only what follows the wake word is answered.", apply_fn=_apply_wakeword,
+        )
+    answer: Any = getattr(started.get("agent_core"), "spoken_answer", None)
+    for name in ("sentences", "max_words", "long_max_words") if answer is not None else ():
+        registry.register(
+            "agent", f"spoken_answer.{name}", type="int", default=int(answer._cfg.get(name) or 0), minimum=0, maximum=2000,
+            description="How long a spoken answer may be, 0 without a limit.", apply_fn=lambda value, name=name: answer.change(name, value),
+        )
+
+
 def _register_runtime_keys(registry: Any, started: Dict[str, object]) -> None:
     vlm_bridge = started.get("vlm_bridge")
     autonomy = started.get("autonomy")
@@ -363,3 +397,4 @@ def _register_runtime_keys(registry: Any, started: Dict[str, object]) -> None:
     _register_agent_keys(registry, agent)
     _register_imx500_keys(registry, started.get("imx500_runner"))
     _register_state_manager_keys(registry, started.get("state_manager"))
+    _register_speaking_keys(registry, started)

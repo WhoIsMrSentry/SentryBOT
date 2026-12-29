@@ -8,6 +8,7 @@ from typing import Any, Callable, List
 import pytest
 import yaml
 
+from modules.voice.speech.api import router as speech_api
 from modules.voice.speech.services.local_stt import LocalStt
 from tests.realtime.sim_gateway import SimGateway
 
@@ -34,6 +35,13 @@ def _rewrite(value: Any, base_url: str, data_dir: Path) -> Any:
 def _no_speech_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real model takes seconds to load; these tests bring their own words."""
     monkeypatch.setattr(LocalStt, "prepare", lambda _self: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_robot_from_another_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gateway mounted by an earlier test stays known to the ears of the process; its body would react, not the simulated one."""
+    for told in ("_INTERACTIONS_ENGINE", "_SPEECH_LISTENER", "_VOICE_LISTENER"):
+        monkeypatch.setattr(speech_api, told, None)
 
 
 @pytest.fixture

@@ -1,792 +1,526 @@
+"""The terminal console: it starts the robot, shows what it does and takes orders. The screens are in `tui/`."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
+import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Awaitable, Dict, Iterable, List, Optional
 
-from textual import work
-from textual.app import App, ComposeResult
+from rich.text import Text
+from textual.app import App, ComposeResult, SystemCommand
+from textual.binding import Binding
+from textual.command import CommandPalette
 from textual.containers import Horizontal
-from textual.widgets import Footer, Label, TabbedContent, TabPane
+from textual.events import Click, Resize
+from textual.widgets import ContentSwitcher, Input, Static
 
-from .services.async_gateway_probe import AsyncGatewayProbe
-from .services.async_log_streamer import AsyncLogStreamer, ParsedLogEntry
+from modules.common.runtime_target import detect_runtime_target
+
+from .config_loader import load_config
 from .services.async_robot_manager import AsyncRobotManager
-from .services.console_constants import APP, VERSION
-from .services.console_helpers import is_pc_test
-from .services.system_info_collector import get_cpu_info, get_memory_info
-from .services.system_info_hardware import get_disk_info
-from .themes import THEMES
-from .widgets.modal_memory import MemoryExplorerModal
-from .widgets.modal_sysinfo import SysInfoModal
-from .widgets.modal_theme import ThemeSelectorModal
-from .widgets.tab_config import TabConfig
-from .widgets.tab_controls import TabControls
-from .widgets.tab_logs import TabLogs
-from .widgets.tab_main import TabMain, _progress_bar
-from .widgets.tab_telemetry import (
-    TabTelemetry,
-    format_ascii_viewfinder,
-    format_doa_radar,
-    format_range_radar,
-    format_servo_bar,
-    format_vu_meter,
-)
+from .story import modules as known_modules
+from .themes import THEMES, get_saved_theme_name, save_theme_name
+from .tui.draw import bar, comma
+from .tui.flow import Flow
+from .tui.hands import Hands
+from .tui.look import ROBOT, STOPPED, Inks, color_of
+from .tui.parts import Parts
+from .tui.robot import OwnLog, Pulse, RobotError, RobotLink
+from .tui.settings import Settings
+from .tui.windows import Computer, Question, Themes
 
 logger = logging.getLogger("runtime_console.tui_app")
-
-# Log sources to suppress from the UI (noisy HTTP connection internals)
-_SUPPRESSED_LOG_SOURCES = (
-    "urllib3.connectionpool",
-    "httpcore.connection",
-    "httpcore.http11",
-    "httpx._client",
-    "httpx",
-    "asyncio",
-)
+_TABS = (("flow", "Akış"), ("parts", "Parçalar"), ("hands", "Kumanda"), ("settings", "Ayarlar"))
+_BEAT_S = 0.55
+_LEAVES_FIRST = ("T", "M", "S", "Enter", "D", "/")  # the keys that a narrow window does not name; they work all the same
+_LAST_LINES = 40
+_ANSWER_WAIT_S = 60.0
+_SAY, _FIND = "Robota yazın, Enter ile gönderin", "Kayıtlarda ara, Esc ile vazgeçin"
 
 
-def _opt_float(mapping: dict[str, Any], *keys: str) -> Optional[float]:
-    for key in keys:
-        if key in mapping and mapping[key] is not None:
-            try:
-                return float(mapping[key])
-            except (TypeError, ValueError):
-                continue
-    return None
+def _detect_profile() -> str:
+    named = os.environ.get("SENTRYBOT_PROFILE", "").strip().lower()
+    if named in {"pc", "pc-test", "robot"}:
+        return "robot" if named == "robot" else "pc-test"
+    return "robot" if detect_runtime_target().is_raspberry_pi else "pc-test"
 
 
-def _opt_pct(val: Any) -> Optional[float]:
-    if val is None:
-        return None
-    try:
-        f = float(val)
-    except (TypeError, ValueError):
-        return None
-    if 0.0 < f <= 1.0:
-        return f * 100.0
-    return max(0.0, min(100.0, f))
+class Ask(Input):
+    """The keys that close the robot or the console do so here too; the box would cut the text or copy it."""
 
+    BINDINGS = [Binding("ctrl+k", "app.off", show=False), Binding("ctrl+c", "copy_or_leave", show=False)]
 
-def _collect_hw_snapshot() -> tuple[tuple[str, str, str, str], tuple[str, str], tuple[str, str]]:
-    """Run blocking hardware queries safely in a background thread."""
-    return get_cpu_info(), get_memory_info(), get_disk_info()
+    async def action_copy_or_leave(self) -> None:
+        if self.selected_text:
+            self.action_copy()
+        else:
+            await self.app.run_action("quit")
 
 
 class SentryBotApp(App[int]):
-    """SentryBOT High-Density Control Center - Powered by Textual & Cyber-Crimson Design."""
-
-    CSS_PATH = "sentrybot.tcss"
-    TITLE = "SentryBOT Control Center"
-    SUB_TITLE = f"v{VERSION}"
-
-    BINDINGS = [
-        ("f1", "switch_tab('tab_main')", "Main"),
-        ("f2", "switch_tab('tab_logs')", "Logs"),
-        ("f3", "switch_tab('tab_telemetry')", "Telemetry"),
-        ("f4", "switch_tab('tab_controls')", "Controls"),
-        ("f5", "switch_tab('tab_config')", "Config"),
-        ("f6", "action_theme_select", "Theme"),
-        ("t", "action_theme_select", "Theme"),
-        ("ctrl+p", "action_theme_select", "Theme"),
-        ("f7", "action_sysinfo", "SysInfo"),
-        ("i", "action_sysinfo", "SysInfo"),
-        ("f8", "action_memory", "Memory"),
-        ("m", "action_memory", "Memory"),
-        ("ctrl+r", "action_restart_robot", "Restart"),
-        ("ctrl+k", "action_stop_robot", "Stop"),
-        ("ctrl+l", "action_clear_logs", "Clear Logs"),
-        ("ctrl+s", "action_export_logs", "Export Logs"),
-        ("slash", "action_focus_search", "Search"),
-        ("q", "action_quit", "Quit"),
-        ("ctrl+c", "action_quit", "Quit"),
-    ]
+    CSS_PATH = "tui/look.tcss"
+    TITLE = "SentryBOT"
+    ENABLE_COMMAND_PALETTE = True
+    BINDINGS = [Binding(keys, action, name, show=False) for keys, action, name in (
+        *((f"{number},f{number}", f"tab('{page}')", title) for number, (page, title) in enumerate(_TABS, 1)),
+        ("e", "only", "Yalnız sorunlar"), ("d", "deep", "Ayrıntı"), ("slash", "find", "Ara"), ("escape", "back", "Hepsini göster"),
+        ("t,f6", "themes", "Tema"), ("i,f7", "computer", "Bu bilgisayar"), ("m,f8", "memory", "Hafıza"),
+        ("x", "stop", "Durdur"), ("s", "hush", "Sustur"), ("ctrl+r", "restart", "Yeniden başlat"), ("ctrl+k", "off", "Kapat"),
+        ("ctrl+l", "clear", "Listeyi temizle"), ("ctrl+s", "export", "Kayıtları dosyaya yaz"), ("q,ctrl+c", "quit", "Çık"),
+    )]
 
     def __init__(
-        self,
-        root: Optional[Path] = None,
-        run_robot: bool = True,
-        profile: Optional[str] = None,
-        colors: bool = True,
-        ascii_mode: bool = False,
-        no_alt: bool = False,
-        **kwargs,
+        self, root: Optional[Path] = None, run_robot: bool = True, profile: Optional[str] = None,
+        colors: bool = True, ascii_mode: bool = False, no_alt: bool = False, **kwargs: Any,
     ) -> None:
-        super().__init__(ansi_color=bool(colors), **kwargs)
+        super().__init__(**kwargs)
         self.root = (root or Path.cwd()).resolve()
-        self.run_robot = run_robot
-        self.use_colors = bool(colors)
-        self.ascii_mode = bool(ascii_mode)
-        self.no_alt = bool(no_alt)
-        # Auto-detect: Pi -> "robot", PC -> "pc-test"
-        if profile is not None:
-            self.profile = profile
-        else:
-            env_profile = os.environ.get("SENTRYBOT_PROFILE", "").strip().lower()
-            if env_profile in {"pc", "pc-test", "robot"}:
-                self.profile = "pc-test" if env_profile == "pc" else env_profile
-            else:
-                self.profile = "pc-test" if is_pc_test(self.root) else "robot"
-
-        # Async Services
-        self.robot_manager = AsyncRobotManager(self.root, profile=self.profile)
-        self.log_streamer = AsyncLogStreamer(self.root)
-        self.gateway_probe = AsyncGatewayProbe()
-
-        # Register all themes
-        for _name, theme_obj in THEMES.items():
-            try:
-                self.register_theme(theme_obj)
-            except Exception:
-                pass
-
-        from .themes import get_saved_theme_name
-
-        self.theme = get_saved_theme_name()
+        self.run_robot, self.profile = run_robot, profile or _detect_profile()
+        self.use_colors, self.ascii_mode, self.no_alt = bool(colors), bool(ascii_mode), bool(no_alt)
+        cfg = load_config()
+        self.cfg, self._roll_s = cfg["tui"], cfg["stage"]["drive"]["ttl_ms"] / 1000
+        self.modules = known_modules()
+        self.robot_manager = AsyncRobotManager(self.root, profile=self.profile, closes_within_s=float(self.cfg["closes_within_s"]))
+        self.link, self.pulse, self.own = RobotLink(), Pulse(self.modules), OwnLog(self.root)
+        self.flow = Flow(self.modules, int(self.cfg["rows"]))
+        self.inks = Inks.of(THEMES[get_saved_theme_name()])
+        self._notes: List[Dict[str, Any]] = []  # what this console itself has to say in the list
+        self._asked_quit = self._leaves_since = self._stop_key_at = self._parts_due = 0.0
+        self._searching = self._fell = False
 
     def compose(self) -> ComposeResult:
-        profile_label = (self.profile or "ROBOT").upper()
-        theme_label = (self.theme or "SENTRY-CRIMSON").upper()
-        status_badge = f"[ PROFILE: {profile_label} ]" if self.run_robot else f"[ MODE: NO-RUN | {profile_label} ]"
-        title_prefix = "*" if self.ascii_mode else "■"
+        yield Static(id="top")
+        with Horizontal(id="tabs"):
+            for number, (page, title) in enumerate(_TABS, 1):
+                yield Static(f"{number} {title}", id=f"tab-{page}", classes="tab on" if number == 1 else "tab")
+        with ContentSwitcher(initial="flow", id="screens"):
+            yield self.flow
+            yield Parts(self.modules)
+            yield Hands(self.cfg, self._roll_s)
+            yield Settings(self.root)
+        yield Ask(placeholder=_SAY, id="ask")
+        yield Static(id="keys")
 
-        # High-Tech Header
-        with Horizontal(id="app_header"):
-            yield Label(f"{title_prefix} {APP} CONTROL CENTER", id="header_title", markup=False)
-            yield Label(status_badge, id="header_status_badge", markup=False)
-            yield Label(f"{VERSION} | THEME: {theme_label} | Subsystems Active", id="header_info_bar", markup=False)
-
-        # Global System Alert / Emergency HUD
-        yield Label("", id="app_alert_banner", classes="alert_hidden", markup=False)
-
-        # 5 High-Utility Dense Tabs
-        with TabbedContent(initial="tab_main", id="app_tabs"):
-            with TabPane(" 01: MAIN ", id="tab_main"):
-                yield TabMain(id="view_main")
-            with TabPane(" 02: LOGS ", id="tab_logs"):
-                yield TabLogs(root=self.root, id="view_logs")
-            with TabPane(" 03: TELEMETRY ", id="tab_telemetry"):
-                yield TabTelemetry(id="view_telemetry")
-            with TabPane(" 04: CONTROLS ", id="tab_controls"):
-                yield TabControls(self.root, gateway_probe=self.gateway_probe, id="view_controls")
-            with TabPane(" 05: CONFIG ", id="tab_config"):
-                yield TabConfig(self.root, id="view_config")
-
-        # Footer with Hotkeys
-        yield Footer()
+    def get_css_variables(self) -> Dict[str, str]:
+        """With the two frame colours also for a theme that does not name them."""
+        found = super().get_css_variables()
+        return {"border-active": found["foreground"], "border-color": found["surface"], **found}
 
     async def on_mount(self) -> None:
-        # Start background workers
-        self.start_log_streaming_worker()
-
+        for theme in THEMES.values():
+            self.register_theme(theme)
+        self.theme_changed_signal.subscribe(self, self._take_inks)
+        self.theme = get_saved_theme_name()
+        self.own.begin(0.0 if not self.run_robot else time.time())
         if self.run_robot:
             await self.robot_manager.start()
-
-        # Immediate telemetry tick then periodic fast poller (every 1.0s)
-        await self.periodic_telemetry_tick()
-        self.set_interval(1.0, self.periodic_telemetry_tick)
-
-    @work(exclusive=True)
-    async def start_log_streaming_worker(self) -> None:
-        """Run log tailing as an async task on the main Textual event loop."""
-        def handle_entry(entry: ParsedLogEntry, rich_text) -> None:
-            self._push_log_to_ui(entry, rich_text)
-
-        try:
-            await self.log_streamer.stream_logs(handle_entry)
-        except (asyncio.CancelledError, Exception):
-            pass
-
-    def _push_log_to_ui(self, entry: ParsedLogEntry, rich_text) -> None:
-        # Filter noisy internal HTTP logs
-        if any(src in entry.raw for src in _SUPPRESSED_LOG_SOURCES):
-            return
-
-        try:
-            tab_logs = self.query_one("#view_logs", TabLogs)
-            tab_logs.add_log_entry(entry, rich_text)
-        except Exception:
-            pass
-
-        self._analyze_log_for_service_status(entry)
-
-    def _analyze_log_for_service_status(self, entry: ParsedLogEntry) -> None:
-        raw_l = entry.raw.lower()
-        try:
-            tab_main = self.query_one("#view_main", TabMain)
-        except Exception:
-            return
-
-        # Core
-        if "application startup complete" in raw_l or "uvicorn running" in raw_l:
-            tab_main.update_service_card("CORE", "OK", "Runtime and Gateway active")
-        elif "shutdown" in raw_l:
-            tab_main.update_service_card("CORE", "IDLE", "System stopping")
-
-        # AI
-        if "llm provider client ready" in raw_l or "ollama model ready" in raw_l:
-            tab_main.update_service_card("AI", "OK", "LLM inference online")
-        elif "ollama unavailable" in raw_l or "llm chat failed" in raw_l or "connection refused" in raw_l:
-            is_pc = self.profile == "pc-test"
-            tab_main.update_service_card("AI", "WARN", "Ollama/LLM endpoint offline", is_pc_expected=is_pc)
-
-        # Vision
-        if "vision llm client initialized" in raw_l or "person db loaded" in raw_l:
-            tab_main.update_service_card("VISION", "OK", "VLM / Camera engine active")
-        elif "opencv not available" in raw_l:
-            tab_main.update_service_card("VISION", "WARN", "OpenCV fallback active", is_pc_expected=True)
-
-        # Audio
-        if "wakeword listening started" in raw_l or "speecharbiter started" in raw_l:
-            tab_main.update_service_card("AUDIO", "OK", "Wakeword & STT listening")
-        elif "stt unavailable" in raw_l or "speech/stt unavailable" in raw_l:
-            is_pc = self.profile == "pc-test"
-            tab_main.update_service_card("AUDIO", "WARN", "Microphone / STT not connected", is_pc_expected=is_pc)
-
-        # TTS
-        if "first audio" in raw_l or "piper started" in raw_l:
-            tab_main.update_service_card("TTS", "OK", "Piper TTS speaker ready")
-        elif "piper unavailable" in raw_l or "piper model missing" in raw_l:
-            is_pc = self.profile == "pc-test"
-            tab_main.update_service_card("TTS", "WARN", "Piper voice model missing", is_pc_expected=is_pc)
-
-        # Move
-        if "esp bridge connected" in raw_l or "arduino ready" in raw_l or "esp32s3" in raw_l:
-            tab_main.update_service_card("MOVE", "OK", "ESP32-S3 controller connected")
-        elif "esp bridge unreachable" in raw_l:
-            tab_main.update_service_card("MOVE", "WARN", "ESP32-S3 controller unreachable", is_pc_expected=True)
-
-    async def periodic_telemetry_tick(self) -> None:
-        """Asynchronous poller for process, hardware, and gateway health."""
-        proc_status = self.robot_manager.check_liveness()
-        gateway_online, hw_snapshot = await asyncio.gather(
-            self.gateway_probe.probe_all(),
-            asyncio.to_thread(_collect_hw_snapshot),
-        )
-        latency_ms = self.gateway_probe.last_probe_ms
-
-        (cpu_name, cpu_cores, cpu_freq, cpu_usage_raw), (mem_used, mem_total), (disk_used, disk_total) = hw_snapshot
-
-        # Parse CPU percentage
-        try:
-            clean_pct = str(cpu_usage_raw).replace("%", "").strip()
-            cpu_pct = float(clean_pct) if clean_pct != "?" else 0.0
-        except Exception:
-            cpu_pct = 0.0
-
-        usage_display = cpu_usage_raw if cpu_usage_raw != "?" else "-%"
-        freq_disp = f" @ {cpu_freq}" if cpu_freq and cpu_freq != "?" else ""
-        cpu_str = f"{usage_display} [{_progress_bar(cpu_pct, 10, ascii_mode=self.ascii_mode)}] ({cpu_cores}C{freq_disp})"
-        mem_str = f"{mem_used} / {mem_total}"
-        disk_str = f"{disk_used} / {disk_total}"
-        restarts = int(getattr(self.robot_manager, "restart_count", 0))
-        proc_str = f"{proc_status} | {self.robot_manager.uptime_str} | R:{restarts} [PID:{self.robot_manager.pid or '-'}]"
-        gw_str = f"ONLINE ({latency_ms:.0f}ms)" if gateway_online else "OFFLINE"
-
-        # Calculate RAM usage percentage
-        try:
-            u_num = float(mem_used.split()[0])
-            t_num = float(mem_total.split()[0])
-            ram_pct = (u_num / t_num) * 100.0 if t_num > 0 else 0.0
-        except Exception:
-            ram_pct = 0.0
-
-        # Subsystem data from real gateway payloads
-        state_data = self.gateway_probe.state_data or {}
-        comp_data = self.gateway_probe.companion_data or {}
-        cam_data = self.gateway_probe.camera_data or {}
-        exp_data = self.gateway_probe.expression_data or {}
-        status_data = self.gateway_probe.status_data or {}
-        traces_list = self.gateway_probe.decision_traces or []
-        started_modules = set(status_data.get("started", []))
-        is_pc = self.profile == "pc-test"
-
-        # Extract real telemetry keys (no fake defaults)
-        pan = _opt_float(state_data, "pan", "servo_pan")
-        tilt = _opt_float(state_data, "tilt", "servo_tilt")
-        ear_l = _opt_float(state_data, "ear_l", "servo_ear_l")
-        ear_r = _opt_float(state_data, "ear_r", "servo_ear_r")
-        pitch = _opt_float(state_data, "pitch", "imu_pitch")
-        roll = _opt_float(state_data, "roll", "imu_roll")
-        dist = _opt_float(state_data, "distance_cm", "ultrasonic_cm")
-        doa = _opt_float(state_data, "voice_doa", "doa_angle")
-        mic_energy = _opt_float(state_data, "mic_energy", "audio_level")
-        batt_val = _opt_float(state_data, "battery", "battery_pct")
-        temp_val = _opt_float(state_data, "temp_c", "cpu_temp_c")
-
-        raw_faces = cam_data.get("faces_detected")
-        if raw_faces is None:
-            raw_faces = comp_data.get("people_count")
-        if raw_faces is None and isinstance(cam_data.get("onsensor"), dict):
-            raw_faces = cam_data["onsensor"].get("people_count")
-        faces_cnt: Optional[int] = int(raw_faces) if raw_faces is not None else None
-
-        scores = comp_data.get("scores", {}) if isinstance(comp_data, dict) else {}
-        if not isinstance(scores, dict):
-            scores = {}
-        c_val = _opt_pct(scores.get("curiosity", comp_data.get("curiosity")))
-        b_val = _opt_pct(scores.get("boredom", comp_data.get("boredom")))
-        s_val = _opt_pct(scores.get("social", comp_data.get("social")))
-        r_val = _opt_pct(scores.get("rest", comp_data.get("rest")))
-        sf_val = _opt_pct(scores.get("safety", comp_data.get("safety")))
-
-        def _fmt_need(label: str, pct_val: Optional[float], tag: str) -> str:
-            if pct_val is None:
-                bar = _progress_bar(0.0, 10, ascii_mode=self.ascii_mode)
-                return f"• {label:<11}: [{bar}]  N/A  ({tag})"
-            bar = _progress_bar(pct_val, 10, ascii_mode=self.ascii_mode)
-            return f"• {label:<11}: [{bar}] {pct_val:3.0f}%  ({tag})"
-
-        # ---- TAB 1: MAIN DASHBOARD ----
-        safety_brake_val = state_data.get("safety_brake")
-        if safety_brake_val is False:
-            brake_stat = "Disarmed"
-        elif safety_brake_val is True:
-            brake_stat = "Armed"
-        else:
-            brake_stat = "N/A"
-
-        try:
-            tab_main = self.query_one("#view_main", TabMain)
-            tab_main.update_hero_metrics(
-                cpu_str,
-                mem_str,
-                disk_str,
-                proc_str,
-                gw_str,
-                cpu_val=cpu_pct,
-                ram_val=ram_pct,
-                gw_latency_ms=latency_ms if gateway_online else 0.0,
-            )
-
-            # Update Subsystem Matrix directly from Gateway live status
-            failed_modules = set(status_data.get("failed", []))
-
-            if gateway_online and started_modules:
-                tab_main.update_service_card("CORE", "OK", f"Gateway active ({len(started_modules)} services mounted)")
-
-                # AI
-                if "agent_core" in failed_modules or "ollama" in failed_modules:
-                    tab_main.update_service_card("AI", "ERR", "LLM inference failure reported")
-                elif "ollama" in started_modules or "agent_core" in started_modules:
-                    tab_main.update_service_card("AI", "OK", "LLM reasoning loop ready")
-                else:
-                    tab_main.update_service_card("AI", "STANDBY", "Rule-based companion autonomy", is_pc_expected=is_pc)
-
-                # VISION
-                cam_cap = cam_data.get("capture", {}) if isinstance(cam_data.get("capture"), dict) else {}
-                cam_ok = cam_cap.get("running") or cam_data.get("ok")
-                faces_txt = f"{faces_cnt} face{'s' if faces_cnt != 1 else ''}" if faces_cnt is not None else "no count"
-                if "camera" in failed_modules:
-                    tab_main.update_service_card("VISION", "ERR", "Camera pipeline failure", is_pc_expected=is_pc)
-                elif cam_ok:
-                    tab_main.update_service_card("VISION", "OK", f"Camera active ({faces_txt})")
-                elif "camera" in started_modules:
-                    tab_main.update_service_card(
-                        "VISION",
-                        "OK" if not is_pc else "PC-SIM",
-                        "Camera module mounted",
-                        is_pc_expected=is_pc,
-                    )
-
-                # AUDIO
-                if "speech" in failed_modules or "wakeword" in failed_modules:
-                    tab_main.update_service_card("AUDIO", "WARN", "Audio hardware degraded")
-                elif "wakeword" in started_modules or "speech" in started_modules:
-                    tab_main.update_service_card("AUDIO", "OK", "Stereo I2S & WakeWord active")
-                else:
-                    tab_main.update_service_card("AUDIO", "STANDBY", "Microphone pipeline ready", is_pc_expected=is_pc)
-
-                # TTS
-                if "speak" in failed_modules:
-                    tab_main.update_service_card("TTS", "WARN", "TTS speech synthesizer degraded")
-                elif "speak" in started_modules:
-                    tab_main.update_service_card("TTS", "OK", "Piper TTS speech synthesis online")
-                else:
-                    tab_main.update_service_card("TTS", "STANDBY", "TTS voice ready", is_pc_expected=is_pc)
-
-                # MOVE
-                pan_lbl = f"{pan:.0f}°" if pan is not None else "N/A"
-                ear_lbl = f"{ear_l:.0f}°" if ear_l is not None else "N/A"
-                if "arduino" in failed_modules or "piservo" in failed_modules:
-                    tab_main.update_service_card("MOVE", "ERR", "Motion bridge disconnected", is_pc_expected=is_pc)
-                elif "arduino" in started_modules or "piservo" in started_modules:
-                    tab_main.update_service_card("MOVE", "OK", f"Head {pan_lbl} | Ears {ear_lbl}")
-                else:
-                    tab_main.update_service_card("MOVE", "STANDBY", "Motion arbiter standby", is_pc_expected=is_pc)
-            elif not gateway_online:
-                if not self.robot_manager.is_running and not self.run_robot:
-                    tab_main.update_service_card("CORE", "STANDBY", "Standalone Monitor Mode (--no-run)")
-                elif not self.robot_manager.is_running:
-                    tab_main.update_service_card("CORE", "STOPPED", "Robot process stopped")
-                else:
-                    tab_main.update_service_card("CORE", "WAITING", "Connecting to Gateway...")
-
-            # --- Panel 1: Living Needs & Autonomy (real gateway data, N/A when missing) ---
-            goal = comp_data.get("recommended_goal") or comp_data.get("active_intent") or comp_data.get("goal") or "N/A"
-            dom_need = str(comp_data.get("dominant_need") or "N/A").capitalize()
-
-            if gateway_online or comp_data:
-                comp_text = "\n".join(
-                    [
-                        _fmt_need("Curiosity", c_val, "Drive"),
-                        _fmt_need("Boredom", b_val, "Arousal"),
-                        _fmt_need("Social", s_val, "Affiliation"),
-                        _fmt_need("Rest/Energy", r_val, "Homeostasis"),
-                        _fmt_need("Safety", sf_val, "Defense"),
-                        f"• Active Goal: {goal} [{dom_need}]",
-                    ]
-                )
-            else:
-                empty_bar = _progress_bar(0.0, 10, ascii_mode=self.ascii_mode)
-                comp_text = (
-                    f"• Curiosity  : [{empty_bar}]  N/A  (Offline)\n"
-                    f"• Boredom    : [{empty_bar}]  N/A  (Offline)\n"
-                    f"• Social     : [{empty_bar}]  N/A  (Offline)\n"
-                    f"• Rest/Energy: [{empty_bar}]  N/A  (Offline)\n"
-                    f"• Safety     : [{empty_bar}]  N/A  (Offline)\n"
-                    "• Active Goal: Offline"
-                )
-
-            # --- Panel 2: Sensors & Hardware Pose (real state data, N/A fallback) ---
-            if dist is None:
-                dist_badge = "N/A"
-            elif dist > 60:
-                dist_badge = f"{dist:.0f} cm [CLEAR]"
-            elif dist > 25:
-                dist_badge = f"{dist:.0f} cm [CAUTION]"
-            elif dist > 0:
-                dist_badge = f"{dist:.0f} cm [OBSTACLE!]"
-            else:
-                dist_badge = "0 cm [ECHO]"
-
-            pitch_lbl = f"{pitch:+5.1f}°" if pitch is not None else "N/A"
-            roll_lbl = f"{roll:+5.1f}°" if roll is not None else "N/A"
-            pan_disp = f"{pan:4.1f}°" if pan is not None else "N/A"
-            tilt_disp = f"{tilt:4.1f}°" if tilt is not None else "N/A"
-            ear_l_disp = f"{ear_l:3.0f}°" if ear_l is not None else "N/A"
-            ear_r_disp = f"{ear_r:3.0f}°" if ear_r is not None else "N/A"
-            raw_emotions = state_data.get("emotions")
-            fallback_emotion = raw_emotions[0] if isinstance(raw_emotions, list) and raw_emotions else None
-            emotion_raw = exp_data.get("emotion") or fallback_emotion
-            emotion = str(emotion_raw).capitalize() if emotion_raw else "N/A"
-            anim_raw = exp_data.get("current_animation")
-            anim = str(anim_raw).replace("_", " ").title() if anim_raw else "N/A"
-            laser_stat = "Active" if state_data.get("laser_on") is True else ("Standby" if "laser_on" in state_data else "N/A")
-
-            if gateway_online or state_data:
-                attention_text = (
-                    f"• IMU Orientation : Pitch: {pitch_lbl} | Roll: {roll_lbl}\n"
-                    f"• Obstacle Sensor : {dist_badge}\n"
-                    f"• Pan/Tilt Servos : Pan: {pan_disp} | Tilt: {tilt_disp}\n"
-                    f"• Ear Servos (L/R): L: {ear_l_disp} | R: {ear_r_disp}\n"
-                    f"• OLED / NeoPixel : {emotion} | {anim}\n"
-                    f"• Laser / Brake   : Laser: {laser_stat} | Safety Brake: {brake_stat}"
-                )
-            else:
-                attention_text = (
-                    "• IMU Orientation : Standby (Gateway connecting)\n"
-                    "• Obstacle Sensor : Standby\n"
-                    "• Pan/Tilt Servos : Standby\n"
-                    "• Ear Servos (L/R): Standby\n"
-                    "• OLED / NeoPixel : Standby\n"
-                    "• Laser / Brake   : Standby"
-                )
-
-            # --- Panel 3: Recognition, Restarts & Gateway Signals ---
-            faces_str = (
-                f"{faces_cnt} Tracker(s) Active"
-                if (faces_cnt is not None and faces_cnt > 0)
-                else ("0 (No human in FOV)" if faces_cnt == 0 else "N/A")
-            )
-            doa_lbl = f"{doa:3.0f}° (I2S Stereo VAD)" if doa is not None else "N/A"
-            started_cnt = len(started_modules)
-            db_path = self.root / "data" / "social.sqlite3"
-            db_stat = "Online (social.sqlite3)" if db_path.exists() else "Ready (New Session)"
-
-            if not self.robot_manager.is_running and not self.run_robot:
-                status_line = f"• System Status   : Standalone Monitor Mode (--no-run) | Restarts: {restarts}"
-            elif not self.robot_manager.is_running:
-                status_line = f"• System Status   : Robot process STOPPED | Restarts: {restarts}"
-            elif not gateway_online:
-                status_line = f"• System Status   : Connecting to Gateway ({self.gateway_probe.base_url}) | Restarts: {restarts}"
-            elif is_pc:
-                status_line = f"• Runtime Profile : PC-Test Simulation | Restarts: {restarts}"
-            else:
-                status_line = f"• Runtime Profile : Production Raspberry Pi 5 | Restarts: {restarts}"
-
-            traffic_text = (
-                f"• People / Faces  : {faces_str}\n"
-                f"• Voice DoA Angle : {doa_lbl}\n"
-                f"• Social Memory   : {db_stat}\n"
-                f"• REST Subsystems : {started_cnt} Services Mounted\n"
-                f"{status_line}"
-            )
-
-            # --- Autonomy Goal & DecisionTrace Live Feed ---
-            if traces_list:
-                latest = traces_list[-1]
-                decision = str(latest.get("decision") or latest.get("action") or "N/A")
-                outcome = str(latest.get("outcome") or "N/A")
-                tool = str(latest.get("tool") or "-")
-                reason = str(latest.get("reason") or "").strip()[:85]
-                trace_lines = [
-                    f"• Active Goal : {goal} [Need: {dom_need}]",
-                    f"• Latest Trace: [{outcome.upper()}] {decision} (tool={tool}) — {reason or 'no reason'}",
-                ]
-                if len(traces_list) > 1:
-                    prev = traces_list[-2]
-                    trace_lines.append(
-                        f"• Prior Trace : [{str(prev.get('outcome') or '?').upper()}] "
-                        f"{prev.get('decision') or 'N/A'} (tool={prev.get('tool') or '-'})"
-                    )
-                trace_text = "\n".join(trace_lines)
-            elif gateway_online:
-                trace_text = (
-                    f"• Active Goal : {goal} [Need: {dom_need}]\n"
-                    "• Latest Trace: Waiting for AgentCore DecisionTrace events..."
-                )
-            else:
-                trace_text = (
-                    "• Active Goal : Gateway offline\n"
-                    "• Latest Trace: Unavailable while disconnected"
-                )
-
-            tab_main.update_telemetry(
-                comp_text,
-                attention_text,
-                traffic_text,
-                decision_trace_text=trace_text,
-            )
-        except Exception:
-            pass
-
-        # ---- TAB 3: TELEMETRY DEEP DIVE ----
-        try:
-            tab_telem = self.query_one("#view_telemetry", TabTelemetry)
-
-            # Quad 1: IMU / Distance / Spatial Pose & Range Radar
-            pose = str(state_data.get("current_pose") or "N/A")
-            motion = str(state_data.get("motion_state") or "N/A")
-            radar_range = format_range_radar(dist or 0.0) if dist is not None else "[N/A / NO READING]"
-
-            imu_info = (
-                f"• IMU Pitch / Roll : {pitch_lbl} / {roll_lbl}\n"
-                f"• Ultrasonic Range : {dist_badge}\n"
-                f"• Obstacle Radar   : {radar_range}\n"
-                f"• Current Pose     : '{pose}'\n"
-                f"• Motion State     : {motion} | Safety Brake: {brake_stat}"
-            )
-
-            # Quad 2: ESP32-S3 controller / servos & deflection bars
-            serial_port = str(state_data.get("serial_port") or "N/A")
-            protocol = str(state_data.get("protocol") or "strict_ndjson_contract_v2")
-            stepper_speed = state_data.get("stepper_speed")
-            stepper_lbl = f"{int(stepper_speed)} steps/s" if stepper_speed is not None else "N/A"
-            pan_bar = format_servo_bar(pan) if pan is not None else "[   N/A    ]"
-            tilt_bar = format_servo_bar(tilt) if tilt is not None else "[   N/A    ]"
-
-            bridge_info = (
-                f"• Serial Device    : {serial_port}\n"
-                f"• Protocol Schema  : {protocol}\n"
-                f"• Pan / Tilt Servos: Pan: {pan_disp} {pan_bar} | Tilt: {tilt_disp} {tilt_bar}\n"
-                f"• Ear Servos (L/R) : L: {ear_l_disp} | R: {ear_r_disp}\n"
-                f"• Stepper Motors   : PID Speed: {stepper_lbl}\n"
-                f"• Lasers / Buzzer  : Laser: {laser_stat}"
-            )
-
-            # Quad 3: Vision pipeline with ASCII Viewfinder
-            cam_cap = cam_data.get("capture", {}) if isinstance(cam_data.get("capture"), dict) else {}
-            cam_driver = str(cam_data.get("driver") or cam_cap.get("backend") or "N/A")
-            cam_enabled = bool(cam_cap.get("running") or cam_data.get("enabled"))
-            proc_mode = str(cam_data.get("processing_mode") or "N/A")
-            vlm_status = "Online" if ("vlm_bridge" in started_modules) else ("Online (Gateway)" if gateway_online else "Standby")
-            ascii_canvas = format_ascii_viewfinder(faces_cnt or 0, driver=cam_driver, has_frame=cam_enabled)
-
-            vision_info = (
-                f"• Device Driver    : {cam_driver}\n"
-                f"• Camera Stream    : {'RUNNING [LIVE]' if cam_enabled else 'STANDBY'} ({proc_mode})\n"
-                f"• Active Tracks    : {faces_cnt if faces_cnt is not None else 'N/A'} Human Target(s)\n"
-                "• Viewport Canvas  :\n"
-                f"{ascii_canvas}\n"
-                f"• VLM Remote Bridge: {vlm_status}"
-            )
-
-            # Quad 4: Voice Audio Level (VU-Meter), DoA Radar & Living Needs
-            batt_lbl = f"{batt_val:.0f}%" if batt_val is not None else "N/A"
-            temp_lbl = f"{temp_val:.0f}°C" if temp_val is not None else "N/A"
-            vad_speaking = bool(state_data.get("vad_speaking", False))
-            vu_bar = format_vu_meter(mic_energy, vad_active=vad_speaking) if mic_energy is not None else "[N/A         ]   N/A"
-            doa_compass = format_doa_radar(doa) if doa is not None else "  DoA Radar: N/A"
-
-            ai_info = (
-                f"• I2S Mic Level    : {vu_bar}\n"
-                "• Direction of Arrival (DoA Radar):\n"
-                f"{doa_compass}\n"
-                f"• Living Needs     : Curiosity: {f'{c_val:.0f}%' if c_val is not None else 'N/A'} | "
-                f"Boredom: {f'{b_val:.0f}%' if b_val is not None else 'N/A'}\n"
-                f"• Homeostasis      : Batt: {batt_lbl} | Core Temp: {temp_lbl}"
-            )
-
-            tab_telem.update_telemetry_data(
-                imu_info=imu_info,
-                bridge_info=bridge_info,
-                vision_info=vision_info,
-                ai_info=ai_info,
-                curiosity_val=c_val or 0.0,
-                ping_val=latency_ms if gateway_online else 0.0,
-            )
-        except Exception:
-            pass
-
-        # ---- GLOBAL ALERT BANNER CHECK ----
-        try:
-            banner = self.query_one("#app_alert_banner", Label)
-            is_estop = state_data.get("operational") == "estop" or safety_brake_val is False
-            if is_estop:
-                banner.update("🛑 [EMERGENCY STOP ACTIVE] HARDWARE INTERLOCK ENGAGED — MOTOR CHANNELS HALTED")
-                banner.remove_class("alert_hidden")
-                banner.add_class("alert_visible")
-            else:
-                banner.update("")
-                banner.remove_class("alert_visible")
-                banner.add_class("alert_hidden")
-        except Exception:
-            pass
-
-        # ---- HEADER INFO BAR ----
-        try:
-            bar = self.query_one("#header_info_bar", Label)
-            gw_txt = f"GW: OK ({latency_ms:.0f}ms)" if gateway_online else "GW: OFF"
-            theme_label = (self.theme or "SENTRY-CRIMSON").upper()
-            profile_txt = self.profile.upper().replace("-", " ")
-            bar.update(
-                f"{VERSION} | {profile_txt} | THEME: {theme_label} | {gw_txt} | "
-                f"PID: {self.robot_manager.pid or '-'} | Up: {self.robot_manager.uptime_str} | R:{restarts}"
-            )
-        except Exception:
-            pass
-
-    # Action Handlers
-    def action_switch_tab(self, tab_id: str) -> None:
-        try:
-            tabbed = self.query_one("#app_tabs", TabbedContent)
-            tabbed.active = tab_id
-        except Exception:
-            pass
-
-    def action_theme_select(self) -> None:
-        self.push_screen(ThemeSelectorModal())
-
-    def action_sysinfo(self) -> None:
-        self.push_screen(SysInfoModal(self.root))
-
-    def action_memory(self) -> None:
-        self.push_screen(MemoryExplorerModal(self.root))
-
-    async def action_restart_robot(self) -> None:
-        await self.robot_manager.restart()
-        await self.periodic_telemetry_tick()
-
-    async def action_stop_robot(self) -> None:
-        await self.robot_manager.stop()
-        await self.periodic_telemetry_tick()
-
-    def action_clear_logs(self) -> None:
-        try:
-            tab_logs = self.query_one("#view_logs", TabLogs)
-            tab_logs.clear_logs()
-        except Exception:
-            pass
-
-    def action_export_logs(self) -> None:
-        try:
-            tab_logs = self.query_one("#view_logs", TabLogs)
-            tab_logs.action_export_logs()
-        except Exception:
-            pass
-
-    def action_focus_search(self) -> None:
-        try:
-            self.action_switch_tab("tab_logs")
-            inp = self.query_one("#log_search_input")
-            inp.focus()
-        except Exception:
-            pass
-
-    def _update_header_badge(self) -> None:
-        try:
-            badge = self.query_one("#header_status_badge", Label)
-            profile_label = (self.profile or "ROBOT").upper()
-            status_badge = f"[ PROFILE: {profile_label} ]" if self.run_robot else f"[ MODE: NO-RUN | {profile_label} ]"
-            badge.update(status_badge)
-        except Exception:
-            pass
-
-    # Button bindings
-    async def on_button_pressed(self, event) -> None:
-        btn_id = event.button.id
-        if btn_id == "btn_start_robot":
-            self.run_robot = True
-            self._update_header_badge()
-            await self.robot_manager.start()
-            await self.periodic_telemetry_tick()
-        elif btn_id == "btn_stop_robot":
-            await self.robot_manager.stop()
-            await self.periodic_telemetry_tick()
-        elif btn_id == "btn_restart_robot":
-            self.run_robot = True
-            self._update_header_badge()
-            await self.robot_manager.restart()
-            await self.periodic_telemetry_tick()
-        elif btn_id == "btn_theme":
-            self.action_theme_select()
-        elif btn_id == "btn_sysinfo":
-            self.action_sysinfo()
-
-    def action_quit(self) -> None:
-        self.log_streamer.stop()
-        self.exit(0)
+        self._news()
+        self.flow.list.focus()
+        self.run_worker(self.link.follow(self._hear), group="link")
+        self.set_interval(1.0 / float(self.cfg["hz"]), self._draw)
+        self.set_interval(_BEAT_S, self._beat)
+        self._show_keys()
 
     async def on_unmount(self) -> None:
-        self.log_streamer.stop()
-        try:
-            tab_controls = self.query_one("#view_controls", TabControls)
-            await tab_controls.aclose()
-        except Exception:
-            pass
-        try:
-            await self.gateway_probe.aclose()
-        except Exception:
-            pass
+        self.workers.cancel_all()
+        await self.link.close()
         if self.robot_manager.is_running:
             await self.robot_manager.stop()
 
+    def on_resize(self, event: Resize) -> None:
+        for name, small in (("narrow", event.size.width < 142), ("slim", event.size.width < 96), ("short", event.size.height < 38)):
+            self.screen_stack[0].set_class(small, name)
+        self._show_keys()
+
+    @property
+    def page(self) -> str:
+        return self.query_one("#screens", ContentSwitcher).current or "flow"
+
+    @property
+    def deep(self) -> bool:
+        return self.flow.deep
+
+    # --- what comes from the robot ------------------------------------------------------------------------------------
+
+    def _hear(self, picture: Dict[str, Any]) -> None:
+        if not picture or "story" in picture or "modules" in picture:
+            self._news()
+
+    def _events(self) -> List[Dict[str, Any]]:
+        """The log of the robot; while it cannot be asked, what its log file says after that."""
+        known = [self.link.events[number] for number in sorted(self.link.events)]
+        last = known[-1]["at"] if known else 0.0
+        own = [] if self.link.open else [event for event in self.own.events() if event["at"] > last]
+        return sorted([*known, *own, *self._notes], key=lambda event: event["at"]) if own or self._notes else known
+
+    def _news(self) -> None:
+        self.flow.take(self._events())
+
+    def _note(self, text: str, level: str = "", detail: str = "") -> None:
+        self._notes.append({
+            "id": -1_000_000 - len(self._notes), "at": time.time(), "module": "sistem", "text": text, "level": level, "count": 1,
+            "detail": detail, "you": "", "steps": [], "answer": "", "saying": "", "open": False, "first_s": None, "heard_s": None,
+        })
+        self._news()
+
+    async def _beat(self) -> None:
+        if not self.is_running:
+            return  # it is being closed, and the screens are taken away one by one
+        self.pulse.beat(self.link.now if self.link.open else {})
+        if not self.link.open:
+            self.own.read_on()
+            self._news()
+        self._watch_program()
+        if self.page == "parts" and time.monotonic() >= self._parts_due:
+            self._parts_due = time.monotonic() + float(self.cfg["camera_every_s"])
+            self.run_worker(self.query_one(Parts).ask(self.link), group="parts", exclusive=True)
+
+    def _watch_program(self) -> None:
+        if self.robot_manager.turned_itself_off:  # somebody told the robot to turn off: the console goes with it
+            self.exit(0)
+            return
+        state = self.robot_manager.check_liveness()
+        if state.startswith("CRASHED") and not self._fell:
+            self._note(f"Robot programı kendiliğinden kapandı ({self._code()})", "error", self._last_words())
+        self._fell = state.startswith("CRASHED")
+
+    def _code(self) -> str:
+        process = self.robot_manager.process
+        return f"hata kodu {process.returncode}" if process is not None else self.robot_manager.last_error
+
+    def _last_words(self) -> str:
+        path = getattr(self.robot_manager, "stdout_log_path", None)
+        if path is None or not path.exists():
+            return ""
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-_LAST_LINES:])
+
+    # --- the live part ------------------------------------------------------------------------------------------------
+
+    async def _draw(self) -> None:
+        if not self.is_running or len(self.screen_stack) > 1 and not isinstance(self.screen, (Themes, Question)):
+            return  # closed, or a window covers everything
+        there, now = self.link.open, self.link.now
+        self._draw_top(there, now)
+        if self.page == "flow":
+            self.flow.tick(now, self.pulse, there)
+            await self.flow.sync()
+        elif self.page == "parts":
+            self.query_one(Parts).tick(now, self.pulse, there, self._events())
+        elif self.page == "hands":
+            self.query_one(Hands).tick(now, there)
+
+    def _state(self, there: bool, now: Dict[str, Any]) -> Any:
+        """The word at the top, its colour and a sentence; without the robot why it is not there."""
+        if self.robot_manager.closing:
+            return "Kapanıyor", self.inks.soft, "Robot programı hafızasını kaydedip kapanıyor."
+        if there:
+            return now["word"], STOPPED if now["state"] == "dur" else color_of(self.modules, now["module"]), now["line"]
+        if self.link.state == "key":
+            return "Anahtar istiyor", self.inks.warn, "Robot bu bilgisayarı tanımıyor; .env dosyasındaki SENTRY_API_KEY değerine bakın."
+        if self.robot_manager.is_running:
+            return "Açılıyor", ROBOT, f"Modüller yükleniyor, {self.robot_manager.uptime_seconds:.0f} sn oldu."
+        if self._fell or self.robot_manager.last_error:
+            return "Çöktü", STOPPED, f"Robot programı durdu ({self._code()}). Ctrl+R yeniden başlatır."
+        if self.link.is_here:
+            return "Kapalı", self.inks.soft, "Robot çalışmıyor. Ctrl+R başlatır."
+        return "Bağlantı yok", self.inks.warn, f"{self.link.base_url} cevap vermiyor, yeniden deneniyor."
+
+    def _draw_top(self, there: bool, now: Dict[str, Any]) -> None:
+        inks, wide = self.inks, self.size.width - 4
+        word, color, line = self._state(there, now)
+        slow = (now.get("slow") or {}) if there else {}
+        host, right = slow.get("host") or {}, Text()
+        if slow.get("board") is False:
+            right.append("kart yok   ", inks.warn)
+        if host.get("cpu_pct") is not None:
+            right.append("İşlemci ", inks.dim).append_text(bar(host["cpu_pct"] / 100, 8, inks.soft, inks.track)).append(f" %{comma(host['cpu_pct'])}", inks.ink)
+        if host.get("cpu_temp_c") is not None:
+            right.append(f"   {comma(host['cpu_temp_c'])} °C", inks.ink)
+        if host.get("mem_total_mb"):
+            right.append("   Bellek ", inks.dim).append(f"{comma(host['mem_used_mb'] / 1024, 1)} / {comma(host['mem_total_mb'] / 1024)} GB", inks.ink)
+        left = Text.assemble(("SentryBOT  ", f"bold {inks.brand}"), (f" {word} ", f"bold #10171c on {color}"), "  ")
+        room = wide - left.cell_len - (right.cell_len + 3 if left.cell_len + right.cell_len + 24 < wide else 0)
+        note = Text(line, inks.ink, no_wrap=True)
+        note.truncate(max(0, room), overflow="ellipsis")
+        left.append_text(note)
+        if left.cell_len + right.cell_len + 3 <= wide:
+            left.append(" " * (wide - left.cell_len - right.cell_len)).append_text(right)
+        self.query_one("#top", Static).update(left, layout=False)
+
+    def _show_keys(self) -> None:
+        stopped = self.link.open and self.link.now.get("state") == "dur"
+        own = {
+            "flow": (("Enter", "", "aç, kapat"), ("E", "only", "hepsi" if self.flow.only else "sorunlar"), ("D", "deep", "sade" if self.deep else "ayrıntı"), ("/", "find", "ara")),
+            "parts": (), "hands": (("Yönler", "", "baş"), ("Shift + yönler", "", "paletler")), "settings": (("Ctrl+S", "", "dosyayı kaydet"),),
+        }[self.page]
+        shared = (("X", "stop", "devam et" if stopped else "durdur"), ("S", "hush", "sustur"), ("M", "memory", "hafıza"), ("T", "themes", "tema"),
+                  ("Ctrl+P", "command_palette", "komutlar"), ("Q", "quit", "çık"))
+        keys = [("1-4", "", "ekran"), *own, *shared]
+        for less in _LEAVES_FIRST:
+            if sum(len(key) + len(name) + 4 for key, _, name in keys) - 3 > self.size.width - 4:
+                keys = [one for one in keys if one[0] != less]
+        parts = [f"[@click=app.{action}][b $foreground]{key}[/] {name}[/]" if action else f"[b $foreground]{key}[/] {name}" for key, action, name in keys]
+        self.query_one("#keys", Static).update("   ".join(parts))
+
+    # --- small things for the screens ---------------------------------------------------------------------------------
+
+    def tell(self, text: str, severity: str = "information") -> None:
+        self.notify(text, severity=severity, markup=False, timeout=6 if severity != "information" else 3)  # type: ignore[arg-type]
+
+    def attempt(self, work: Awaitable[Any]) -> None:
+        """Does it in the background and says what went wrong."""
+
+        async def run() -> None:
+            try:
+                await work
+            except RobotError as error:
+                self.tell(str(error), "error")
+
+        self.run_worker(run(), group="orders")
+
+    def use_theme(self, name: str) -> None:
+        self.theme = name
+        save_theme_name(name)
+
+    def _take_inks(self, theme: Any) -> None:
+        self.inks = Inks.of(theme)
+        self.flow.redraw()
+
+    def show_detail(self, deep: bool) -> None:
+        self.flow.deep = deep
+        self.flow.redraw()
+        self._show_keys()
+
+    def on_flow_sifted(self) -> None:
+        self._show_keys()
+
+    # --- keys ---------------------------------------------------------------------------------------------------------
+
+    def action_tab(self, page: str) -> None:
+        self.query_one("#screens", ContentSwitcher).current = page
+        for name, _ in _TABS:
+            self.query_one(f"#tab-{name}").set_class(name == page, "on")
+        self._parts_due = 0.0
+        self._show_keys()
+        if page == "flow":
+            self.flow.dirty = True
+            self.flow.list.focus()
+        elif page == "hands":
+            self.query_one(Hands).focus()
+        else:
+            self.screen.set_focus(None)
+        if page == "settings":
+            self.run_worker(self.query_one(Settings).refresh_choices(), group="settings", exclusive=True)
+
+    def on_click(self, click: Click) -> None:
+        name = (click.widget.id or "") if click.widget is not None else ""
+        if name.startswith("tab-"):
+            self.action_tab(name[4:])
+
+    def action_only(self) -> None:
+        self.flow.sift(only=not self.flow.only)
+
+    def action_deep(self) -> None:
+        self.show_detail(not self.deep)
+
+    def action_find(self) -> None:
+        if self.page != "flow":
+            self.action_tab("flow")
+        box = self.query_one("#ask", Input)
+        self._searching = True
+        box.placeholder, box.value = _FIND, self.flow.find
+        box.focus()
+
+    def action_back(self) -> None:
+        """Out of the search and every other choice, back to the whole list."""
+        box = self.query_one("#ask", Input)
+        self._searching = False
+        box.placeholder, box.value = _SAY, ""
+        if self.page == "flow":
+            self.flow.show_all()
+            self.flow.list.focus()
+        else:
+            self.screen.set_focus(self.query_one(Hands) if self.page == "hands" else None)
+
+    def on_input_changed(self, message: Input.Changed) -> None:
+        if message.input.id == "ask" and self._searching:
+            self.flow.sift(find=message.value.replace("I", "ı").replace("İ", "i").lower())
+
+    def on_input_submitted(self, message: Input.Submitted) -> None:
+        if message.input.id != "ask":
+            return
+        text = message.value.strip()
+        if self._searching:
+            self.flow.list.focus()
+        elif text and not self.link.open:
+            self.tell("Robota ulaşılamıyor; yazdığınız gönderilmedi.", "error")
+        elif text:
+            message.input.value = ""  # the same way as a spoken sentence
+            self.attempt(self.link.call("/autonomy/speech", {"text": text, "final": True}, timeout=_ANSWER_WAIT_S))
+
+    def action_themes(self) -> None:
+        self.push_screen(Themes())
+
+    def action_computer(self) -> None:
+        self.push_screen(Computer())
+
+    def action_memory(self) -> None:
+        from .widgets.modal_memory import MemoryExplorerModal
+
+        self.push_screen(MemoryExplorerModal(self.root))
+
+    def action_hush(self) -> None:
+        self.attempt(self.link.call("/agent/speech/interrupt"))
+
+    def action_stop(self) -> None:
+        """Stops at once. The same key lets it go on, but only when it was left alone since: whoever hammers on it wants a stop."""
+        now, before = time.monotonic(), self._stop_key_at
+        self._stop_key_at = now
+        stopped = self.link.open and self.link.now.get("state") == "dur"
+        if stopped and now - before > float(self.cfg["rearm_after_s"]):
+            self.attempt(self.link.order("estop_clear"))
+        elif not stopped:
+            self.run_worker(self._stop(), group="stop")
+
+    async def _stop(self) -> None:
+        try:
+            await self.link.order("estop", wait=False)
+        except RobotError as error:
+            self.tell(f"Durdurma gönderilemedi: {error} Robot hâlâ hareket edebilir; üstündeki düğmeyi ya da kumandayı kullanın.", "error")
+            return
+        self.set_timer(float(self.cfg["stop_seen_after_s"]), self._was_it_stopped)
+
+    def _was_it_stopped(self) -> None:
+        if not self.is_running:
+            return
+        if self.link.open and self.link.now.get("state") == "dur":
+            self.tell("Robot durdu.")
+        else:
+            self.tell("Durdurma onaylanmadı. Robot hâlâ hareket edebilir; üstündeki düğmeyi ya da kumandayı kullanın.", "error")
+        self._show_keys()
+
+    def _ours(self) -> bool:
+        """The program of the robot is stopped only by the console that started it."""
+        if self.link.open and not self.robot_manager.is_running:
+            self.tell("Robotu bu ekran başlatmadı. Kapatmak için robota “sistemi kapat” deyin.", "warning")
+            return False
+        return True
+
+    def action_restart(self) -> None:
+        if self.robot_manager.is_running:
+            self.push_screen(Question("Robot programı kapanıp yeniden açılsın mı? Robot bu sırada konuşamaz ve hareket etmez.", "Yeniden başlat"), self._restart)
+        elif self._ours():
+            self._restart(True)
+
+    def _restart(self, yes: Optional[bool]) -> None:
+        if yes:
+            self.run_worker(self._start_again(), group="program", exclusive=True)
+
+    async def _start_again(self) -> None:
+        self.link.events.clear()
+        self._notes.clear()
+        self._fell, self.run_robot = False, True
+        await self.robot_manager.stop()
+        self.own.begin(time.time())
+        if not await self.robot_manager.restart():
+            self._note("Robot programı başlatılamadı", "error", self.robot_manager.last_error)
+        self._news()
+
+    def action_off(self) -> None:
+        if not self._ours():
+            return
+        if not self.robot_manager.is_running:
+            self.tell("Robot zaten kapalı.")
+            return
+        self.push_screen(Question("Robot programı kapansın mı? Bu ekran açık kalır, Ctrl+R robotu yeniden başlatır.", "Kapat"), self._turn_off)
+
+    def _turn_off(self, yes: Optional[bool]) -> None:
+        async def stop() -> None:
+            await self.robot_manager.stop()
+            if self.robot_manager.had_to_kill:
+                self._note("Robot programı kapanmadı, zorla kapatıldı", "warn", self._last_words())
+            else:
+                self._note("Robot kapatıldı")
+
+        if yes:
+            self.run_worker(stop(), group="program", exclusive=True)
+
+    def action_clear(self) -> None:
+        self.flow.clear()
+
+    def action_export(self) -> None:
+        """What the list shows now, as text."""
+        events, rows = self.flow.visible(), []
+        for event in events:
+            clock = time.strftime("%H:%M:%S", time.localtime(event["at"]))
+            name = "Siz" if event["you"] else self.modules.get(event["module"], {}).get("name", event["module"])
+            rows.append(f"{clock}  {name:<8} {event['you'] or event['text']}" + (f"  ({event['count']} kez)" if event["count"] > 1 else ""))
+            rows += [f"{'':<19}{step['text']}" for step in event["steps"]]
+            rows += [f"{'':<10}Robot    {event['answer']}"] if event["answer"] else []
+            rows += [f"{'':<19}{line}" for line in event["detail"].splitlines()] if event["detail"] and event["level"] else []
+        path = self.root / "logs" / "exports" / time.strftime("kayitlar_%Y%m%d_%H%M%S.txt")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        self.tell(f"{len(events)} kayıt yazıldı: {path.relative_to(self.root).as_posix()}")
+
+    async def action_quit(self) -> None:
+        """With the console the robot goes off too, so a single slip of the finger is not enough."""
+        now, patience = time.monotonic(), float(self.cfg["quit_again_s"])
+        if not self.robot_manager.is_running:
+            self.exit(0)
+        elif self._leaves_since:
+            if now - self._leaves_since > patience:  # it hangs, and somebody does not want to wait any longer
+                self.robot_manager.process.kill()
+        elif now - self._asked_quit > patience and not self.robot_manager.closing:
+            self._asked_quit = now
+            self.tell("Çıkınca robot da kapanır. Çıkmak için bir kez daha basın.", "warning")
+        else:
+            self._leaves_since = now
+            self.tell("Robot kapanıyor, sonra bu ekran da kapanır. Takılırsa bir kez daha basın; zorla kapatılır.")
+            self.run_worker(self._leave(), group="leave")
+
+    async def _leave(self) -> None:
+        await self.robot_manager.stop()
+        self.exit(0)
+
+    # --- the search for commands --------------------------------------------------------------------------------------
+
+    def action_command_palette(self) -> None:
+        self.push_screen(CommandPalette(placeholder="Komut arayın"))
+
+    def get_system_commands(self, screen: Any) -> Iterable[SystemCommand]:
+        for page, title in _TABS:
+            yield SystemCommand(f"{title} ekranını aç", "Ekran", lambda page=page: self.action_tab(page))
+        for title, about, action in (
+            ("Robotu durdur ya da devam ettir", "X", self.action_stop), ("Robotu sustur", "S", self.action_hush),
+            ("Yalnız sorunları göster", "E", self.action_only), ("Ayrıntıları aç ya da kapat", "D", self.action_deep),
+            ("Kayıtlarda ara", "/", self.action_find), ("Bütün kayıtları göster", "Esc", self.action_back),
+            ("Listeyi temizle", "Ctrl+L, kayıtlar silinmez", self.action_clear), ("Listeyi dosyaya yaz", "Ctrl+S", self.action_export),
+            ("Tema seç", "T", self.action_themes), ("Hafızayı aç", "M", self.action_memory), ("Bu bilgisayarın bilgileri", "I", self.action_computer),
+            ("Robotu yeniden başlat", "Ctrl+R", self.action_restart), ("Robotu kapat", "Ctrl+K", self.action_off), ("Çık", "Q", self.action_quit),
+        ):
+            yield SystemCommand(title, about, action)
+        for name, module in self.modules.items():
+            yield SystemCommand(f"Yalnız {module['name']} kayıtları", "Kayıtları süz", lambda name=name: self._show_only(name))
+
+    def _show_only(self, module: str) -> None:
+        self.action_tab("flow")
+        self.flow.show_only(module)
+
 
 def run_textual_tui(
-    root: Optional[Path] = None,
-    run_robot: bool = True,
-    profile: Optional[str] = None,
-    colors: bool = True,
-    ascii_mode: bool = False,
-    no_alt: bool = False,
+    root: Optional[Path] = None, run_robot: bool = True, profile: Optional[str] = None,
+    colors: bool = True, ascii_mode: bool = False, no_alt: bool = False,
 ) -> int:
-    """Launch the modern SentryBOT Control Center."""
-    app = SentryBotApp(
-        root=root,
-        run_robot=run_robot,
-        profile=profile,
-        colors=colors,
-        ascii_mode=ascii_mode,
-        no_alt=no_alt,
-    )
+    if not colors:
+        os.environ["NO_COLOR"] = "1"  # Textual draws in shades of grey then
+    app = SentryBotApp(root=root, run_robot=run_robot, profile=profile, colors=colors, ascii_mode=ascii_mode, no_alt=no_alt)
     try:
-        res = app.run(inline=no_alt)
-        return res if isinstance(res, int) else 0
+        result = app.run(inline=no_alt)
+        return result if isinstance(result, int) else 0
     except (KeyboardInterrupt, SystemExit):
         return 0
     except Exception:
-        logger.exception("TUI application crashed during startup or execution")
+        logger.exception("the terminal console ended with an error")
         return 1

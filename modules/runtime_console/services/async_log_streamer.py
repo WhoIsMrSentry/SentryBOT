@@ -106,7 +106,7 @@ class AsyncLogStreamer:
         self.running = False
         self._last_pos = 0
 
-    def _read_initial_lines(self, max_initial_lines: int) -> list[str]:
+    def first_lines(self, max_initial_lines: int) -> list[str]:
         if not self.log_path.exists():
             return []
         size = self.log_path.stat().st_size
@@ -119,7 +119,7 @@ class AsyncLogStreamer:
             self._last_pos = f.tell()
             return lines
 
-    def _read_new_lines(self) -> list[str]:
+    def new_lines(self) -> list[str]:
         if not self.log_path.exists():
             return []
         current_size = self.log_path.stat().st_size
@@ -143,7 +143,7 @@ class AsyncLogStreamer:
 
         # Initial read of existing tail offloaded from asyncio event loop
         try:
-            initial_lines = await asyncio.to_thread(self._read_initial_lines, max_initial_lines)
+            initial_lines = await asyncio.to_thread(self.first_lines, max_initial_lines)
             for line in initial_lines:
                 if line.strip():
                     entry = parse_log_line(line)
@@ -158,8 +158,8 @@ class AsyncLogStreamer:
         # Tail loop non-blocking
         while self.running:
             try:
-                new_lines = await asyncio.to_thread(self._read_new_lines)
-                for line in new_lines:
+                lines = await asyncio.to_thread(self.new_lines)
+                for line in lines:
                     if line.strip():
                         entry = parse_log_line(line)
                         rich_text = format_log_entry_to_rich(entry)

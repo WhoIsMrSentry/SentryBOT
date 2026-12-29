@@ -27,6 +27,8 @@ from .bootstrap_hardware import (
     _include_piservo,
     _wire_animate_piservo,
     _wire_arduino_autonomy,
+    _wire_arduino_estop,
+    _wire_arduino_power,
     _wire_arduino_neopixel,
     _wire_interactions_piservo,
     _wire_onsensor_vlm,
@@ -48,12 +50,19 @@ from .bootstrap_ai import (
     _include_vlm_bridge,
     _include_wakeword,
     _wire_head_arbiter,
+    _wire_camera_model,
+    _wire_object_finder,
+    _wire_owner_name,
+    _wire_soft_gaze,
+    _wire_standing_tasks,
     _wire_speech_interactions,
     _wire_vlm_autonomy,
+    _wire_ears,
     _wire_wakeword_interactions,
     _wire_multimodal_identity,
     _wire_persona_sync,
 )
+from .bootstrap_brain import _wire_brain_neighbours
 from .bootstrap_ops import (
     _CRITICAL_MODULES,
     _IMPORT_MODULES,
@@ -213,11 +222,20 @@ def bootstrap(app: FastAPI, cfg: Dict[str, Any] | None = None) -> Dict[str, obje
 
     _wire_arduino_neopixel(app, started, cfg)
     _wire_arduino_autonomy(started)
+    _wire_arduino_estop(started)
+    _wire_arduino_power(started)
+    _wire_brain_neighbours(started)
     _wire_vlm_autonomy(started)
     _wire_onsensor_vlm(started)
     _wire_head_arbiter(started)
+    _wire_soft_gaze(started)
+    _wire_camera_model(started)
+    _wire_object_finder(started)
+    _wire_owner_name(started)
+    _wire_standing_tasks(started)
     _wire_animate_piservo(started)
     _wire_interactions_piservo(started)
+    _wire_ears(started)
     _wire_wakeword_interactions(started)
     _wire_speech_interactions(started, cfg)
     _wire_multimodal_identity(started)

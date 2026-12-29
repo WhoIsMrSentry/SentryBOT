@@ -1,13 +1,31 @@
-# SentryBOT ASCII runtime console defaults.
-# No logo or mascot art is rendered here; only structured status panels.
-mode: dashboard
+# Terminal output of the robot. The sentences and the colours of the modules are in sentences.yml.
+mode: dashboard        # dashboard: sentences | compact: raw log lines | off
 colors: true
-show_background_requests: false
-aggregate_repeated_messages: true
-repeat_summary_interval_s: 30
-event_history: 8
-max_message_width: 92
-border: rounded
+max_message_width: 120
+
+# The page at /console: how often it hears how the robot stands, and how often about its parts, needs and computer.
+stage:
+  hz: 10
+  slow_every_s: 1.0
+  moments:               # how the robot stood at each line of the log, for the page Kayıtlar
+    keep: 400            # as many as the log itself keeps
+    look_every_s: 0.25   # while a conversation runs; without one nothing is read
+  drive:                 # the buttons for the tracks; the robot rolls only while one is held
+    speed: 600           # steps/s
+    turn: 400            # steps/s more on one side and less on the other
+    ttl_ms: 500          # the board stops by itself when the page falls silent for this long
+
+# The terminal console, `python sentrybot.py`.
+tui:
+  hz: 8                  # how often a second the screen is drawn
+  rows: 150              # as many lines the list shows; the newest ones
+  camera_every_s: 1.0    # the small camera picture, while the screen Parçalar is open
+  pan_step: 15           # degrees for one press
+  tilt_step: 10
+  stop_seen_after_s: 2.0 # the robot has to show by then that it has stopped, else the console warns
+  rearm_after_s: 2.0     # X lets a stopped robot go on only when it was not pressed for this long
+  quit_again_s: 3.0      # leaving turns the robot off, so the key has to be pressed twice within this time
+  closes_within_s: 15.0  # the robot program saves its things when it closes; after this long it is ended by force
 
 hidden_paths:
   - /camera/healthz
@@ -21,14 +39,13 @@ hidden_paths:
   - /interactions/event
   - /interactions/effect
   - /neopixel/animate
+  - /neopixel/paint
+  - /neopixel/frame
   - /oled_faces/manual
-
-channels:
-  CORE: [gateway, run_robot, startup, server, scheduler]
-  AUDIO: [speech, wakeword, stt, microphone, audio, alsa, openwakeword]
-  TTS: [speak, tts, piper, glados, voice]
-  VISION: [camera, vlm, imx500, qwen, vision, face, object]
-  AI: [agent, llm, ollama, google, gemini, tool, planner]
-  FACE: [neopixel, oled, expression, emotion, mood]
-  MOVE: [arduino, servo, stepper, motor, piservo, animate]
-  MEMORY: [memory, rag, recall, relationship, social]
+  - /oled_faces/order
+  - /oled_faces/frame
+  - /console
+  - /runtime_console/snapshot
+  - /runtime_console/stream
+  - /runtime_console/stage
+  - /runtime_console/page

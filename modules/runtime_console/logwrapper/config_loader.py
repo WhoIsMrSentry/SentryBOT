@@ -12,12 +12,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "console": {
         "mode": "dashboard",
         "colors": True,
-        "show_background_requests": False,
-        "aggregate_repeated_messages": True,
-        "repeat_summary_interval_s": 30,
-        "event_history": 8,
-        "max_message_width": 92,
-        "border": "rounded",
+        "max_message_width": 120,
         "hidden_paths": list(DEFAULT_HIDDEN_PATHS),
     },
     "enable_file": True,

@@ -14,7 +14,6 @@ from modules.camera.api.router import (
     get_router,
 )
 import importlib
-from modules.runtime_console import tui_v2
 
 
 gateway_bootstrap = importlib.import_module("modules.gateway.services.bootstrap")
@@ -64,8 +63,3 @@ def test_camera_runner_status_compatibility_path_reports_without_starting_camera
 def test_gateway_fastapi_event_registration_marker_is_exported():
     assert gateway_bootstrap.GATEWAY_EVENT_REGISTRATION_COMPATIBILITY_CONTRACT is True
     assert gateway_bootstrap.GATEWAY_EVENT_REGISTRATION_ROLE == "fastapi_startup_shutdown_compatibility_adapter"
-
-
-def test_runtime_console_preview_warning_marker_is_exported():
-    assert tui_v2.RUNTIME_CONSOLE_PREVIEW_WARNING_COMPATIBILITY_CONTRACT is True
-    assert tui_v2.RUNTIME_CONSOLE_PREVIEW_WARNING_ROLE == "pc_dev_robot_preview_status_classifier"

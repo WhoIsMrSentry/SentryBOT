@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from modules.agent_core.services.expression_arbiter import ExpressionArbiter
+from modules.common.config_loader import load_agent_config
+from modules.gateway.config_loader import load_config
 from modules.gateway.url import (
     gateway_base_from_agent_cfg,
     resolve_config_url,
     rewrite_loopback_urls,
 )
+from modules.vlm_bridge.config_loader import load_config as load_vlm_config
 
 
 def test_resolve_config_url_gateway_alias():
@@ -27,6 +30,15 @@ def test_rewrite_nested_config():
 def test_gateway_base_from_agent_cfg():
     cfg = {"actions": {"gateway_base_url": "http://192.168.1.50:8080"}}
     assert gateway_base_from_agent_cfg(cfg) == "http://192.168.1.50:8080"
+
+
+def test_a_robot_on_another_port_talks_to_itself(monkeypatch):
+    monkeypatch.setenv("SENTRYBOT_PORT", "8395")
+    monkeypatch.setenv("SENTRY_GATEWAY_URL", "http://127.0.0.1:8395")
+    assert load_config()["server"]["port"] == 8395
+    speak = load_agent_config()["speak"]
+    assert speak["liveliness"]["expression_base_url"] == "http://127.0.0.1:8395/expression"
+    assert "8080" not in str([speak["lcd_sync"], load_vlm_config()["remote"]])
 
 
 def test_expression_arbiter_blocks_second_owner():

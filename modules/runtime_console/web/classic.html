@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SentryBOT V5 — Web Operasyon Konsolu</title>
+  <link rel="stylesheet" href="./console.css" />
+</head>
+<body>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- AUTH & CONNECTION MODAL -->
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card">
+      <div class="row-between">
+        <h2 id="auth-title" class="card-title">Robot Bağlantısı &amp; Yetkilendirme</h2>
+        <button id="auth-close" class="btn btn-sm" type="button">Kapat</button>
+      </div>
+      <p class="card-desc">
+        Uzak LAN erişiminde <code>X-API-Key</code> gerekir. Doğrudan dosya (<code>file://</code>) açtıysan Robot Gateway adresini buraya girebilirsin.
+      </p>
+      <div class="stack-sm">
+        <div>
+          <label class="field-label" for="auth-remote-url">Robot Adresi (opsiyonel)</label>
+          <input id="auth-remote-url" class="input" type="url" placeholder="ör. http://localhost:8080" autocomplete="off" />
+        </div>
+        <div>
+          <label class="field-label" for="auth-api-key">Gateway API Key (<code>X-API-Key</code>)</label>
+          <input id="auth-api-key" class="input" type="password" placeholder="SENTRY_API_KEY" autocomplete="off" />
+        </div>
+        <div>
+          <label class="field-label" for="auth-console-token">Konsol Token (Opsiyonel <code>X-Auth-Token</code>)</label>
+          <input id="auth-console-token" class="input" type="password" placeholder="SENTRYBOT_RUNTIME_CONSOLE_TOKEN" autocomplete="off" />
+        </div>
+      </div>
+      <div class="row-between">
+        <button id="auth-clear" class="btn" type="button">Temizle</button>
+        <button id="auth-save" class="btn btn-primary" type="button">Kaydet &amp; Bağlan</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- CLEAN SIDEBAR RAIL -->
+    <aside class="sidebar">
+      <div>
+        <div class="brand-card">
+          <div class="mini-oled-box">
+            <canvas id="mini-oled-canvas" width="32" height="16"></canvas>
+          </div>
+          <div>
+            <div class="brand-name">SentryBOT V5</div>
+            <div id="hdr-subline" class="brand-sub">Yükleniyor...</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="Ana Bölümler">
+          <a class="nav-btn" href="/console" style="text-decoration:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 18l-6-6 6-6"/></svg>
+            <span>Sahne</span>
+          </a>
+          <button class="nav-btn is-active" data-view="cockpit" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="14" rx="4"/><circle cx="9" cy="11" r="1.5" fill="currentColor"/><circle cx="15" cy="11" r="1.5" fill="currentColor"/></svg>
+            <span>Kokpit &amp; İkiz</span>
+          </button>
+          <button class="nav-btn" data-view="vision" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="3"/></svg>
+            <span>Kamera &amp; Ekran</span>
+          </button>
+          <button class="nav-btn" data-view="hardware" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Hareket &amp; Işık</span>
+          </button>
+          <button class="nav-btn" data-view="social" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            <span>Ses, Harita &amp; Hafıza</span>
+          </button>
+          <button class="nav-btn" data-view="system" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Sistem &amp; Bakım</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="foot-stats">
+          <div class="foot-stat-line"><span>Adres</span><strong id="host-ip-pill">--</strong></div>
+          <div class="foot-stat-line"><span>Pi 5 CPU</span><strong id="side-cpu">--</strong></div>
+          <div class="foot-stat-line"><span>Servisler</span><strong id="service-count-badge">--</strong></div>
+        </div>
+        <button id="btn-auth-open" class="btn btn-sm" type="button">Bağlantı &amp; API</button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <div class="content-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="active-view-title" class="page-title">Kokpit &amp; Canlı İkiz</h1>
+          <span id="conn-pill" class="pill pill-warn"><span class="dot"></span><span>Bağlanıyor</span></span>
+          <span id="status-msg" class="muted-xs hidden"></span>
+        </div>
+        <div class="topbar-right">
+          <label class="sr-only" for="hdr-op-select">Operasyonel Mod</label>
+          <select id="hdr-op-select" class="input input-compact">
+            <option value="idle">Mod: IDLE</option>
+            <option value="active">Mod: ACTIVE</option>
+            <option value="listening">Mod: LISTENING</option>
+            <option value="speaking">Mod: SPEAKING</option>
+            <option value="thinking">Mod: THINKING</option>
+            <option value="sleep">Mod: SLEEP</option>
+          </select>
+          <button id="btn-pause-stream" class="btn btn-sm" type="button">Akış: Canlı</button>
+          <button id="btn-estop" class="btn btn-sm btn-estop" type="button">E-STOP</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- ======================================================= -->
+        <!-- VIEW 1: KOKPİT & CANLI İKİZ                             -->
+        <!-- ======================================================= -->
+        <section id="view-cockpit" class="view-section">
+          <div class="grid-12">
+            <!-- HERO DIGITAL TWIN -->
+            <div class="card col-7 stack-md">
+              <div class="card-head" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">Canlı Yüz &amp; Aydınlatma İkizi</h2>
+                  <p class="card-desc">OLED (#38c8ff) ve 23-LED NeoPixel donanımının gerçek zamanlı yansıması</p>
+                </div>
+                <div class="row-gap">
+                  <button id="btn-mirror-toggle" class="btn btn-sm btn-primary" type="button">Canlı Yansıtma</button>
+                  <select id="sel-quick-anim" class="input input-compact">
+                    <option value="">Animasyon...</option>
+                  </select>
+                  <button id="btn-quick-led-clear" class="btn btn-sm" type="button" title="LED'leri Söndür">Söndür</button>
+                </div>
+              </div>
+
+              <div class="faceplate-stage">
+                <div class="faceplate-aspect">
+                  <svg id="faceplate-svg" viewBox="0 0 540 258" class="faceplate-svg" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                      <radialGradient id="fp-body" cx="50%" cy="32%" r="76%">
+                        <stop offset="0%" stop-color="#f7f9fc" />
+                        <stop offset="72%" stop-color="#e4eaf2" />
+                        <stop offset="100%" stop-color="#cfd8e4" />
+                      </radialGradient>
+                      <radialGradient id="fp-barrel-flange" cx="46%" cy="42%" r="60%">
+                        <stop offset="0%" stop-color="#f1f5f9" />
+                        <stop offset="70%" stop-color="#cbd5e1" />
+                        <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.35" />
+                      </radialGradient>
+                      <radialGradient id="fp-lens" cx="38%" cy="34%" r="65%">
+                        <stop offset="0%" stop-color="#475569" />
+                        <stop offset="52%" stop-color="#0f172a" />
+                        <stop offset="100%" stop-color="#020617" />
+                      </radialGradient>
+                      <filter id="fp-shadow" x="-8%" y="-8%" width="116%" height="116%">
+                        <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.5" />
+                      </filter>
+                      <filter id="fp-halo-blur" x="-35%" y="-90%" width="170%" height="280%">
+                        <feGaussianBlur stdDeviation="3" />
+                      </filter>
+                      <filter id="fp-wheel-blur" x="-80%" y="-80%" width="260%" height="260%">
+                        <feGaussianBlur stdDeviation="16" />
+                      </filter>
+                      <!-- Smooth zero-gap outer corona masks matching physical brow sticks & jewel -->
+                      <mask id="mask-brow-l" maskUnits="userSpaceOnUse" x="0" y="0" width="540" height="258">
+                        <rect x="24" y="25" width="178" height="36" rx="14" fill="none" stroke="#999999" stroke-width="10" filter="url(#fp-halo-blur)" />
+                        <rect x="24" y="25" width="178" height="36" rx="14" fill="none" stroke="#ffffff" stroke-width="3.6" />
+                      </mask>
+                      <mask id="mask-brow-r" maskUnits="userSpaceOnUse" x="0" y="0" width="540" height="258">
+                        <rect x="338" y="25" width="178" height="36" rx="14" fill="none" stroke="#999999" stroke-width="10" filter="url(#fp-halo-blur)" />
+                        <rect x="338" y="25" width="178" height="36" rx="14" fill="none" stroke="#ffffff" stroke-width="3.6" />
+                      </mask>
+                      <mask id="mask-jewel" maskUnits="userSpaceOnUse" x="0" y="0" width="540" height="258">
+                        <circle cx="427" cy="170" r="58.5" fill="none" stroke="#999999" stroke-width="11" filter="url(#fp-halo-blur)" />
+                        <circle cx="427" cy="170" r="58.5" fill="none" stroke="#ffffff" stroke-width="4.2" />
+                      </mask>
+                    </defs>
+
+                    <!-- Faceplate Chassis (no top kapton ribbon) -->
+                    <rect x="10" y="10" width="520" height="238" rx="22" fill="url(#fp-body)" stroke="#cbd5e1" stroke-width="1.5" filter="url(#fp-shadow)" />
+                    <rect x="16" y="16" width="508" height="226" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.72" stroke-width="1.2" />
+
+                    <!-- Top-Left 8-LED Brow (15..22) + Rotating Hue Corona -->
+                    <g id="hue-wrap-brow-l" mask="url(#mask-brow-l)" style="opacity: var(--hue-l-op)">
+                      <g transform="translate(113, 43)"><g id="wheel-brow-l" class="hue-wheel-spin" filter="url(#fp-wheel-blur)"></g></g>
+                    </g>
+                    <rect x="28" y="29" width="170" height="28" rx="11" fill="#0f172a" fill-opacity="0.16" />
+                    <g id="svg-leds-brow-l"></g>
+
+                    <!-- Top-Center SSD1306 Bezel -->
+                    <rect x="226" y="22" width="88" height="44" rx="4" fill="#040a14" stroke="#334155" stroke-width="1.8" />
+
+                    <!-- Top-Right 8-LED Brow (7..14) + Rotating Hue Corona -->
+                    <g id="hue-wrap-brow-r" mask="url(#mask-brow-r)" style="opacity: var(--hue-r-op)">
+                      <g transform="translate(427, 43)"><g id="wheel-brow-r" class="hue-wheel-spin" filter="url(#fp-wheel-blur)"></g></g>
+                    </g>
+                    <rect x="342" y="29" width="170" height="28" rx="11" fill="#0f172a" fill-opacity="0.16" />
+                    <g id="svg-leds-brow-r"></g>
+
+                    <!-- Protruding White Camera Barrel (Bottom-Left) -->
+                    <circle cx="94" cy="170" r="54" fill="url(#fp-barrel-flange)" stroke="#cbd5e1" stroke-width="1.2" />
+                    <circle cx="94" cy="170" r="42" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2" />
+                    <circle cx="94" cy="170" r="33" fill="#1e293b" stroke="#475569" stroke-width="1.2" />
+                    <circle cx="94" cy="170" r="26" fill="#0f172a" />
+                    <circle cx="94" cy="170" r="20" fill="url(#fp-lens)" stroke="#475569" stroke-width="1.4" />
+                    <path d="M83 161 A13 13 0 0 1 100 156" fill="none" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="2.1" stroke-linecap="round" />
+                    <circle cx="88" cy="164" r="4" fill="#38bdf8" fill-opacity="0.22" />
+
+                    <!-- Vertical IMX500 AI Camera PCB (Center) -->
+                    <rect x="244" y="130" width="52" height="80" rx="5" fill="#0b1120" stroke="#475569" stroke-width="2" />
+                    <rect x="249" y="135" width="42" height="70" rx="3" fill="#070b14" />
+                    <rect x="259" y="140" width="22" height="2" rx="1" fill="#cbd5e1" fill-opacity="0.45" />
+                    <rect x="257" y="155" width="26" height="26" rx="4" fill="#111827" stroke="#334155" stroke-width="1.2" />
+                    <circle cx="270" cy="168" r="10.5" fill="url(#fp-lens)" stroke="#475569" stroke-width="1.3" />
+                    <circle cx="270" cy="168" r="4" fill="#0ea5e9" fill-opacity="0.28" />
+
+                    <!-- Circular 7-LED Jewel Cup (0..6) + Rotating Hue Corona -->
+                    <g id="hue-wrap-jewel" mask="url(#mask-jewel)" style="opacity: var(--hue-j-op)">
+                      <g transform="translate(427, 170)"><g id="wheel-jewel" class="hue-wheel-spin" filter="url(#fp-wheel-blur)"></g></g>
+                    </g>
+                    <circle cx="427" cy="170" r="52" fill="#0f172a" stroke="#64748b" stroke-width="2.5" />
+                    <circle cx="427" cy="170" r="45" fill="#182234" stroke="#334155" stroke-width="1.2" />
+                    <g id="svg-leds-jewel"></g>
+                  </svg>
+
+                  <canvas id="oled-canvas" width="128" height="64" class="oled-canvas"></canvas>
+                  <div id="faceplate-estop-badge" class="estop-overlay hidden">ACİL DURDURMA</div>
+                </div>
+                <div id="led-inspect-readout" class="led-readout">LED İmleci: 23 piksel aktif durum</div>
+              </div>
+
+              <!-- CLEAN MOOD & COLOR STRIP -->
+              <div class="row-between">
+                <div class="row-wrap">
+                  <button class="btn btn-sm expr-btn" data-emotion="neutral" type="button">Normal</button>
+                  <button class="btn btn-sm expr-btn" data-emotion="joy" type="button">Mutlu</button>
+                  <button class="btn btn-sm expr-btn" data-oled="blink" type="button">Göz Kırp</button>
+                  <button class="btn btn-sm expr-btn" data-emotion="curiosity" type="button">Merak</button>
+                  <button class="btn btn-sm expr-btn" data-oled="cylon" type="button">Cylon Vibe</button>
+                  <button class="btn btn-sm expr-btn" data-emotion="sleepy" type="button">Uyku</button>
+                </div>
+                <div class="row-gap">
+                  <button class="swatch-btn" data-rgb="236,72,153" style="background:#ec4899" type="button" title="Pembe"></button>
+                  <button class="swatch-btn" data-rgb="56,200,255" style="background:#38c8ff" type="button" title="Camgöbeği"></button>
+                  <button class="swatch-btn" data-rgb="52,211,153" style="background:#34d399" type="button" title="Zümrüt"></button>
+                  <button class="swatch-btn" data-rgb="251,191,36" style="background:#fbbf24" type="button" title="Amber"></button>
+                  <input id="led-color-picker" class="color-picker" type="color" value="#38c8ff" title="Özel Renk" />
+                </div>
+              </div>
+
+              <details class="clean-fold">
+                <summary>İfade Modaliteleri &amp; Güç Tüketimi</summary>
+                <div class="row-between">
+                  <div class="row-wrap">
+                    <label class="check-pill"><input type="checkbox" class="mod-chk" value="leds" checked />LED</label>
+                    <label class="check-pill"><input type="checkbox" class="mod-chk" value="oled" checked />OLED</label>
+                    <label class="check-pill"><input type="checkbox" class="mod-chk" value="ears" checked />Kulak</label>
+                    <label class="check-pill"><input type="checkbox" class="mod-chk" value="head" />Baş</label>
+                    <label class="check-pill"><input type="checkbox" class="mod-chk" value="voice" />Ses</label>
+                  </div>
+                  <span class="muted-xs">Tahmini Akım: <strong id="val-ma">-- mA</strong></span>
+                </div>
+              </details>
+            </div>
+
+            <!-- RIGHT 5 COLS: 3 CALM CARDS -->
+            <div class="col-5 stack-md">
+              <div class="card stack-sm">
+                <div class="row-between">
+                  <h2 class="card-title">Denge &amp; Sensörler</h2>
+                  <div class="row-gap">
+                    <span class="pill">Sonar <strong id="val-sonar">-- cm</strong></span>
+                    <span class="pill">Sıcaklık <strong id="val-ds18">--°C</strong></span>
+                  </div>
+                </div>
+                <div class="imu-wrap">
+                  <svg id="imu-svg" viewBox="0 0 120 120" class="imu-dial">
+                    <defs><clipPath id="imu-clip"><circle cx="60" cy="60" r="50" /></clipPath></defs>
+                    <circle cx="60" cy="60" r="52" fill="#06080d" stroke="rgba(255,255,255,0.14)" stroke-width="2" />
+                    <g clip-path="url(#imu-clip)">
+                      <g id="imu-horizon" transform="rotate(0 60 60) translate(0 0)">
+                        <rect x="-20" y="-20" width="160" height="80" fill="rgba(56,200,255,0.18)" />
+                        <rect x="-20" y="60" width="160" height="80" fill="rgba(251,191,36,0.16)" />
+                        <line x1="-10" y1="60" x2="130" y2="60" stroke="#5ea3ff" stroke-width="2" />
+                      </g>
+                    </g>
+                    <line x1="44" y1="60" x2="76" y2="60" stroke="#f1f5f9" stroke-width="2" />
+                    <circle cx="60" cy="60" r="3" fill="#5ea3ff" />
+                  </svg>
+                  <div class="stack-sm grow">
+                    <div>
+                      <div class="metric-row"><span>Pan / Tilt</span><strong id="val-pantilt">veri yok</strong></div>
+                      <div class="bar-track"><div id="bar-pantilt" class="bar-fill bg-primary" style="width:0%"></div></div>
+                    </div>
+                    <div>
+                      <div class="metric-row"><span>Kulaklar (Sol/Sağ)</span><strong id="val-ears">veri yok</strong></div>
+                      <div class="bar-track"><div id="bar-ears" class="bar-fill bg-cyan" style="width:0%"></div></div>
+                    </div>
+                    <div>
+                      <div class="metric-row"><span>Pitch / Roll</span><strong id="val-imu">veri yok</strong></div>
+                      <div class="bar-track"><div id="bar-imu" class="bar-fill bg-warn" style="width:50%"></div></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card stack-sm">
+                <div class="row-between">
+                  <h2 class="card-title">Hızlı Komut &amp; Persona</h2>
+                  <button id="btn-owner-follow" class="btn btn-sm" type="button">Sahip Takibi: Kapalı</button>
+                </div>
+                <div class="grid-3">
+                  <button class="btn hw-btn" data-hw="stand" type="button">Dikil</button>
+                  <button class="btn hw-btn" data-hw="sit" type="button">Otur</button>
+                  <button class="btn hw-btn" data-hw="home" type="button">Home Sıfırla</button>
+                </div>
+                <div class="grid-12">
+                  <select id="sel-persona" class="input col-8">
+                    <option value="assistant">Persona: Yükleniyor...</option>
+                  </select>
+                  <select id="sel-lang" class="input col-4">
+                    <option value="tr">TR</option>
+                    <option value="en">EN</option>
+                    <option value="follow_user">Oto</option>
+                  </select>
+                </div>
+                <details class="clean-fold">
+                  <summary>Kalibrasyon, Koruma &amp; RFID</summary>
+                  <div class="stack-sm">
+                    <div class="grid-3">
+                      <button class="btn btn-sm hw-btn" data-hw="calibrate" type="button">Kalibre Et</button>
+                      <button class="btn btn-sm hw-btn" data-hw="imu_cal" type="button">IMU Kalibre</button>
+                      <button class="btn btn-sm hw-btn" data-hw="rfid_last" type="button">RFID Oku</button>
+                    </div>
+                    <div class="grid-2">
+                      <button id="btn-avoid-toggle" class="btn btn-sm" type="button">Engel Kaçınma: --</button>
+                      <button id="btn-live-toggle" class="btn btn-sm" type="button">Baş Canlılığı: --</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div class="card stack-sm">
+                <div class="row-between">
+                  <h2 class="card-title">İç Durum &amp; Komut</h2>
+                  <div class="row-gap">
+                    <button class="btn btn-sm prof-btn btn-primary" data-prof="fast" type="button">Hızlı</button>
+                    <button class="btn btn-sm prof-btn" data-prof="normal" type="button">Dengeli</button>
+                    <button class="btn btn-sm prof-btn" data-prof="thorough" type="button">Derin</button>
+                  </div>
+                </div>
+                <div class="grid-3">
+                  <div class="card-subtle">
+                    <div class="metric-row"><span>Merak</span><strong id="val-need-curiosity">--%</strong></div>
+                    <div class="bar-track"><div id="bar-need-curiosity" class="bar-fill bg-primary" style="width:0%"></div></div>
+                  </div>
+                  <div class="card-subtle">
+                    <div class="metric-row"><span>Sosyal</span><strong id="val-need-social">--%</strong></div>
+                    <div class="bar-track"><div id="bar-need-social" class="bar-fill bg-cyan" style="width:0%"></div></div>
+                  </div>
+                  <div class="card-subtle">
+                    <div class="metric-row"><span>Enerji</span><strong id="val-need-energy">--%</strong></div>
+                    <div class="bar-track"><div id="bar-need-energy" class="bar-fill bg-success" style="width:0%"></div></div>
+                  </div>
+                </div>
+                <form id="quick-chat-form" class="row-gap">
+                  <input id="quick-chat-input" class="input grow" type="text" placeholder="Robota komut veya soru yaz..." />
+                  <button class="btn btn-primary" type="submit">Gönder</button>
+                </form>
+                <div id="quick-chat-reply" class="chat-reply hidden"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================================================= -->
+        <!-- VIEW 2: KAMERA & EKRAN                                  -->
+        <!-- ======================================================= -->
+        <section id="view-vision" class="view-section hidden">
+          <div class="grid-12">
+            <div class="card col-7 stack-md">
+              <div class="card-head" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">Kamera Vizörü &amp; VLM Analizi</h2>
+                  <p class="card-desc">MJPEG akışı yalnızca bu sayfa açıkken çalışır</p>
+                </div>
+                <div class="row-gap">
+                  <button id="btn-cam-stream" class="btn btn-sm btn-primary" type="button">Akış: Açık</button>
+                  <button id="btn-cam-start" class="btn btn-sm" type="button">Başlat</button>
+                  <button id="btn-cam-stop" class="btn btn-sm" type="button">Durdur</button>
+                  <button id="btn-cam-snap" class="btn btn-sm" type="button">Kare Al</button>
+                </div>
+              </div>
+
+              <div class="media-frame">
+                <img id="cam-stream-img" alt="Kamera Görüntüsü" class="media-img" />
+                <div id="cam-offline-overlay" class="media-placeholder">Kamera akışı bekliyor...</div>
+              </div>
+
+              <form id="vlm-ask-form" class="row-gap">
+                <input id="vlm-ask-input" class="input grow" type="text" placeholder="Kameradaki sahneyi VLM'e sor..." />
+                <button class="btn btn-primary" type="submit">Sor</button>
+                <button id="btn-vlm-analyze" class="btn" type="button">Analiz Et</button>
+                <button id="btn-vlm-ocr" class="btn" type="button">OCR</button>
+              </form>
+              <div id="vlm-answer-box" class="chat-reply">VLM yanıtı veya tespitler burada gösterilir.</div>
+
+              <details class="clean-fold">
+                <summary>IMX500 Hedef Takibi &amp; Yüz Kaydı</summary>
+                <div class="stack-sm">
+                  <div class="grid-12">
+                    <input id="track-label-input" class="input col-4" type="text" value="person" placeholder="Etiket (person)" />
+                    <select id="track-strategy-select" class="input col-4">
+                      <option value="largest">En Büyük</option>
+                      <option value="center">Merkeze Yakın</option>
+                      <option value="confidence">Yüksek Güven</option>
+                    </select>
+                    <button id="btn-track-select" class="btn col-4" type="button">Takibi Ayarla</button>
+                  </div>
+                  <div class="row-gap">
+                    <input id="vlm-person-input" class="input grow" type="text" placeholder="Kişi adı..." />
+                    <button id="btn-vlm-focus" class="btn" type="button">Kişiye Odaklan</button>
+                    <button id="btn-vlm-face-reg" class="btn" type="button">Yüz Kaydet</button>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="card col-5 stack-md">
+              <div class="card-head" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">1280×720 Ekran &amp; ComfyUI</h2>
+                  <p class="card-desc">PC yan sunucusundan yüksek kaliteli görsel üret</p>
+                </div>
+                <div class="row-gap">
+                  <span id="display-job-badge" class="pill">Hazır</span>
+                  <button id="btn-display-clear" class="btn btn-sm" type="button">Temizle</button>
+                </div>
+              </div>
+
+              <div class="media-frame media-frame-16x9">
+                <img id="display-current-img" alt="Mevcut Ekran Görseli" class="media-img hidden" />
+                <div id="display-empty-msg" class="media-placeholder">Ekranda aktif görsel yok</div>
+              </div>
+
+              <form id="display-gen-form" class="stack-sm">
+                <input id="disp-prompt" class="input" type="text" placeholder="Üretilecek görsel açıklaması..." required />
+                <div class="grid-12">
+                  <select id="disp-aspect" class="input col-4">
+                    <option value="16:9">16:9</option>
+                    <option value="1:1">1:1</option>
+                    <option value="4:3">4:3</option>
+                    <option value="9:16">9:16</option>
+                  </select>
+                  <input id="disp-style" class="input col-4" type="text" value="cinematic" placeholder="Stil" />
+                  <label class="check-pill col-4"><input id="disp-enhance" type="checkbox" checked />İyileştir</label>
+                </div>
+                <div class="row-between">
+                  <button id="btn-disp-cancel" class="btn btn-sm" type="button">İşi İptal Et</button>
+                  <button class="btn btn-primary" type="submit">Üret &amp; Göster</button>
+                </div>
+              </form>
+
+              <div>
+                <span class="field-label">Galeri (göstermek için tıkla)</span>
+                <div id="display-gallery-grid" class="gallery-grid"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================================================= -->
+        <!-- VIEW 3: HAREKET & IŞIK (3 CLEAN SEGMENTED SUB-VIEWS)    -->
+        <!-- ======================================================= -->
+        <section id="view-hardware" class="view-section hidden">
+          <div class="seg-bar" role="tablist">
+            <button class="seg-btn is-active" data-sub="hardware" data-panel="hw-teleop" type="button">Baş, Kulaklar &amp; Şasi</button>
+            <button class="seg-btn" data-sub="hardware" data-panel="hw-lights" type="button">NeoPixel &amp; OLED</button>
+            <button class="seg-btn" data-sub="hardware" data-panel="hw-io" type="button">LCD 20×4, IR &amp; Aksesuar</button>
+          </div>
+
+          <!-- SUB: HEAD, EARS, DRIVE -->
+          <div id="sub-hw-teleop" class="sub-panel grid-12">
+            <div class="card col-7 stack-md">
+              <div class="card-head" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">Baş Pan / Tilt Kontrolü</h2>
+                  <p class="card-desc">XY alanına dokunarak veya sürükleyerek anlık yönlendir</p>
+                </div>
+                <button id="btn-head-center" class="btn btn-sm" type="button">Merkezle (90° / 90°)</button>
+              </div>
+              <div class="row-gap" style="gap:20px; align-items:center;">
+                <div id="xy-pad" class="xy-pad">
+                  <div id="xy-dot" class="xy-dot"></div>
+                  <span class="xy-label">PAN / TILT</span>
+                </div>
+                <div class="stack-sm grow">
+                  <div>
+                    <div class="metric-row"><span>Yatay (Pan)</span><strong id="lbl-pan">90°</strong></div>
+                    <input id="rng-pan" class="input" type="range" min="25" max="155" value="90" style="padding:0;border:none;background:transparent" />
+                  </div>
+                  <div>
+                    <div class="metric-row"><span>Dikey (Tilt)</span><strong id="lbl-tilt">90°</strong></div>
+                    <input id="rng-tilt" class="input" type="range" min="55" max="125" value="90" style="padding:0;border:none;background:transparent" />
+                  </div>
+                </div>
+              </div>
+              <details class="clean-fold">
+                <summary>Motor Tahrik &amp; PID Kilidi</summary>
+                <div class="row-gap">
+                  <input id="drive-val" class="input grow" type="number" value="0" min="-255" max="255" placeholder="Tahrik hızı (-255..255)" />
+                  <button id="btn-drive-send" class="btn" type="button">Tahrik Gönder</button>
+                  <button id="btn-pid-clear" class="btn" type="button">PID Stall Temizle</button>
+                </div>
+              </details>
+            </div>
+
+            <div class="card col-5 stack-md">
+              <h2 class="card-title">Kulak Servoları &amp; Jestler</h2>
+              <div class="stack-sm">
+                <div>
+                  <div class="metric-row"><span>Sol Kulak</span><strong id="lbl-ear-l">70°</strong></div>
+                  <input id="rng-ear-l" type="range" min="20" max="130" value="70" style="width:100%" />
+                </div>
+                <div>
+                  <div class="metric-row"><span>Sağ Kulak</span><strong id="lbl-ear-r">70°</strong></div>
+                  <input id="rng-ear-r" type="range" min="20" max="130" value="70" style="width:100%" />
+                </div>
+              </div>
+              <div class="grid-2">
+                <button class="btn ear-gest-btn" data-gest="wakeword" type="button">Uyanma (Wake)</button>
+                <button class="btn ear-gest-btn" data-gest="sound" type="button">Ses Refleksi</button>
+                <button class="btn ear-gest-btn" data-gest="vigilance" type="button">Dikkat</button>
+                <button class="btn ear-gest-btn" data-gest="relax" type="button">Rahat</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB: NEOPIXEL & OLED -->
+          <div id="sub-hw-lights" class="sub-panel grid-12 hidden">
+            <div class="card col-6 stack-md">
+              <h2 class="card-title">23-LED NeoPixel &amp; Companion</h2>
+              <div>
+                <label class="field-label" for="neo-seg-select">Hedef Bölge</label>
+                <select id="neo-seg-select" class="input">
+                  <option value="">Tümü (0..22)</option>
+                  <option value="jewel">Jewel Daire (0..6)</option>
+                  <option value="stick_left">Çubuk 1 · 7..14 (stick_left)</option>
+                  <option value="stick_right">Çubuk 2 · 15..22 (stick_right)</option>
+                </select>
+              </div>
+              <div class="row-gap">
+                <input id="neo-fill-color" class="color-picker" type="color" value="#ec4899" />
+                <button id="btn-neo-fill" class="btn btn-primary grow" type="button">Rengi Uygula</button>
+                <button id="btn-neo-clear" class="btn" type="button">Söndür</button>
+              </div>
+              <div class="row-gap">
+                <select id="neo-anim-select" class="input grow"></select>
+                <button id="btn-neo-anim-run" class="btn" type="button">Animasyon Çalıştır</button>
+              </div>
+              <div>
+                <span class="field-label">Companion Modu</span>
+                <div class="grid-3">
+                  <button class="btn btn-sm comp-btn" data-comp="off" type="button">Kapalı</button>
+                  <button class="btn btn-sm comp-btn" data-comp="listen" type="button">Dinleme</button>
+                  <button class="btn btn-sm comp-btn" data-comp="thinking" type="button">Düşünme</button>
+                  <button class="btn btn-sm comp-btn" data-comp="eye" type="button">Göz</button>
+                  <button class="btn btn-sm comp-btn" data-comp="wake_spin" type="button">Spin</button>
+                  <button class="btn btn-sm comp-btn" data-comp="wake_chase" type="button">Chase</button>
+                </div>
+              </div>
+              <div class="row-gap">
+                <select id="neo-preset-select" class="input grow"><option value="">Preset seç...</option></select>
+                <button id="btn-neo-preset-apply" class="btn" type="button">Preset Uygula</button>
+              </div>
+            </div>
+
+            <div class="card col-6 stack-md">
+              <h2 class="card-title">SSD1306 OLED Yüz &amp; Altyazı</h2>
+              <div class="grid-12">
+                <select id="oled-mode-select" class="input col-5">
+                  <option value="bitmap">Bitmap</option>
+                  <option value="animation">Animasyon</option>
+                  <option value="gesture">Jest</option>
+                  <option value="vibe">Vibe</option>
+                  <option value="logo">Logo</option>
+                </select>
+                <input id="oled-name-input" class="input col-4" type="text" list="oled-names-list" value="happy" placeholder="happy, blink, cylon..." />
+                <button id="btn-oled-apply" class="btn btn-primary col-3" type="button">Uygula</button>
+              </div>
+              <datalist id="oled-names-list">
+                <option value="normal" />
+                <option value="happy" />
+                <option value="attentive" />
+                <option value="sleepy" />
+                <option value="cool" />
+                <option value="kawaii" />
+                <option value="blink" />
+                <option value="wink" />
+                <option value="cylon" />
+                <option value="matrix" />
+                <option value="campfire" />
+                <option value="zen" />
+              </datalist>
+              <div class="row-gap">
+                <input id="oled-stt-input" class="input grow" type="text" placeholder="OLED ekrana geçici altyazı yaz..." />
+                <button id="btn-oled-stt" class="btn" type="button">Yaz</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB: LCD 20x4, IR, LASERS, BUZZER -->
+          <div id="sub-hw-io" class="sub-panel grid-12 hidden">
+            <div class="card col-6 stack-md">
+              <div class="row-between">
+                <h2 class="card-title">ESP32-S3 LCD 20×4 Ekran</h2>
+                <button id="btn-lcd-restore" class="btn btn-sm" type="button">Ekranı Geri Yükle</button>
+              </div>
+              <div class="hw-lcd-box">
+                <input id="lcd-l1" class="hw-lcd-input" maxlength="20" placeholder="Satır 1 (20 krk)" />
+                <input id="lcd-l2" class="hw-lcd-input" maxlength="20" placeholder="Satır 2" />
+                <input id="lcd-l3" class="hw-lcd-input" maxlength="20" placeholder="Satır 3" />
+              </div>
+              <button id="btn-lcd-send" class="btn btn-primary" type="button">LCD Overlay Gönder</button>
+            </div>
+
+            <div class="card col-6 stack-md">
+              <h2 class="card-title">Sanal IR, Lazerler &amp; Donanım Sesi</h2>
+              <div class="grid-4">
+                <button class="btn btn-sm ir-btn" data-ir="UP" type="button">UP</button>
+                <button class="btn btn-sm ir-btn" data-ir="OK" type="button">OK</button>
+                <button class="btn btn-sm ir-btn" data-ir="DOWN" type="button">DOWN</button>
+                <button class="btn btn-sm ir-btn" data-ir="BACK" type="button">BACK</button>
+                <button class="btn btn-sm ir-btn" data-ir="LEFT" type="button">LEFT</button>
+                <button class="btn btn-sm ir-btn" data-ir="MENU" type="button">MENU</button>
+                <button class="btn btn-sm ir-btn" data-ir="RIGHT" type="button">RIGHT</button>
+                <button class="btn btn-sm hw-btn" data-hw="temp_read" type="button">Sıcaklık</button>
+              </div>
+              <div class="row-gap">
+                <input id="lcd-menu-input" class="input grow" value="home" placeholder="Menü (home, imu, pid, status)" />
+                <button id="btn-menu-goto" class="btn" type="button">Menüye Git</button>
+              </div>
+              <div class="grid-4">
+                <button id="btn-laser-1" class="btn btn-sm" type="button">Lazer 1</button>
+                <button id="btn-laser-2" class="btn btn-sm" type="button">Lazer 2</button>
+                <button id="btn-laser-both" class="btn btn-sm" type="button">İkisi</button>
+                <button id="btn-laser-off" class="btn btn-sm" type="button">Kapat</button>
+              </div>
+              <div class="row-gap">
+                <select id="sel-cute-sound" class="input grow">
+                  <option value="happy">Cute: Happy</option>
+                  <option value="curious">Cute: Curious</option>
+                  <option value="alert">Cute: Alert</option>
+                  <option value="sleepy">Cute: Sleepy</option>
+                  <option value="sad">Cute: Sad</option>
+                </select>
+                <button id="btn-play-cute" class="btn" type="button">Çal</button>
+                <button id="btn-beep" class="btn" type="button">Buzzer</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================================================= -->
+        <!-- VIEW 4: SES, HARİTA & HAFIZA                            -->
+        <!-- ======================================================= -->
+        <section id="view-social" class="view-section hidden">
+          <div class="seg-bar" role="tablist">
+            <button class="seg-btn is-active" data-sub="social" data-panel="soc-audio" type="button">Ses &amp; Konuşma</button>
+            <button class="seg-btn" data-sub="social" data-panel="soc-map" type="button">Harita &amp; Navigasyon</button>
+            <button class="seg-btn" data-sub="social" data-panel="soc-memory" type="button">Kişiler, Hafıza &amp; Persona</button>
+          </div>
+
+          <!-- SUB: AUDIO -->
+          <div id="sub-soc-audio" class="sub-panel grid-12">
+            <div class="card col-6 stack-md">
+              <div class="row-between">
+                <h2 class="card-title">Konuşma Sentezi (TTS)</h2>
+                <span id="tts-health-badge" class="pill">TTS: --</span>
+              </div>
+              <form id="tts-form" class="stack-sm">
+                <textarea id="tts-text" class="input" rows="3" placeholder="SentryBOT'un söylemesini istediğiniz cümle..."></textarea>
+                <div class="grid-12">
+                  <select id="tts-lang" class="input col-4">
+                    <option value="tr">Türkçe</option>
+                    <option value="en">İngilizce</option>
+                  </select>
+                  <select id="tts-tone" class="input col-4">
+                    <option value="neutral">Doğal</option>
+                    <option value="happy">Neşeli</option>
+                    <option value="curious">Meraklı</option>
+                    <option value="calm">Sakin</option>
+                  </select>
+                  <button class="btn btn-primary col-4" type="submit">Konuş</button>
+                </div>
+              </form>
+              <div class="row-gap">
+                <button id="btn-speak-stop" class="btn btn-sm" type="button">Konuşmayı Durdur</button>
+                <button id="btn-speech-interrupt" class="btn btn-sm" type="button">Arbiteri Kes</button>
+              </div>
+              <div>
+                <span class="field-label">Kayıtlı Ses Profilleri</span>
+                <div id="speaker-profiles-list" class="stack-sm muted-xs">Henüz profil yok.</div>
+              </div>
+            </div>
+
+            <div class="card col-6 stack-md">
+              <h2 class="card-title">Mikrofon, Wakeword &amp; DOA</h2>
+              <div class="row-gap" style="gap:20px; align-items:center;">
+                <svg id="doa-svg" viewBox="0 0 140 140" class="doa-compass">
+                  <circle cx="70" cy="70" r="58" fill="#06080d" stroke="rgba(255,255,255,0.12)" stroke-width="2" />
+                  <circle cx="70" cy="70" r="40" fill="none" stroke="rgba(255,255,255,0.06)" stroke-dasharray="4 4" />
+                  <g id="doa-needle" transform="rotate(0 70 70)">
+                    <polygon points="70,18 64,62 76,62" fill="#38c8ff" />
+                  </g>
+                  <circle cx="70" cy="70" r="7" fill="#5ea3ff" />
+                </svg>
+                <div class="stack-sm grow">
+                  <div class="kv-row"><span>STT Durumu</span><strong id="val-stt-state">--</strong></div>
+                  <div class="kv-row"><span>Ses Yönü (DOA)</span><strong id="val-doa-angle">--°</strong></div>
+                  <div class="kv-row"><span>Wakeword</span><strong id="val-wake-state">--</strong></div>
+                  <div class="kv-row"><span>Aktif Kimlik</span><strong id="val-active-spk">--</strong></div>
+                </div>
+              </div>
+              <div class="grid-3">
+                <button id="btn-stt-start" class="btn btn-sm" type="button">Dinle Başlat</button>
+                <button id="btn-wake-start" class="btn btn-sm" type="button">Wakeword Aç</button>
+                <button id="btn-doa-track-start" class="btn btn-sm" type="button">DOA Takip Aç</button>
+                <button id="btn-stt-stop" class="btn btn-sm" type="button">Dinle Durdur</button>
+                <button id="btn-wake-stop" class="btn btn-sm" type="button">Wakeword Kapat</button>
+                <button id="btn-doa-track-stop" class="btn btn-sm" type="button">DOA Kapat</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB: TOPOMAP & NAVIGATION -->
+          <div id="sub-soc-map" class="sub-panel grid-12 hidden">
+            <div class="card col-7 stack-md">
+              <div class="row-between">
+                <h2 class="card-title">Topolojik Harita &amp; Konumlar</h2>
+                <span id="nav-state-badge" class="pill">Navigasyon: --</span>
+              </div>
+              <svg id="topomap-svg" viewBox="0 0 520 260" class="topomap-svg"></svg>
+              <div id="places-list" class="row-wrap"></div>
+            </div>
+            <div class="card col-5 stack-md">
+              <h2 class="card-title">Konum Öğrenme &amp; Rota</h2>
+              <input id="nav-place-name" class="input" type="text" placeholder="Konum adı (ör. mutfak)" />
+              <div class="grid-2">
+                <button id="btn-place-learn" class="btn" type="button">Güvenli Konum Öğren</button>
+                <button id="btn-topomap-learn" class="btn" type="button">TopoMap Ekle</button>
+                <button id="btn-nav-goal" class="btn btn-primary" type="button">Hedefe Git</button>
+                <button id="btn-rest-corner" class="btn" type="button">Dinlenme Köşesi</button>
+              </div>
+              <details class="clean-fold">
+                <summary>SLAM Rota Hesapla</summary>
+                <div class="stack-sm">
+                  <div class="row-gap">
+                    <input id="slam-dest-input" class="input grow" type="text" placeholder="Hedef düğüm..." />
+                    <button id="btn-slam-path" class="btn" type="button">Hesapla</button>
+                  </div>
+                  <div id="slam-path-out" class="chat-reply">Rota sonucu...</div>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- SUB: MEMORY & PERSONA -->
+          <div id="sub-soc-memory" class="sub-panel grid-12 hidden">
+            <div class="card col-7 stack-md">
+              <div class="row-between">
+                <h2 class="card-title">Kişiler &amp; Sosyal Hafıza</h2>
+                <div class="row-gap">
+                  <button id="btn-owner-learn" class="btn btn-sm" type="button">Sahibi Öğret</button>
+                  <button id="btn-owner-identify" class="btn btn-sm" type="button">Sahibi Doğrula</button>
+                </div>
+              </div>
+              <div id="owner-summary-box" class="kv-row">Sahip bilgisi yükleniyor...</div>
+              <div id="persons-cards" class="person-grid"></div>
+              <div class="row-gap">
+                <input id="mem-search-input" class="input grow" type="text" placeholder="Dünya hafızasında ara..." />
+                <button id="btn-mem-search" class="btn btn-primary" type="button">Ara</button>
+              </div>
+              <div id="mem-search-results" class="chat-reply hidden"></div>
+            </div>
+
+            <div class="card col-5 stack-md">
+              <h2 class="card-title">Aktif Persona &amp; Yeni Oluştur</h2>
+              <div id="persona-summary-cards" class="stack-sm"></div>
+              <details class="clean-fold">
+                <summary>+ Yeni Dinamik Persona Oluştur</summary>
+                <form id="persona-create-form" class="stack-sm">
+                  <input id="p-create-name" class="input" type="text" placeholder="Persona adı (ör. mentor_tr)" required />
+                  <textarea id="p-create-inst" class="input" rows="3" placeholder="Karakter ve davranış talimatı..." required></textarea>
+                  <input id="p-create-urls" class="input" type="text" placeholder="Opsiyonel RAG URL listesi (virgüllü)" />
+                  <button class="btn btn-primary" type="submit">Oluştur &amp; Kaydet</button>
+                </form>
+              </details>
+            </div>
+          </div>
+        </section>
+
+        <!-- ======================================================= -->
+        <!-- VIEW 5: SİSTEM & BAKIM                                  -->
+        <!-- ======================================================= -->
+        <section id="view-system" class="view-section hidden">
+          <div class="seg-bar" role="tablist">
+            <button class="seg-btn is-active" data-sub="system" data-panel="sys-overview" type="button">Donanım &amp; Otonomi</button>
+            <button class="seg-btn" data-sub="system" data-panel="sys-diag" type="button">Tanılama &amp; Zamanlayıcı</button>
+            <button class="seg-btn" data-sub="system" data-panel="sys-logs" type="button">Canlı Loglar</button>
+          </div>
+
+          <!-- SUB: OVERVIEW -->
+          <div id="sub-sys-overview" class="sub-panel stack-md">
+            <div id="sys-kpi-grid" class="grid-4"></div>
+            <div class="grid-12">
+              <div class="card col-6 stack-sm">
+                <h2 class="card-title">Otonomi Motoru &amp; Watchdog</h2>
+                <div class="row-wrap">
+                  <button id="btn-auto-start" class="btn btn-primary" type="button">Otonomi Başlat</button>
+                  <button id="btn-auto-stop" class="btn" type="button">Durdur</button>
+                  <button id="btn-auto-tick" class="btn" type="button">Goal Tick</button>
+                  <button id="btn-wd-reset" class="btn" type="button">Watchdog Sıfırla</button>
+                </div>
+              </div>
+              <div class="card col-6 stack-sm">
+                <h2 class="card-title">Hedefler &amp; Arbiterler</h2>
+                <div id="goals-arbiters-summary" class="stack-sm muted-xs">Durum yükleniyor...</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB: DIAGNOSTICS & SCHEDULER -->
+          <div id="sub-sys-diag" class="sub-panel grid-12 hidden">
+            <div class="card col-7 stack-md">
+              <div class="row-between">
+                <h2 class="card-title">Sistem Tanılama</h2>
+                <button id="btn-diag-run" class="btn btn-primary" type="button">Tam Tanılama Çalıştır</button>
+              </div>
+              <div id="diag-pills-grid" class="status-pill-grid">
+                <span class="muted-xs">Henüz çalıştırılmadı.</span>
+              </div>
+            </div>
+            <div class="card col-5 stack-md">
+              <h2 class="card-title">Zamanlayıcı Görevleri</h2>
+              <div id="scheduler-jobs-list" class="stack-sm"></div>
+            </div>
+          </div>
+
+          <!-- SUB: LIVE LOGS -->
+          <div id="sub-sys-logs" class="sub-panel card stack-sm hidden">
+            <div class="row-between">
+              <h2 class="card-title">Canlı Olay &amp; Sistem Akışı</h2>
+              <select id="log-channel-filter" class="input input-compact">
+                <option value="ALL">Kanal: Tümü</option>
+                <option value="CORE">CORE</option>
+                <option value="AI">AI</option>
+                <option value="VISION">VISION</option>
+                <option value="AUDIO">AUDIO</option>
+                <option value="TTS">TTS</option>
+                <option value="FACE">FACE</option>
+                <option value="MOVE">MOVE</option>
+                <option value="MEMORY">MEMORY</option>
+              </select>
+            </div>
+            <div id="live-logs-box" class="log-stream"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="./faceplate.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

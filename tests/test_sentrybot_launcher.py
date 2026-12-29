@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -105,3 +106,34 @@ def test_launcher_preserves_nonzero_system_exit_and_no_delay(monkeypatch):
     with pytest.raises(SystemExit) as exc_info:
         sentrybot.main(["--help"])
     assert exc_info.value.code == 0
+
+
+def test_a_robot_that_still_runs_is_named_instead_of_failing_later(monkeypatch):
+    """A robot left behind held the port, and the new one ended with "address already in use"."""
+    import socket
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        monkeypatch.setenv("SENTRYBOT_PORT", str(other.getsockname()[1]))
+        monkeypatch.setattr(sentrybot.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(sentrybot, "_command", lambda *_: SimpleNamespace(stdout="547\n"))
+        assert "kill 547" in sentrybot._robot_already_running()
+        monkeypatch.setattr(sentrybot, "_command", lambda *_: SimpleNamespace(stdout=""))
+        assert "başka bir program" in sentrybot._robot_already_running()
+    end = time.monotonic() + 3.0  # WSL still answers for a port that was open for a moment only
+    while sentrybot._robot_already_running() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert sentrybot._robot_already_running() == ""
+
+    monkeypatch.setattr(sentrybot, "_robot_already_running", lambda: "it runs")
+    monkeypatch.setattr(sentrybot, "_configure_logging", lambda: pytest.fail("these are the logs of the running robot"))
+    assert sentrybot.main([]) == 2
+
+
+@pytest.mark.parametrize("port", [8080, 18080])
+def test_no_test_reaches_a_robot_that_runs_meanwhile(port):
+    import socket
+
+    with pytest.raises(ConnectionRefusedError, match="do not talk to a real robot"):
+        socket.create_connection(("127.0.0.1", port), timeout=1)

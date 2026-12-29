@@ -7,6 +7,7 @@ import importlib.util
 import logging
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -134,6 +135,24 @@ def _preflight_failures(config: dict[str, Any], profile: str | None = None) -> l
     return failures
 
 
+def _robot_already_running() -> str:
+    """What to tell the user when the robot's port is taken, "" when it is free.
+
+    A robot that was left behind makes the new one fail after a minute with "address already in use".
+    """
+    from modules.gateway.config_loader import load_config
+
+    port = int(load_config()["server"]["port"])
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", port)) != 0:
+            return ""
+    found = _command(["pgrep", "-f", "scripts/run_robot.py"], 2.0).stdout.split() if shutil.which("pgrep") else []
+    if not found:
+        return f"SentryBOT açılamadı: {port} kapısını başka bir program kullanıyor."
+    return f"SentryBOT zaten çalışıyor. Önce onu kapat, sonra yeniden başlat:\n\n    kill {' '.join(found)}\n"
+
+
 def _parse_bluetooth_devices(stdout: str) -> list[tuple[str, str]]:
     devices: list[tuple[str, str]] = []
     for line in stdout.splitlines():
@@ -244,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     os.environ["SENTRYBOT_PROFILE"] = effective_profile
 
+    already_running = "" if args.no_run else _robot_already_running()
+    if already_running:  # said before the log files are opened: they belong to the robot that runs
+        print(already_running, file=sys.stderr)
+        return 2
     _configure_logging()
     config = _load_startup_config()
     if not args.no_run:

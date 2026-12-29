@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 pytest.importorskip("textual")
@@ -11,11 +13,8 @@ from rich.text import Text
 from modules.runtime_console.services.async_log_streamer import parse_log_line, format_log_entry_to_rich
 from modules.runtime_console.services.async_robot_manager import AsyncRobotManager
 from modules.runtime_console.services.async_gateway_probe import AsyncGatewayProbe
-from modules.runtime_console.tui_app import SentryBotApp
-from modules.runtime_console.widgets.tab_main import TabMain
+from modules.runtime_console.tui_app import SentryBotApp, _detect_profile
 from modules.runtime_console.widgets.tab_config import TabConfig
-from modules.runtime_console.widgets.tab_telemetry import TabTelemetry
-from modules.runtime_console.widgets.tab_controls import TabControls
 
 
 def test_parse_log_line_levels() -> None:
@@ -51,6 +50,59 @@ def test_async_robot_manager_init(tmp_path: Path) -> None:
     asyncio.run(_test())
 
 
+def test_a_robot_that_was_told_to_turn_off_is_told_from_one_that_was_stopped_or_fell(tmp_path: Path) -> None:
+    def left(code: str, *, stopped_here: bool = False) -> bool:
+        runner = tmp_path / "scripts" / "run_robot.py"
+        runner.parent.mkdir(exist_ok=True)
+        runner.write_text(code, encoding="utf-8")
+
+        async def _test() -> bool:
+            robot = AsyncRobotManager(tmp_path)
+            await robot.start()
+            if stopped_here:
+                await robot.stop()
+            robot.process.wait(20)
+            return robot.turned_itself_off
+
+        return asyncio.run(_test())
+
+    assert left("")
+    assert not left("raise SystemExit(1)")  # a crash stays on the screen
+    assert not left("import time; time.sleep(30)", stopped_here=True)
+
+
+@pytest.mark.parametrize("closes_after, killed", [(3, False), (None, True)])
+def test_the_robot_gets_time_to_close(tmp_path: Path, closes_after, killed) -> None:
+    """It was ended by force after three seconds, in the middle of saving its things, and called a crash."""
+
+    class Process:
+        looks, signals, code = 0, 0, None
+
+        def poll(self):
+            self.looks += 1
+            if closes_after is not None and self.signals and self.looks > closes_after:
+                self.code = -2  # as a program that was interrupted
+            return self.code
+
+        def send_signal(self, _signal=None):
+            self.signals += 1
+
+        terminate = send_signal
+
+        def kill(self):
+            self.code = -9
+
+    async def _test() -> None:
+        robot = AsyncRobotManager(tmp_path, closes_within_s=0.6)
+        robot.process = Process()
+        await asyncio.gather(robot.stop(), robot.stop())
+        assert robot.process.signals == 1  # a second signal makes it fall
+        assert robot.had_to_kill is killed and not robot.closing and not robot.turned_itself_off
+        assert robot.check_liveness() == "STOPPED"
+
+    asyncio.run(_test())
+
+
 def test_async_gateway_probe_offline() -> None:
     async def _test() -> None:
         probe = AsyncGatewayProbe("http://127.0.0.1:59999")
@@ -65,15 +117,21 @@ def test_sentrybot_app_instance(tmp_path: Path) -> None:
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "run_robot.py").write_text("", encoding="utf-8")
     app = SentryBotApp(root=tmp_path, run_robot=False, profile="pc-test")
-    assert app.TITLE == "SentryBOT Control Center"
+    assert app.TITLE == "SentryBOT"
     assert app.profile == "pc-test"
-    assert app.theme == "sentry-crimson"
+
+
+@pytest.mark.parametrize("named, on_a_pi, profile", [("", True, "robot"), ("", False, "pc-test"), ("robot", False, "robot"), ("pc", True, "pc-test")])
+def test_the_profile_follows_the_machine_unless_it_is_named(monkeypatch, named, on_a_pi, profile) -> None:
+    monkeypatch.setenv("SENTRYBOT_PROFILE", named)
+    monkeypatch.setattr("modules.runtime_console.tui_app.detect_runtime_target", lambda: SimpleNamespace(is_raspberry_pi=on_a_pi))
+    assert _detect_profile() == profile
 
 
 def test_theme_registry_and_switching() -> None:
-    from modules.runtime_console.themes import get_theme_names, get_theme
+    from modules.runtime_console.themes import get_theme, get_theme_names, theme_title
     names = get_theme_names()
-    assert "sentry-crimson" in names
+    assert names[0] == "sentry-crimson" and theme_title("sentry-crimson") == "Sentry"  # found under its own name
     assert "posting" in names
     assert "nord" in names
     assert "dracula" in names
@@ -111,7 +169,7 @@ def test_system_info_hardware_unpacking() -> None:
 def test_all_themes_compile_stylesheet(tmp_path: Path) -> None:
     from textual.css.stylesheet import Stylesheet
     app = SentryBotApp(root=tmp_path, run_robot=False)
-    css_file = Path("modules/runtime_console/sentrybot.tcss")
+    css_file = Path("modules/runtime_console/tui/look.tcss")
     content = css_file.read_text(encoding="utf-8")
 
     for theme_name in app.available_themes.keys():
@@ -123,69 +181,9 @@ def test_all_themes_compile_stylesheet(tmp_path: Path) -> None:
         assert len(ss.rules) > 50
 
 
-def test_new_tabs_instantiation(tmp_path: Path) -> None:
-    telem = TabTelemetry()
-    assert telem is not None
-
-    ctrls = TabControls(root=tmp_path)
-    assert ctrls is not None
-
-
-def test_tab_main_progress_bar_and_service_card() -> None:
-    from modules.runtime_console.widgets.tab_main import _progress_bar, ServiceCard
-
-    assert _progress_bar(0.0, 10) == "░░░░░░░░░░"
-    assert _progress_bar(50.0, 10) == "█████░░░░░"
-    assert _progress_bar(100.0, 10) == "██████████"
-
-    card = ServiceCard("CORE")
-    card.update_status("OK", "Gateway active")
-    assert card.status == "OK"
-    assert card.message == "Gateway active"
-
-    card.update_status("OFFLINE", "Offline", is_pc_expected=True)
-    assert card.is_pc_expected is True
-
-
-def test_tab_main_and_telemetry_history_buffers() -> None:
-    tab = TabMain()
-    assert len(tab.cpu_history) == 30
-    assert len(tab.ram_history) == 30
-    assert len(tab.gw_history) == 30
-
-    tab.update_hero_metrics("10%", "1G/4G", "10G/32G", "OK", "ONLINE", cpu_val=15.0, ram_val=25.0, gw_latency_ms=12.5)
-    assert tab.cpu_history[-1] == 15.0
-    assert tab.ram_history[-1] == 25.0
-    assert tab.gw_history[-1] == 12.5
-    assert len(tab.cpu_history) == 30
-
-    telem = TabTelemetry()
-    assert len(telem.curiosity_history) == 30
-    assert len(telem.ping_history) == 30
-    telem.update_telemetry_data(curiosity_val=75.0, ping_val=8.2)
-    assert telem.curiosity_history[-1] == 75.0
-    assert telem.ping_history[-1] == 8.2
-    assert len(telem.curiosity_history) == 30
-
-
 def test_gateway_graph_index_html_removed() -> None:
     graph_html = Path("modules/gateway/static/graph/index.html")
     assert not graph_html.exists(), "gateway static graph/index.html must be removed"
-
-
-def test_tab_controls_ollama_url_resolution(tmp_path: Path) -> None:
-    from modules.runtime_console.widgets.tab_controls import _get_remote_ollama_url
-
-    # Default fallback
-    url = _get_remote_ollama_url(tmp_path)
-    assert "11434" in url
-
-    # Custom config in agent.yaml
-    cfg_dir = tmp_path / "config"
-    cfg_dir.mkdir(parents=True)
-    (cfg_dir / "agent.yaml").write_text("vlm_bridge:\n  remote:\n    base_url: http://custom-host:11434\n", encoding="utf-8")
-    custom_url = _get_remote_ollama_url(tmp_path)
-    assert custom_url == "http://custom-host:11434"
 
 
 def test_tui_v2_no_run_argument_parsing() -> None:
@@ -238,81 +236,6 @@ def test_tab_config_tree_sitter_syntax_and_themes(tmp_path: Path) -> None:
     assert tab.current_theme != initial_theme
 
 
-def test_tab_controls_subsystem_process_buttons(tmp_path: Path) -> None:
-    import asyncio
-    from textual.app import App, ComposeResult
-    from textual.widgets import Button
-
-    class DummyApp(App):
-        def compose(self) -> ComposeResult:
-            yield TabControls(root=tmp_path)
-
-    async def _async_runner():
-        app = DummyApp()
-        async with app.run_test():
-            ctrls = app.query_one(TabControls)
-            buttons = [w.id for w in ctrls.query(Button)]
-            assert "btn_start_robot" in buttons
-            assert "btn_stop_robot" in buttons
-            assert "btn_restart_robot" in buttons
-            # Teleop jog buttons
-            assert "btn_jog_pan_left" in buttons
-            assert "btn_jog_pan_right" in buttons
-            assert "btn_jog_tilt_up" in buttons
-            assert "btn_jog_tilt_down" in buttons
-            assert "btn_jog_center" in buttons
-            # Quick prompt chips
-            assert "btn_chip_goal" in buttons
-            assert "btn_chip_batt" in buttons
-
-    asyncio.run(_async_runner())
-
-
-def test_telemetry_ascii_visualizers() -> None:
-    from modules.runtime_console.widgets.tab_telemetry import (
-        format_ascii_viewfinder,
-        format_vu_meter,
-        format_doa_radar,
-        format_range_radar,
-        format_servo_bar,
-    )
-
-    # ASCII Viewfinder
-    canvas_empty = format_ascii_viewfinder(0, has_frame=True)
-    assert "VIEWPORT" in canvas_empty
-    assert "NO TARGET IN FOV" in canvas_empty
-
-    canvas_tracked = format_ascii_viewfinder(2, has_frame=True)
-    assert "PERSON (2 TRACKED)" in canvas_tracked
-    assert "(o o)" in canvas_tracked
-
-    canvas_off = format_ascii_viewfinder(0, has_frame=False)
-    assert "STANDBY" in canvas_off
-
-    # VU-Meter
-    vu = format_vu_meter(50.0, vad_active=True)
-    assert "dBFS" in vu
-    assert "VAD: VOICE" in vu
-
-    vu_silence = format_vu_meter(0.0, vad_active=False)
-    assert "VAD: SILENCE" in vu_silence
-
-    # DoA Radar
-    radar = format_doa_radar(90.0)
-    assert "0°" in radar and "180°" in radar
-    assert "▲" in radar
-
-    # Range Radar
-    rng_clear = format_range_radar(120.0)
-    assert "CLEAR" in rng_clear
-    rng_obs = format_range_radar(15.0)
-    assert "OBSTACLE" in rng_obs
-
-    # Servo Bar
-    s_bar = format_servo_bar(90.0)
-    assert "█" in s_bar
-
-
 def test_memory_explorer_modal(tmp_path: Path) -> None:
     from modules.runtime_console.widgets.modal_memory import MemoryExplorerModal
 
@@ -333,9 +256,3 @@ def test_async_gateway_probe_client_lifecycle() -> None:
         assert probe._client is None
 
     asyncio.run(_close())
-
-
-
-
-
-

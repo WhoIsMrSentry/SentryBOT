@@ -83,9 +83,13 @@ def _include_notifier(app: FastAPI, started: Dict[str, object]) -> None:
 
 
 def _include_runtime_console(app: FastAPI, started: Dict[str, object]) -> None:
-    from modules.runtime_console.api.router import router as console_router  # type: ignore
+    from modules.runtime_console.api.router import get_router as get_console_router  # type: ignore
+    from modules.runtime_console.config_loader import load_config as load_console_cfg  # type: ignore
+    from modules.runtime_console.services.moments import Moments  # type: ignore
 
-    app.include_router(console_router)
+    moments = Moments(started, load_console_cfg()["stage"]["moments"])
+    moments.start()
+    app.include_router(get_console_router(started, moments=moments))
     started["runtime_console"] = {"kind": "router", "mounted": True, "ok": True}
     logger.info("module runtime_console mounted")
 

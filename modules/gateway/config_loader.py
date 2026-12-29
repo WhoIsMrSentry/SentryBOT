@@ -30,6 +30,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "animate": True,
         "piservo": True,
     },
+    "body_parts": {"tell_after_s": 12, "quiet_after_s": 3},
 }
 
 
@@ -63,5 +64,7 @@ def load_config(base_dir: Optional[str] = None, overrides: Optional[Dict[str, An
             cfg = _deep_update(cfg, data)
     if overrides:
         cfg = _deep_update(cfg, overrides)
+    if os.environ.get("SENTRYBOT_PORT"):
+        cfg["server"]["port"] = int(os.environ["SENTRYBOT_PORT"])
     return cfg
 
