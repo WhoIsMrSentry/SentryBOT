@@ -1,6 +1,7 @@
 """Lets a real brain live through half an hour in seconds and writes down everything it does by itself."""
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
@@ -25,9 +26,9 @@ class Life:
         self.line = 0
         self.asked = False
         self._start = self._now = time.time()
-        monkeypatch.setattr(time, "time", lambda: self._now)
-        monkeypatch.setattr(time, "monotonic", lambda: self._now)
-        monkeypatch.setattr(time, "sleep", self._pass_time)
+        self._strangers = {thread.ident for thread in threading.enumerate()} - {threading.get_ident()}
+        for name, ours in (("time", lambda: self._now), ("monotonic", lambda: self._now), ("sleep", self._pass_time)):
+            monkeypatch.setattr(time, name, self._only_here(ours, getattr(time, name)))
         monkeypatch.setattr(brain.client, "_post", self._post)
         monkeypatch.setattr(brain.client, "_get", self._get)
         monkeypatch.setattr(brain, "agent", _Agent(self))
@@ -38,6 +39,10 @@ class Life:
     @property
     def seconds(self) -> float:
         return self._now - self._start
+
+    def _only_here(self, ours: Callable[..., Any], real: Callable[..., Any]) -> Callable[..., Any]:
+        """Threads other tests left running keep the real clock: their naps made hours of the half hour."""
+        return lambda *args: (real if threading.get_ident() in self._strangers else ours)(*args)
 
     def _pass_time(self, seconds: float) -> None:
         self._now += max(0.0, float(seconds))
