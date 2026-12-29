@@ -8,7 +8,7 @@ Type=simple
 WorkingDirectory=__PROJECT_ROOT__
 Environment=SENTRYBOT_ROOT=__PROJECT_ROOT__
 EnvironmentFile=-/etc/sentrybot/sentrybot.env
-ExecStartPre=/bin/bash -lc 'export SENTRYBOT_ROOT="${SENTRYBOT_ROOT:-__PROJECT_ROOT__}" && cd "$SENTRYBOT_ROOT" && "${SENTRYBOT_ROOT}/.venv/bin/python" tools/pi_runtime_readiness.py --fail-on-required'
+ExecStartPre=/bin/bash -lc 'export SENTRYBOT_ROOT="${SENTRYBOT_ROOT:-__PROJECT_ROOT__}" && cd "$SENTRYBOT_ROOT" && "${SENTRYBOT_ROOT}/.venv/bin/python" tools/pi_runtime_readiness.py --before-start'
 ExecStart=/bin/bash -lc 'export SENTRYBOT_ROOT="${SENTRYBOT_ROOT:-__PROJECT_ROOT__}" && cd "$SENTRYBOT_ROOT" && exec "${SENTRYBOT_ROOT}/.venv/bin/python" scripts/run_robot.py'
 Restart=on-failure
 RestartSec=5

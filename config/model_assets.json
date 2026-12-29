@@ -7,29 +7,56 @@
       "config_path": "data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx.json",
       "source_model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx",
       "source_config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json",
-      "purpose": "Turkish Piper TTS voice"
+      "purpose": "Türkçe ses; seçilen ses yoksa bu konuşur (scripts/setup/install_piper_models.py --turkish)"
+    },
+    "ema_voice": {
+      "kind": "directory",
+      "required": false,
+      "path": "models/ema-lightning",
+      "purpose": "EMA Türkçe sesi (scripts/setup/install_ema_model.py)"
+    },
+    "local_stt": {
+      "kind": "directory",
+      "required": false,
+      "path": "models/seda-v0.1",
+      "purpose": "İnternetsiz Türkçe konuşma tanıma (scripts/setup/install_stt_model.py)"
+    },
+    "sentence_model": {
+      "kind": "directory",
+      "required": true,
+      "path": "models/multilingual-e5-small",
+      "purpose": "Hafızayı ve hızlı kararı anlamla arar (scripts/setup/install_sentence_model.py)"
     },
     "imx500_object_model": {
       "kind": "file",
       "required": true,
       "path": "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
-      "purpose": "Raspberry Pi AI Camera IMX500 object detection model"
+      "purpose": "AI kameranın kişi ve eşya modeli (apt: imx500-all)"
     }
   },
   "python_modules": {
-    "picamera2": {"required": true, "purpose": "Raspberry Pi camera pipeline"},
-    "numpy": {"required": true, "purpose": "Audio and vision processing"},
-    "cv2": {"required": true, "purpose": "OpenCV processing"},
-    "speech_recognition": {"required": true, "purpose": "Speech recognition"},
-    "openwakeword": {"required": true, "purpose": "Wakeword engine"},
-    "piper": {"required": false, "purpose": "Piper runtime"},
-    "fastapi": {"required": true, "purpose": "Gateway API"},
-    "uvicorn": {"required": true, "purpose": "Gateway server"}
+    "yaml": {"required": true, "blocks_start": true, "purpose": "Ayar dosyaları"},
+    "fastapi": {"required": true, "blocks_start": true, "purpose": "Robotun iç bağlantıları"},
+    "uvicorn": {"required": true, "blocks_start": true, "purpose": "Robotun iç sunucusu"},
+    "numpy": {"required": true, "blocks_start": true, "purpose": "Ses ve görüntü işleme"},
+    "cv2": {"required": true, "purpose": "Görüntü işleme"},
+    "sounddevice": {"required": true, "purpose": "Mikrofon ve hoparlör"},
+    "speech_recognition": {"required": true, "purpose": "Konuşma tanıma"},
+    "openwakeword": {"required": true, "purpose": "Uyandırma kelimesi"},
+    "piper": {"required": true, "purpose": "Robotun sesi"},
+    "sherpa_onnx": {"required": false, "purpose": "İnternetsiz konuşma tanıma"},
+    "sentencepiece": {"required": true, "purpose": "Hafızada anlamla arama"},
+    "onnxruntime": {"required": true, "purpose": "Hafızada anlamla arama, yüz ve ses modelleri"},
+    "pi5neo": {"required": false, "purpose": "Işıklar (yalnız Pi 5)"},
+    "lgpio": {"required": false, "purpose": "Kulak motorları (yalnız Pi)"}
+  },
+  "system_python_modules": {
+    "picamera2": {"required": true, "purpose": "Kamera (apt: python3-picamera2)"},
+    "cv2": {"required": true, "purpose": "Kamera köprüsü (apt: python3-opencv)"}
   },
   "commands": {
-    "rpicam-hello": {"required": true, "purpose": "Camera stack smoke test"},
-    "aplay": {"required": true, "purpose": "Audio playback"},
-    "arecord": {"required": true, "purpose": "Audio capture"},
-    "ollama": {"required": false, "purpose": "Local LLM runtime"}
+    "rpicam-hello": {"required": true, "purpose": "Kamera denemesi (apt: rpicam-apps)"},
+    "aplay": {"required": true, "purpose": "Ses çalma (apt: alsa-utils)"},
+    "arecord": {"required": true, "purpose": "Ses kaydı (apt: alsa-utils)"}
   }
 }

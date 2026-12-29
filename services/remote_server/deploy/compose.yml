@@ -1,0 +1,53 @@
+# Started by ./start.sh, which writes .env beside this file
+name: sentrybot-server
+services:
+  server:
+    image: sentrybot-server
+    build:
+      context: ../../..
+      dockerfile: services/remote_server/deploy/Dockerfile
+    restart: unless-stopped
+    depends_on: [ollama]
+    environment:
+      SENTRYBOT_SERVER_HOST: 0.0.0.0
+      SENTRYBOT_SERVER_TOKEN: ${SENTRYBOT_SERVER_TOKEN:?run ./start.sh}
+      SENTRYBOT_SERVER_OLLAMA_URL: http://ollama:11434
+      SENTRYBOT_SERVER_VOICE_ENABLED: ${SENTRYBOT_SERVER_VOICE_ENABLED:-true}
+      # ComfyUI with its models (tens of GB) is not part of this package
+      SENTRYBOT_SERVER_PICTURES_ENABLED: ${SENTRYBOT_SERVER_PICTURES_ENABLED:-false}
+      SENTRYBOT_SERVER_PICTURES_COMFY_URL: ${SENTRYBOT_SERVER_PICTURES_COMFY_URL:-}
+    ports:
+      - "${SENTRYBOT_SERVER_PUBLISH:-127.0.0.1:8090}:8090"
+    volumes:
+      - ../../../models/ema-lightning:/app/models/ema-lightning:ro
+      - ../../../data/piper_models:/app/data/piper_models:ro
+      - samples:/app/data/voice_samples
+
+  ollama:                     # has no port to the outside: only the server above reaches it
+    image: ollama/ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+    volumes:
+      - ollama:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+  https:                      # gets and renews the certificate for the name by itself
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [server]
+    environment:
+      SENTRYBOT_SERVER_DOMAIN: ${SENTRYBOT_SERVER_DOMAIN:-}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  ollama:
+  caddy:
+  samples:

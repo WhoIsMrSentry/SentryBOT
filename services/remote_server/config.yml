@@ -1,0 +1,41 @@
+# Every value can also come from the environment: SENTRYBOT_SERVER_PORT, SENTRYBOT_SERVER_PICTURES_COMFY_URL, ...
+host: 127.0.0.1          # 0.0.0.0 lets other computers in; then a key is needed
+port: 8090
+token: ''                # only in the environment or .env: SENTRYBOT_SERVER_TOKEN (make one with --new-key)
+requests_per_minute: 240
+max_body_mb: 25
+ollama_url: http://127.0.0.1:11434   # reached only through this server, never open to the outside
+
+brain:                   # the chat and the camera model, passed on to Ollama
+  enabled: true
+  answer_timeout_s: 180
+
+voice:                   # the voices of speak.tts in config/agent.yaml, and copied voices (XTTS)
+  enabled: true
+  samples_dir: data/voice_samples    # recordings to copy a voice from
+  max_sample_mb: 25
+  copy_model: tts_models/multilingual/multi-dataset/xtts_v2   # needs the package coqui-tts; not for commercial use
+
+pictures:                # painted by ComfyUI
+  enabled: true
+  comfy_url: http://127.0.0.1:8188
+  comfy_timeout_s: 15.0
+  comfy_poll_interval_s: 0.8
+  comfy_job_timeout_s: 300.0
+  comfy_workflow_path: ''
+  comfy_unet_name: minimax_h3_image_pruned_int8_convrot.safetensors
+  comfy_clip_name: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+  comfy_vae_name: minimax_h3_image_vae_fp16.safetensors
+  default_aspect_ratio: '16:9 (Widescreen)'
+  default_megapixels: 4.0
+  default_steps: 6
+  default_cfg: 1.0
+  default_tile_size: 512
+  default_filename_prefix: sentrybot/h3
+  enhance_prompt: true
+  enhance_model: nemotron-3.5-bolt:e4b
+  enhance_timeout_s: 30.0
+  unload_ollama_before_gen: true     # brain and painter do not fit into 8 GB together
+  free_comfy_after_gen: true
+  max_jobs_history: 32
+  output_cache_dir: ''               # empty: pictures stay in memory only

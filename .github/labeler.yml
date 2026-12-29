@@ -260,23 +260,12 @@
   - head-branch: [".*wakeword.*"]
 
 # Remote GPU services
-"service: remote_image_server":
+"service: remote_server":
   - changed-files:
       - any-glob-to-any-file:
-          - services/remote_image_server/**
-  - head-branch: [".*remote[_-]?image.*", ".*comfy.*", ".*image[_-]?server.*"]
-
-"service: remote_multimodal_server":
-  - changed-files:
-      - any-glob-to-any-file:
-          - services/remote_multimodal_server/**
-  - head-branch: [".*remote[_-]?multimodal.*"]
-
-"service: remote_tts_server":
-  - changed-files:
-      - any-glob-to-any-file:
-          - services/remote_tts_server/**
-  - head-branch: [".*remote[_-]?tts.*"]
+          - services/remote_server/**
+          - tests/services/remote_server/**
+  - head-branch: [".*remote[_-]?server.*"]
 
 # Arduino / ESP32-S3 firmware
 "module: arduino":

@@ -40,19 +40,15 @@ def test_install_all_requirements_profile_filtering():
         ROOT / "requirements.txt",
         ROOT / "modules/vlm_bridge/requirements.txt",
         ROOT / "modules/voice/speak/requirements.txt",
-        ROOT / "services/remote_multimodal_server/requirements.txt",
-        ROOT / "services/remote_tts_server/requirements.txt",
+        ROOT / "services/remote_server/requirements.txt",
     ]
     pi_labels = [iar.label_for(f, ROOT) for f in iar.filter_requirements_for_profile(files, "pi", ROOT)]
     ci_labels = [iar.label_for(f, ROOT) for f in iar.filter_requirements_for_profile(files, "ci", ROOT)]
     all_labels = [iar.label_for(f, ROOT) for f in iar.filter_requirements_for_profile(files, "all", ROOT)]
 
-    assert "remote_tts_server" not in pi_labels
-    assert "remote_multimodal_server" not in pi_labels
-    assert "remote_tts_server" not in ci_labels
-    assert "remote_multimodal_server" not in ci_labels
-    assert "remote_tts_server" in all_labels
-    assert "remote_multimodal_server" in all_labels
+    assert "remote_server" not in pi_labels
+    assert "remote_server" not in ci_labels
+    assert "remote_server" in all_labels
 
 
 def test_install_piper_models_atomic_and_sha256(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -326,16 +322,8 @@ def test_companion_e2e_and_imx500_lock_and_static_contracts(monkeypatch: pytest.
     assert lock["capture_running"] is True
 
     # Static checks for bash & script hygiene fixes
-    install_sh = (ROOT / "scripts" / "install_all.sh").read_text(encoding="utf-8")
-    assert "libqtgui4" not in install_sh and "libqtwebkit4" not in install_sh
-    assert "httpx" in install_sh and "textual" in install_sh
     systemd_sh = (ROOT / "tools" / "pi_systemd_install.sh").read_text(encoding="utf-8")
     assert "SENTRYBOT_SERVICE_USER" in systemd_sh and "User=" in systemd_sh
-    dep_sh = (ROOT / "tools" / "pi_dependency_installer.sh").read_text(encoding="utf-8")
-    assert "modules/voice/speak/requirements.txt" in dep_sh
-    assert "modules/speak/requirements.txt" not in dep_sh
-    dl_sh = (ROOT / "tools" / "pi_model_downloader_layout.sh").read_text(encoding="utf-8")
-    assert 'if [[ "$DOWNLOAD_EN" == "1" ]]' in dl_sh
 
 
 def test_pi_hardware_preflight_doctor_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -122,15 +122,9 @@
   description: "Changes in modules/voice/wakeword"
 
 # Remote GPU services
-- name: "service: remote_image_server"
-  color: "ff5722"
-  description: "Changes in services/remote_image_server (ComfyUI image generation)"
-- name: "service: remote_multimodal_server"
-  color: "9c27b0"
-  description: "Changes in services/remote_multimodal_server"
-- name: "service: remote_tts_server"
+- name: "service: remote_server"
   color: "009688"
-  description: "Changes in services/remote_tts_server"
+  description: "Changes in services/remote_server (brain, voice and pictures behind one address)"
 
 # Arduino / ESP32-S3 firmware
 - name: "module: arduino"

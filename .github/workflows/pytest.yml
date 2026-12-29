@@ -85,8 +85,7 @@ jobs:
             python -m pip install "numpy>=1.24.0" "onnxruntime>=1.16.0" "scipy>=1.3,<2" "scikit-learn>=1,<2" "tqdm>=4,<5" "requests>=2,<3"
             python -m pip install --no-deps "openwakeword>=0.6.0"
           fi
-          python -m pip install -r services/remote_multimodal_server/requirements.txt
-          python -m pip install -r services/remote_image_server/requirements.txt
+          python -m pip install -r services/remote_server/requirements.txt
           python -m pip install pytest httpx
           # Intentional: CI proves speech/wakeword with mocks, not native audio.
           # webrtcvad/sounddevice can abort the interpreter on GitHub runners.
@@ -100,7 +99,7 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          timeout 420s python -m pytest --collect-only -vv tests services/remote_multimodal_server/tests services/remote_tts_server/tests services/remote_image_server/tests 2>&1 | tee pytest_collect_output.txt
+          timeout 420s python -m pytest --collect-only -vv tests 2>&1 | tee pytest_collect_output.txt
           code=${PIPESTATUS[0]}
           set -e
           if [ "$code" = "124" ]; then
@@ -120,7 +119,7 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          timeout 1800s python -m pytest -q tests services/remote_multimodal_server/tests services/remote_tts_server/tests services/remote_image_server/tests \
+          timeout 1800s python -m pytest -q tests \
             --maxfail=1 \
             --durations=20 \
             2>&1 | tee pytest_output.txt
