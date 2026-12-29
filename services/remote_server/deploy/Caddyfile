@@ -1,0 +1,5 @@
+{$SENTRYBOT_SERVER_DOMAIN} {
+	reverse_proxy server:8090 {
+		flush_interval -1
+	}
+}
