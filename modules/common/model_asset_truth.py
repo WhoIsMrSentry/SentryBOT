@@ -1,146 +1,89 @@
-
+"""What the robot needs on this computer and whether it is there. The only list is config/model_assets.json."""
 from __future__ import annotations
+
 import importlib.util
 import json
+from pathlib import Path
 import platform
 import shutil
 import sys
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-DEFAULT_MANIFEST: Dict[str, Any] = {
-    "assets": {
-        "piper_tr": {
-            "kind": "file_pair",
-            "required": True,
-            "model_path": "data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx",
-            "config_path": "data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx.json",
-            "purpose": "Turkish Piper TTS voice",
-        },
-        "imx500_object_model": {
-            "kind": "file",
-            "required": True,
-            "path": "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
-            "purpose": "Raspberry Pi AI Camera IMX500 object detection model",
-        },
-    },
-    "python_modules": {
-        "picamera2": {"required": True, "purpose": "Raspberry Pi camera pipeline"},
-        "numpy": {"required": True, "purpose": "Audio and vision processing"},
-        "cv2": {"required": True, "purpose": "OpenCV processing"},
-        "speech_recognition": {"required": True, "purpose": "Speech recognition"},
-        "openwakeword": {"required": True, "purpose": "Wakeword engine"},
-        "piper": {"required": False, "purpose": "Piper runtime"},
-        "fastapi": {"required": True, "purpose": "Gateway API"},
-        "uvicorn": {"required": True, "purpose": "Gateway server"},
-    },
-    "commands": {
-        "rpicam-hello": {"required": True, "purpose": "Camera stack smoke test"},
-        "aplay": {"required": True, "purpose": "Audio playback"},
-        "arecord": {"required": True, "purpose": "Audio capture"},
-        "ollama": {"required": False, "purpose": "Local LLM runtime"},
-    },
+from modules.common.system_python import system_python_with
+
+_ROOT = Path(__file__).resolve().parents[2]
+_KINDS = ("assets", "python_modules", "system_python_modules", "commands")
+Check = Callable[[Path, str, Dict[str, Any]], Dict[str, Any]]
+
+
+def _load_manifest(root: Path) -> Dict[str, Dict[str, Any]]:
+    data = json.loads((root / "config" / "model_assets.json").read_text(encoding="utf-8"))
+    return {kind: dict(data.get(kind) or {}) for kind in _KINDS}
+
+
+def _check_asset(root: Path, _name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+    names = [key for key in ("path", "model_path", "config_path") if spec.get(key)]
+    paths = {key: root / str(spec[key]) for key in names}  # an absolute path stays as it is
+    if spec.get("kind") == "directory":
+        ok = all(p.is_dir() and any(p.iterdir()) for p in paths.values())
+    else:
+        ok = all(p.is_file() for p in paths.values())
+    return {**{key: str(p) for key, p in paths.items()}, "ok": bool(paths) and ok}
+
+
+def _check_module(_root: Path, name: str, _spec: Dict[str, Any]) -> Dict[str, Any]:
+    return {"ok": importlib.util.find_spec(name) is not None}
+
+
+def _check_system_module(_root: Path, name: str, _spec: Dict[str, Any]) -> Dict[str, Any]:
+    return {"ok": system_python_with(name) is not None}
+
+
+def _check_command(_root: Path, name: str, _spec: Dict[str, Any]) -> Dict[str, Any]:
+    found = shutil.which(name) or ""
+    return {"ok": bool(found), "path": found}
+
+
+_CHECKS: Dict[str, Check] = {
+    "assets": _check_asset,
+    "python_modules": _check_module,
+    "system_python_modules": _check_system_module,
+    "commands": _check_command,
 }
 
-def _root() -> Path:
-    return Path(__file__).resolve().parents[2]
 
-def _load_manifest(root: Path) -> Dict[str, Any]:
-    path = root / "config" / "model_assets.json"
-    merged = json.loads(json.dumps(DEFAULT_MANIFEST))
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                for key in ("assets", "python_modules", "commands"):
-                    if isinstance(data.get(key), dict):
-                        merged[key] = dict(data[key])
-        except Exception:
-            pass
-    return merged
-
-def _resolve(root: Path, raw: Any) -> Path:
-    p = Path(str(raw or ""))
-    return p if p.is_absolute() else root / p
-
-def _check_asset(root: Path, name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
-    kind = str(spec.get("kind") or "file")
-    out = {
+def _check(root: Path, kind: str, name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+    about = {
         "name": name,
-        "kind": kind,
         "required": bool(spec.get("required", False)),
-        "purpose": spec.get("purpose", ""),
-        "ok": False,
-    }
-    if kind == "file_pair":
-        model = _resolve(root, spec.get("model_path"))
-        cfg = _resolve(root, spec.get("config_path"))
-        out.update(
-            {
-                "model_path": str(model),
-                "config_path": str(cfg),
-                "model_exists": model.is_file(),
-                "config_exists": cfg.is_file(),
-            }
-        )
-        out["ok"] = bool(model.is_file() and cfg.is_file())
-        return out
-    path = _resolve(root, spec.get("path"))
-    out["path"] = str(path)
-    out["ok"] = (
-        bool(path.is_dir() and any(path.iterdir()))
-        if kind == "directory" and path.exists()
-        else bool(path.is_file())
-    )
-    return out
-
-
-def _check_module(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "name": name,
-        "ok": importlib.util.find_spec(name) is not None,
-        "required": bool(spec.get("required", False)),
+        "blocks_start": bool(spec.get("blocks_start", False)),
         "purpose": spec.get("purpose", ""),
     }
-
-
-def _check_command(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
-    found = shutil.which(name)
-    return {
-        "name": name,
-        "ok": bool(found),
-        "path": found or "",
-        "required": bool(spec.get("required", False)),
-        "purpose": spec.get("purpose", ""),
-    }
+    return {**about, **_CHECKS[kind](root, name, spec)}
 
 
 def collect_asset_truth(project_root: Optional[str | Path] = None) -> Dict[str, Any]:
-    root = Path(project_root).resolve() if project_root else _root()
-    manifest = _load_manifest(root)
-    assets = [_check_asset(root, n, s) for n, s in manifest.get("assets", {}).items() if isinstance(s, dict)]
-    modules = [_check_module(n, s) for n, s in manifest.get("python_modules", {}).items() if isinstance(s, dict)]
-    commands = [_check_command(n, s) for n, s in manifest.get("commands", {}).items() if isinstance(s, dict)]
-    items: List[Dict[str, Any]] = assets + modules + commands
-    required_missing = [x for x in items if x.get("required") and not x.get("ok")]
-    optional_missing = [x for x in items if not x.get("required") and not x.get("ok")]
+    root = Path(project_root).resolve() if project_root else _ROOT
+    found = {
+        kind: [_check(root, kind, name, spec) for name, spec in listed.items()]
+        for kind, listed in _load_manifest(root).items()
+    }
+    missing: List[Dict[str, Any]] = [item for items in found.values() for item in items if not item["ok"]]
+    required = [item for item in missing if item["required"]]
+    optional = [item for item in missing if not item["required"]]
     return {
-        "ok": not required_missing,
+        "ok": not required,
         "available": True,
         "project_root": str(root),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
-        "assets": assets,
-        "python_modules": modules,
-        "commands": commands,
-        "required_missing": required_missing,
-        "optional_missing": optional_missing,
+        **found,
+        "required_missing": required,
+        "optional_missing": optional,
+        "blocks_start": [item for item in missing if item["blocks_start"]],
         "summary": {
-            "required_missing_count": len(required_missing),
-            "optional_missing_count": len(optional_missing),
-            "total_checked": len(items),
+            "required_missing_count": len(required),
+            "optional_missing_count": len(optional),
+            "total_checked": sum(len(items) for items in found.values()),
         },
     }
-
-if __name__ == "__main__":
-    print(json.dumps(collect_asset_truth(Path.cwd()), ensure_ascii=False, indent=2))

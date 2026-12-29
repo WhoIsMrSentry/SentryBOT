@@ -28,6 +28,11 @@ def _confidence(value: Any, default: float = 0.6) -> float:
     return max(0.0, min(1.0, out))
 
 
+def _object_name(value: Any) -> str:
+    """The camera sends objects as ``{"label": ..., "distance_m": ...}``, others send plain names."""
+    return _clean((value.get("label") or value.get("name")) if isinstance(value, dict) else value)
+
+
 class WorldMemoryAutoWriter:
     DEFAULTS: Dict[str, Any] = {
         "enabled": True,
@@ -58,7 +63,7 @@ class WorldMemoryAutoWriter:
             name = _clean(ctx.get("person") or ctx.get("person_name") or "owner")
             out.append({"kind": "people", "name": name, "summary": "owner seen nearby" if name == "owner" else f"{name} seen nearby", "source": "vision", "confidence": conf, "salience": max(0.75, conf), "tags": ["owner"] if name == "owner" else ["person"], "properties": {"reason": reason, "owner_present": bool(ctx.get("owner_present", True))}})
         if bool(ctx.get("new_object")) and self.cfg.get("write_objects", True):
-            objects = [_clean(x) for x in _as_list(ctx.get("objects")) if _clean(x)] or ["unknown object"]
+            objects = [name for name in map(_object_name, _as_list(ctx.get("objects"))) if name] or ["unknown object"]
             for obj in objects[:5]:
                 out.append({"kind": "objects", "name": obj, "summary": summary or f"new object observed: {obj}", "source": "vision", "confidence": conf, "salience": max(0.80, conf), "tags": ["novel"], "properties": {"reason": reason, "new_object": True}})
         hazards = [_clean(x) for x in _as_list(ctx.get("hazards")) if _clean(x)]

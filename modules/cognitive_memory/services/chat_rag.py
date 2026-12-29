@@ -7,16 +7,17 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from modules.common.persona_scope import get_active_persona, normalize_persona_id
 
 from ..utils import backup_sqlite_connection, resolve_repo_path
+from .erasing import Rule, erase_rows
 from .text_utils import _stem_tokens, _tokens
+from .vectors import EmbedFn, Vectors
 
 logger = logging.getLogger("cognitive_memory.chat_rag")
 
-EmbedFn = Callable[[str], Any]
 
 
 def _scope_persona(persona_id: Optional[str]) -> str:
@@ -44,9 +45,9 @@ class ChatRAG:
         self.path = resolve_repo_path(str(self.cfg.get("db_path") or self.DEFAULTS["db_path"]))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fts_available = False
-        self._embed_fn: Optional[EmbedFn] = None
         self._lock = threading.RLock()
         self._conn = self._open_conn()
+        self._vectors = Vectors(self._conn, self._lock, "chat_chunks", lambda row: str(row["text"] or ""))
         self._init_db()
 
     def _open_conn(self) -> sqlite3.Connection:
@@ -124,25 +125,12 @@ class ChatRAG:
             con.commit()
 
     def set_embedding_provider(self, fn: Optional[EmbedFn]) -> None:
-        self._embed_fn = fn
+        self._vectors.embed = fn
 
     @staticmethod
     def _episode_key(persona_id: str, person_id: str, role: str, text: str, ts: float) -> str:
         raw = f"{persona_id}|{person_id}|{role}|{text}|{ts:.3f}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-
-    def _compute_embedding(self, text: str) -> tuple[Optional[bytes], int]:
-        if self._embed_fn is None:
-            return None, 0
-        try:
-            vec = self._embed_fn(f"passage: {text}")
-            if vec is not None:
-                import numpy as np
-
-                return np.asarray(vec, dtype="float32").tobytes(), 1
-        except Exception:
-            pass
-        return None, 0
 
     def ingest(
         self,
@@ -163,7 +151,7 @@ class ChatRAG:
         pid = str(person_id or "")
         t = float(ts if ts is not None else time.time())
         key = self._episode_key(pid_scope, pid, str(role or ""), cleaned[:400], t)
-        embedding, embed_state = self._compute_embedding(cleaned)
+        embedding, embed_state = self._vectors.of(cleaned)
         try:
             with self._lock:
                 con = self._conn
@@ -278,17 +266,20 @@ class ChatRAG:
                     rows = con.execute(sql, params).fetchall()
                 except Exception:
                     rows = []
-            if not rows or self._embed_fn is not None:
-                clauses2: List[str] = ["persona_id = ?"]
-                params2: List[Any] = [pid_scope]
-                if pid_str:
-                    clauses2.append("person_id = ?")
-                    params2.append(pid_str)
-                if kind_list:
-                    clauses2.append(f"LOWER(kind) IN ({','.join(['?'] * len(kind_list))})")
-                    params2.extend(kind_list)
-                where_sql = f"WHERE {' AND '.join(clauses2)} "
-                sql_extra = f"SELECT * FROM chat_chunks {where_sql}ORDER BY ts DESC LIMIT ?"
+            clauses2: List[str] = ["persona_id = ?"]
+            params2: List[Any] = [pid_scope]
+            if pid_str:
+                clauses2.append("person_id = ?")
+                params2.append(pid_str)
+            if kind_list:
+                clauses2.append(f"LOWER(kind) IN ({','.join(['?'] * len(kind_list))})")
+                params2.extend(kind_list)
+            allowed = " AND ".join(clauses2)
+            near = self._vectors.close_to(q, allowed, params2)
+            if near:
+                rows = [*rows, *self._vectors.closest(near, k * 6, {row["id"] for row in rows})]
+            elif not rows or self._vectors.embed is not None:
+                sql_extra = f"SELECT * FROM chat_chunks WHERE {allowed} ORDER BY ts DESC LIMIT ?"
                 params2.append(max(40, k * 8))
                 extra_rows = con.execute(sql_extra, params2).fetchall()
                 seen_ids = {int(r["id"]) for r in rows}
@@ -316,79 +307,21 @@ class ChatRAG:
                     "text": str(row["text"] or ""),
                     "embed_state": int(row["embed_state"] or 0),
                     "score": round(max(0.0, min(1.0, score)), 4),
-                    "_blob": row["embedding"],
                 }
             )
 
-        semantic = self._semantic_rerank(q, scored)
         for item in scored:
-            item.pop("_blob", None)
-            if semantic is not None and item["id"] in semantic:
-                item["semantic"] = round(float(semantic[item["id"]]), 4)
+            if item["id"] in near:
+                item["semantic"] = round(near[item["id"]], 4)
                 item["score"] = round(
-                    max(0.0, min(1.0, 0.35 * item["score"] + 0.65 * max(0.0, item["semantic"]))),
+                    max(0.0, min(1.0, 0.35 * item["score"] + 0.65 * item["semantic"])),
                     4,
                 )
         scored.sort(key=lambda x: (x["score"], x["ts"]), reverse=True)
         return scored[:k]
 
-    def _semantic_rerank(self, query: str, scored: List[Dict[str, Any]]) -> Optional[Dict[int, float]]:
-        if self._embed_fn is None or not scored or not str(query or "").strip():
-            return None
-        try:
-            import numpy as np
-
-            q_vec = np.asarray(self._embed_fn(f"query: {query}"), dtype="float32")
-            q_norm = max(1e-9, float(np.linalg.norm(q_vec)))
-            q_vec = q_vec / q_norm
-
-            ids: List[int] = []
-            vecs: List[Any] = []
-            for item in scored:
-                blob = item.get("_blob")
-                if not blob:
-                    continue
-                vec = np.frombuffer(blob, dtype="float32")
-                if vec.shape != q_vec.shape:
-                    continue
-                vecs.append(vec / max(1e-9, float(np.linalg.norm(vec))))
-                ids.append(int(item["id"]))
-            if not vecs:
-                return None
-            sim = np.asarray(vecs, dtype="float32") @ q_vec
-            out_scores: Dict[int, float] = {}
-            for i, raw_s in zip(ids, sim):
-                s = float(raw_s)
-                calibrated = max(0.0, min(1.0, (s - 0.72) / 0.18)) if s > 0.65 else max(0.0, s)
-                out_scores[i] = calibrated
-            return out_scores
-        except Exception as exc:
-            logger.debug("semantic rerank failed: %s", exc)
-            return None
-
     def backfill_embeddings(self, batch_size: int = 32) -> int:
-        """Compute embeddings in background for chunks left with embed_state=0."""
-        if not self.enabled or self._embed_fn is None:
-            return 0
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, text FROM chat_chunks WHERE embed_state = 0 ORDER BY ts DESC LIMIT ?",
-                (max(1, int(batch_size)),),
-            ).fetchall()
-        updates: List[tuple[bytes, int]] = []
-        for row in rows:
-            blob, ok = self._compute_embedding(str(row["text"] or ""))
-            if ok and blob is not None:
-                updates.append((blob, int(row["id"])))
-        if not updates:
-            return 0
-        with self._lock:
-            self._conn.executemany(
-                "UPDATE chat_chunks SET embedding = ?, embed_state = 1 WHERE id = ?",
-                updates,
-            )
-            self._conn.commit()
-        return len(updates)
+        return self._vectors.fill(batch_size) if self.enabled else 0
 
     def backup(self, dest_path: str | Path) -> Path:
         """Create a safe online SQLite snapshot via sqlite3.Connection.backup()."""
@@ -411,6 +344,26 @@ class ChatRAG:
             "context": "\n".join(lines),
             "items": items,
         }
+
+    def notes(self) -> List[str]:
+        """The facts that were kept here because no other place took them."""
+        with self._lock:
+            asked = "SELECT text FROM chat_chunks WHERE persona_id = ? AND role = 'fact'"
+            return [str(row[0]) for row in self._conn.execute(asked, (_scope_persona(None),)).fetchall()]
+
+    def erase(self, meant: Rule) -> int:
+        """Delete the lines and the summaries `meant` names."""
+        persona = _scope_persona(None)
+        with self._lock:
+            con = self._conn
+            rows = con.execute("SELECT id, text, role FROM chat_chunks WHERE persona_id = ?", (persona,)).fetchall()
+            gone = [(int(row["id"]),) for row in rows if meant(str(row["text"]), row["role"] == "fact")]
+            con.executemany("DELETE FROM chat_chunks WHERE id = ?", gone)
+            if self._fts_available:
+                con.executemany("DELETE FROM chat_fts WHERE id = ?", gone)
+            summaries = erase_rows(con, "chat_summaries", "text", persona, lambda text: meant(text, False))
+            con.commit()
+        return len(gone) + summaries
 
     def prune(self) -> int:
         max_per_person = int(self.cfg.get("max_per_person", self.DEFAULTS["max_per_person"]))

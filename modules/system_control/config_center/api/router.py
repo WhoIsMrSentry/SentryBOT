@@ -26,7 +26,9 @@ from modules.system_control.config_center.api.runtime import get_runtime_router
 from modules.system_control.config_center.api.scan import get_scan_router
 
 
-def get_router(cfg: Dict[str, Any], registry: Optional["RuntimeConfigRegistry"] = None) -> APIRouter:
+def get_router(
+    cfg: Dict[str, Any], registry: Optional["RuntimeConfigRegistry"] = None, agent_file: Optional[Path] = None
+) -> APIRouter:
     modules: List[dict] = list(cfg.get("modules", []))
     modules_lock = threading.RLock()
     repo_root = Path(__file__).resolve().parents[4]
@@ -49,6 +51,7 @@ def get_router(cfg: Dict[str, Any], registry: Optional["RuntimeConfigRegistry"] 
             cfg_file_guess,
             apply_module_yaml,
             modules_lock=modules_lock,
+            agent_file=agent_file,
         )
     )
     r.include_router(get_runtime_router(_resolve_registry))

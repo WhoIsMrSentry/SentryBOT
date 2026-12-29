@@ -54,20 +54,21 @@ def _resolve_heal_target(base_url: str, path: str) -> str:
     return f"{base_url.rstrip('/')}/{path.lstrip('/')}"
 
 
+_READY_FIELDS = {"/speak/status": ("ready",), "/speech/status": ("model_ready", "listening")}
+
+
 def _evaluate_body_ok(path: str, resp: Any) -> bool:
-    if path.endswith("/speak/status"):
-        try:
-            payload = resp.json()
-            return bool(payload.get("ready", False))
-        except Exception:
-            return False
-    if path.endswith("/speech/status"):
-        try:
-            payload = resp.json()
-            return bool(payload.get("model_ready", payload.get("listening", False)))
-        except Exception:
-            return False
-    return True
+    """An answer is not yet a working part: it may say itself that it is not ok, or only simulated."""
+    fields = next((names for end, names in _READY_FIELDS.items() if path.endswith(end)), None)
+    try:
+        payload = resp.json()
+    except Exception:
+        return fields is None
+    if fields is not None:
+        return bool(next((payload[name] for name in fields if name in payload), False))
+    if not isinstance(payload, dict):
+        return True
+    return payload.get("ok") is not False and payload.get("simulated") is not True
 
 
 def _plan_heal(

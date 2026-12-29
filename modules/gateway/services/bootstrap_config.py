@@ -134,7 +134,7 @@ def _camera_hardware_available(cfg: Dict[str, Any]) -> bool:
     try:
         from modules.camera.config_loader import load_config as load_cam_cfg  # type: ignore
 
-        cam_section = _merge_with_agent_section(load_cam_cfg(None), "camera")
+        cam_section = load_cam_cfg(None, _agent_section("camera"))
         return bool(cam_section.get("enabled", False))
     except Exception:
         return False

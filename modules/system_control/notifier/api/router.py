@@ -97,6 +97,27 @@ def get_router(
     def healthz() -> Dict[str, Any]:
         return {"ok": True}
 
+    @r.get("/status")
+    def status() -> Dict[str, Any]:
+        t = (cfg or {}).get("telegram", {}) if isinstance(cfg, dict) else {}
+        d = (cfg or {}).get("discord", {}) if isinstance(cfg, dict) else {}
+        task = getattr(bot, "_task", None) if bot is not None else None
+        polling_active = bool(task is not None and not task.done())
+        tg_ok = bool(t.get("bot_token") and t.get("chat_id"))
+        dc_ok = bool(d.get("webhook"))
+        return {
+            "ok": True,
+            "enabled": bool(bot is not None or tg_ok or dc_ok),
+            "has_bot": bot is not None,
+            "polling_active": polling_active,
+            "quiet_hours_active": _quiet_hours_active(cfg),
+            "cooldown_sec": cooldown_sec,
+            "channels": {
+                "telegram_configured": tg_ok,
+                "discord_configured": dc_ok,
+            },
+        }
+
     @r.post("/telegram")
     async def tele(body: Dict[str, Any]) -> Dict[str, Any]:
         if _quiet_hours_active(cfg):

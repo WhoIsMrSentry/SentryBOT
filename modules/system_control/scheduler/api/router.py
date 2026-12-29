@@ -4,7 +4,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from modules.common.time_utils import parse_hhmm
+from ..services.reminders import Reminders
 from ..services.runner import Scheduler
+from ..services.watches import Watches
 
 
 class SchedulerJobPayload(BaseModel):
@@ -42,7 +44,72 @@ class SchedulerJobPayload(BaseModel):
         return f"{parsed[0]:02d}:{parsed[1]:02d}"
 
 
-def get_router(cfg: Dict[str, Any], scheduler: Scheduler) -> APIRouter:
+class ReminderPayload(BaseModel):
+    text: str = ""
+    in_minutes: float = Field(default=0.0, ge=0.0, le=60 * 24 * 366)
+    at: str = ""
+    day: str = ""
+    every_day: bool = False
+    language: str = ""
+
+
+class WatchPayload(BaseModel):
+    event: str
+    who: str = ""
+    say: str = ""
+    do: str = ""
+    tell: bool = False
+    every_time: bool = False
+    until: str = ""
+    percent: float = Field(default=0.0, ge=0.0, le=100.0)
+    by: str = ""
+    language: str = ""
+
+
+def _add_watch_routes(r: APIRouter, watches: Watches) -> None:
+    @r.get("/watches", summary="What the robot watches for, and what has happened lately")
+    def list_watches():
+        return {"ok": True, "watches": watches.all(), "happened": list(watches.happened)}
+
+    @r.post("/watches", summary="Tell somebody when something happens")
+    def set_watch(body: WatchPayload):
+        try:
+            made = watches.set(**body.model_dump())
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "watch": made, "hint": watches.hint(made)}
+
+    @r.delete("/watches", summary="Cancel by id or words of it; 'all' for every one")
+    def cancel_watch(which: str = ""):
+        try:
+            return {"ok": True, "cancelled": watches.cancel(which)}
+        except LookupError as exc:
+            return {"ok": False, "error": str(exc), "watches": watches.all()}
+
+
+def _add_reminder_routes(r: APIRouter, reminders: Reminders) -> None:
+    @r.get("/reminders", summary="What the robot will remind of, the next one first")
+    def list_reminders():
+        return {"ok": True, "reminders": reminders.all()}
+
+    @r.post("/reminders", summary="Set a reminder, an alarm or a timer")
+    def set_reminder(body: ReminderPayload):
+        try:
+            return {"ok": True, "reminder": reminders.set(**body.model_dump())}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    @r.delete("/reminders", summary="Cancel by id or words of it; 'all' for every one")
+    def cancel_reminder(which: str = ""):
+        try:
+            return {"ok": True, "cancelled": reminders.cancel(which)}
+        except LookupError as exc:
+            return {"ok": False, "error": str(exc), "reminders": reminders.all()}
+
+
+def get_router(
+    cfg: Dict[str, Any], scheduler: Scheduler, reminders: Optional[Reminders] = None, watches: Optional[Watches] = None
+) -> APIRouter:
     r = APIRouter(prefix="/scheduler", tags=["scheduler"])
 
     @r.get("/healthz")
@@ -75,4 +142,8 @@ def get_router(cfg: Dict[str, Any], scheduler: Scheduler) -> APIRouter:
     async def run_once(job_id: str):
         return await scheduler.run_once(job_id)
 
+    if reminders is not None:
+        _add_reminder_routes(r, reminders)
+    if watches is not None:
+        _add_watch_routes(r, watches)
     return r

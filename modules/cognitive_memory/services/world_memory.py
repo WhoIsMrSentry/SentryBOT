@@ -129,11 +129,6 @@ class WorldMemory:
             self._persona_stores[pid] = bucket
         return bucket
 
-    def set_rag_backing(self, rag: Any) -> None:
-        """Attach an optional shared WorldMemoryRAG instance for dual-write synchronization."""
-        with self._lock:
-            self._rag = rag
-
     def _is_expired(self, item: Dict[str, Any], now: float) -> bool:
         exp = _as_float(item.get("expiry"), 0.0)
         return exp > 0.0 and now >= exp

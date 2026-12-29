@@ -16,7 +16,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Iterator, Optional
 
+from modules.common.persona_scope import get_active_persona
+
 from .schema import SCHEMA_VERSION, get_ddl
+from .services.erasing import Rule, erase_rows
 from .utils import backup_sqlite_connection, resolve_repo_path
 from .repositories.persons import PersonsRepo
 from .repositories.face_descriptors import FaceDescriptorsRepo
@@ -29,6 +32,7 @@ from .repositories.rituals import RitualsRepo
 from .repositories.interaction_events import InteractionEventsRepo
 from .repositories.owner_sessions import OwnerSessionsRepo
 from .repositories.world_memory import WorldMemoryRepo
+from .repositories.things import ThingsRepo
 
 logger = logging.getLogger("social_db")
 
@@ -47,6 +51,7 @@ class SocialDB:
         cache_size_kb: int = 4096,
         busy_timeout_ms: int = 5000,
         auto_migrate: bool = True,
+        things_keep_days: float = 90.0,
     ) -> None:
         self.path = self._resolve_path(path)
         self._lock = threading.RLock()
@@ -87,11 +92,26 @@ class SocialDB:
         self.interaction_events = InteractionEventsRepo(self)
         self.owner_sessions = OwnerSessionsRepo(self)
         self.world_memory = WorldMemoryRepo(self)
+        self.things = ThingsRepo(self)
+        self.things_keep_days = float(things_keep_days)
 
     def purge_old_data(self, max_age_days: float = 7.0) -> Dict[str, int]:
         s_count = self.sightings.purge_older_than(max_age_days)
         i_count = self.interaction_events.prune_older_than(max_age_days)
-        return {"purged_sightings": s_count, "purged_interaction_events": i_count}
+        t_count = self.things.prune_older_than(self.things_keep_days)
+        return {"purged_sightings": s_count, "purged_interaction_events": i_count, "purged_things": t_count}
+
+    def erase(self, meant: Rule) -> int:
+        """Delete the lines of talks, moments and likings `meant` names, of every person."""
+        persona = get_active_persona()
+
+        def talk(text: str) -> bool:
+            return meant(text, False)
+
+        with self.transaction() as conn:
+            gone = erase_rows(conn, "chat_episodes", "text", persona, talk)
+            gone += erase_rows(conn, "moments", "text", persona, lambda text: talk(text.partition(":")[2] or text))
+            return gone + self.relationships.erase(persona, talk)
 
     def close(self) -> None:
         global _DEFAULT
@@ -181,6 +201,7 @@ class SocialDB:
             "interaction_events",
             "owner_sessions",
             ("world_memory", "world_memories"),
+            "things",
         )
         for tbl in tables:
             key, sql_tbl = tbl if isinstance(tbl, tuple) else (tbl, tbl)

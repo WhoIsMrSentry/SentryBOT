@@ -263,11 +263,7 @@ class ServiceBase(abc.ABC):
                     logger.warning("Service %s health check failed: %s", self.name, health)
             except Exception as e:
                 logger.error("Health check failed for %s: %s", self.name, e)
-    
-    def add_shutdown_callback(self, callback: Callable[[], None]) -> None:
-        """Add a callback to run on shutdown."""
-        self._shutdown_callbacks.append(callback)
-    
+
     def _run_shutdown_callbacks(self) -> None:
         for callback in self._shutdown_callbacks:
             try:

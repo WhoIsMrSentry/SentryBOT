@@ -2,8 +2,69 @@ server:
   host: 0.0.0.0
   port: 8094
 
-gateway_base_url: http://127.0.0.1:8080
+gateway_base_url: http://127.0.0.1:8080  # yalniz tek basina calisirken; robotun icinde gateway kendi adresini verir
 persistence_path: data/scheduler_jobs.json
+
+# Hatirlatma, alarm ve zamanlayici (/scheduler/reminders). {text}: ne hatirlatilacak, {when}: asil saati
+reminders:
+  most: 50               # Ayni anda en fazla kac tane bekler
+  retry_delay_s: 3       # Biri konusuyorsa ya da ses gelmediyse bu kadar sonra yeniden dener (giderek seyreklesir)
+  daily_tries: 100       # Her gun calan icin en fazla deneme
+  late_after_s: 90       # Bundan gec soylenirse asil saatini de soyler
+  event: reminder.due    # Isik ve goz tepkisi (interactions)
+  sound: walle           # Kartin melodisi, konusmadan once (walle, bb8, bb8_1, bb8_2, bb8_3)
+  language: tr           # Dil soylenmediyse
+  say:
+    tr:
+      reminder: "Hatırlatma zamanı: {text}"
+      timer: "Süre doldu!"
+      late_reminder: "Geç kaldım, {when} için hatırlatacaktım: {text}"
+      late_timer: "Geç kaldım, süre {when} itibarıyla dolmuştu."
+      news: "{text}"
+      late_news: "{when} sularında söyleyecektim: {text}"
+    en:
+      reminder: "This is your reminder: {text}"
+      timer: "Time is up!"
+      late_reminder: "I am late, this was for {when}: {text}"
+      late_timer: "I am late, the time was up at {when}."
+      news: "{text}"
+      late_news: "I wanted to say this at {when}: {text}"
+
+# Suren gorevler: "biri gelirse haber ver" (/scheduler/watches)
+watches:
+  most: 20
+  forget_after_days: 30     # Bu surede olmazsa vazgecer
+  every_s: {comes: 0.5, leaves: 1, thing_seen: 5, battery_low: 30}  # Ne siklikla bakar
+  steady_s: 1.0             # Bu kadar suredir goruluyorsa gercekten biri vardir (tek karelik yanilma degil)
+  name_s: 2.5               # Taninan yuzler varken adsiz biri icin bu kadar bekler, belki tanir
+  away_s: 20                # Basini cevirip bu surede donen yeni gelmis sayilmaz
+  gone_s: 60                # Bu kadar suredir gorunmeyen gitmistir
+  battery_low_percent: 20   # Yuzde soylenmediyse
+  battery_again_percent: 5  # "Her seferinde" icin pilin once bu kadar dolmasi gerekir
+  happened: 10              # Olanlardan kacini aklinda tutar
+  can_do: >-                # Olay olunca kendiliginden yapabildigi isler; modele soylenir. Tekerlekler bilerek yok
+    change your lights, turn your head, dance, do a trick, play your melody, change your volume, and tell the weather,
+    the time, the date or your battery level. You never drive, stand up or use the laser by yourself
+  language: tr
+  say:                      # {call}: isteyenin adi ya da asagidaki cagri; {who}: gelen kisi ya da esya
+    tr:
+      call: "Haberin olsun"
+      comes: "{call}, {who} geldi."
+      leaves: "{call}, {who} gitti galiba, bir süredir görmüyorum."
+      anyone: {comes: "{call}, biri geldi.", leaves: "{call}, bir süredir kimseyi görmüyorum."}
+      stranger: {comes: "{call}, tanımadığım biri geldi.", leaves: "{call}, tanımadığım kişi gitti galiba, bir süredir görmüyorum."}
+      thing_seen: "{call}, {who} görüş alanımda{place}."
+      battery_low: "{call}, pilim azaldı, yüzde {percent} kaldı."
+      could_not: "Ama istediğin işi yapamadım: {do}."
+    en:
+      call: "Just so you know"
+      comes: "{call}, {who} is here."
+      leaves: "{call}, {who} seems to have left, I have not seen them for a while."
+      anyone: {comes: "{call}, somebody has come.", leaves: "{call}, I have not seen anybody for a while."}
+      stranger: {comes: "{call}, somebody I do not know has come.", leaves: "{call}, the person I do not know seems to have left."}
+      thing_seen: "{call}, I can see this: {who}{place}."
+      battery_low: "{call}, my battery is low, {percent} percent is left."
+      could_not: "But I could not do what you wanted: {do}."
 
 jobs:
   - id: gateway_health

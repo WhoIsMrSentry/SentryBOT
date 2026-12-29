@@ -5,6 +5,8 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from modules.gateway.readiness import until_the_end
+
 from ..services.store import StateStore
 
 _ALLOWED_OPERATIONAL_STATES = frozenset({
@@ -120,6 +122,6 @@ def get_router(store: StateStore) -> APIRouter:
             finally:
                 store.unsubscribe(_on_change)
 
-        return StreamingResponse(_events(), media_type="text/event-stream")
+        return StreamingResponse(until_the_end(_events()), media_type="text/event-stream")
 
     return r

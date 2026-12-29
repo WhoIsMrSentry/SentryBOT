@@ -5,7 +5,9 @@ from contextlib import asynccontextmanager
 
 from .config_loader import load_config
 from .api.router import get_router
+from .services.reminders import attach
 from .services.runner import Scheduler
+from .services.watches import attach_watches
 
 
 from typing import Any, Dict, Optional
@@ -21,6 +23,8 @@ def create_app(
         services=services,
         persist_path=cfg.get("persistence_path"),
     )
+    reminders = attach(sched, cfg, services or {})
+    watches = attach_watches(reminders, cfg)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -31,7 +35,7 @@ def create_app(
             await sched.stop()
 
     app = FastAPI(title="Scheduler Service", lifespan=lifespan)
-    app.include_router(get_router(cfg, sched))
+    app.include_router(get_router(cfg, sched, reminders, watches))
     return app
 
 

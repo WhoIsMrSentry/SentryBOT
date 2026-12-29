@@ -92,10 +92,6 @@ class CommandRouter:
         self._timeout = timeout
         self._registry.set_timeout(self._timeout)
 
-    def register_custom_command(self, handler: Any) -> None:
-        """Register a custom command handler."""
-        self._registry.register(handler)
-
     def get_help_text(self, admin: bool = False) -> str:
         return self._registry.get_help_text(admin)
 

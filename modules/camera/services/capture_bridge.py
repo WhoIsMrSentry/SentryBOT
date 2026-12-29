@@ -1,108 +1,178 @@
+"""A camera in a process of its own, started again when it dies or falls silent: on a Pi the system's own Python
+(bridge_worker.py), in WSL a Windows program (windows_webcam.py)."""
 from __future__ import annotations
 
-import os
+import json
+import logging
+from pathlib import Path
 import subprocess
-import sys
-from typing import Optional
-
-BRIDGE_WORKER_CODE = """
-import sys
-import struct
+import threading
 import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
-def main():
-    camera_num = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-    width = int(sys.argv[2]) if len(sys.argv) > 2 else 1280
-    height = int(sys.argv[3]) if len(sys.argv) > 3 else 720
-    fps = int(sys.argv[4]) if len(sys.argv) > 4 else 30
-    quality = int(sys.argv[5]) if len(sys.argv) > 5 else 80
-    flip = sys.argv[6].strip().lower() if len(sys.argv) > 6 else 'none'
-    pixel_format = sys.argv[7] if len(sys.argv) > 7 else 'RGB888'
+from .bridge_worker import HEADER, NOT_INSTALLED, PICTURE
 
-    try:
-        from picamera2 import Picamera2
-        import cv2
-    except Exception as exc:
-        sys.stderr.write(f"IMPORT_ERROR: {exc}\\n")
-        sys.stderr.flush()
-        sys.exit(1)
+logger = logging.getLogger("camera.bridge")
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+_WORKER = Path(__file__).with_name("bridge_worker.py")
 
-    try:
-        picam = Picamera2(camera_num)
-        config = picam.create_video_configuration(
-            main={"size": (width, height), "format": pixel_format},
-            controls={"FrameRate": float(max(1, fps))},
-            buffer_count=4,
-            queue=True,
-        )
-        picam.configure(config)
-        picam.start()
-    except Exception as exc:
-        sys.stderr.write(f"CONFIG_ERROR: {exc}\\n")
-        sys.stderr.flush()
-        sys.exit(2)
 
-    sys.stderr.write("READY\\n")
-    sys.stderr.flush()
+def _read_exact(stream: Any, size: int) -> bytes:
+    """Read ``size`` bytes, fewer only when the stream ends."""
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
 
-    encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), int(max(1, min(100, quality)))]
 
-    try:
-        while True:
-            req = picam.capture_request()
+class CameraProcess:
+    """What every such camera needs: patience, an end, and a new start. The rest is in the two kinds below and beside."""
+
+    def __init__(
+        self,
+        on_picture: Callable[[bytes], None],
+        *,
+        restart_waits_s: Sequence[float] = (1, 2, 5, 15, 30),
+        silence_s: float = 10.0,
+        first_picture_s: float = 180.0,
+    ) -> None:
+        self._on_picture = on_picture
+        self._waits = tuple(restart_waits_s) or (5.0,)
+        self._silence_s, self._first_picture_s = float(silence_s), float(first_picture_s)
+        self._proc: Optional[subprocess.Popen] = None
+        self._patience_ends = 0.0
+        self._pictures = 0
+        self.restarts = 0
+        self.error = ""
+
+    def _command(self) -> List[str]:
+        raise NotImplementedError
+
+    def _receive(self, stream: Any, stop: threading.Event) -> None:
+        raise NotImplementedError
+
+    def _hear(self, line: str) -> None:
+        """One line the process wrote about its troubles."""
+        raise NotImplementedError
+
+    def _arrived(self, picture: bytes) -> None:
+        self._patience_ends = time.monotonic() + self._silence_s
+        self._pictures += 1
+        self.error = ""
+        self._on_picture(picture)
+
+    def run(self, stop: threading.Event) -> None:
+        """Until `stop`, or until it is clear that the camera packages are not installed."""
+        failures = 0
+        while not stop.is_set():
+            before = self._pictures
             try:
-                frame = req.make_array("main")
-                if pixel_format.upper().startswith("RGB"):
-                    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-                if flip in ("h", "horizontal"):
-                    frame = cv2.flip(frame, 1)
-                elif flip in ("v", "vertical"):
-                    frame = cv2.flip(frame, 0)
-                elif flip in ("hv", "both", "180", "rotate180", "r180"):
-                    frame = cv2.flip(frame, -1)
-                elif flip in ("90", "rotate90", "r90"):
-                    frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
-                elif flip in ("270", "rotate270", "r270"):
-                    frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                code = self._one_life(stop)
+            except (LookupError, OSError, subprocess.SubprocessError) as exc:
+                code, self.error = None, str(exc)
+            if stop.is_set():
+                return
+            logger.warning("camera bridge ended (code %s): %s", code, self.error or "no reason given")
+            self.error = self.error or f"camera bridge ended (code {code})"
+            if code == NOT_INSTALLED:
+                return
+            failures = 0 if self._pictures > before else failures + 1
+            if stop.wait(self._waits[min(failures, len(self._waits) - 1)]):
+                return
+            self.restarts += 1
 
-                ok, encoded = cv2.imencode(".jpg", frame, encode_params)
-                if ok:
-                    b = encoded.tobytes()
-                    sys.stdout.buffer.write(struct.pack(">I", len(b)) + b)
-                    sys.stdout.buffer.flush()
-            finally:
-                req.release()
-    except (BrokenPipeError, KeyboardInterrupt):
-        pass
-    except Exception as exc:
-        sys.stderr.write(f"LOOP_ERROR: {exc}\\n")
-        sys.stderr.flush()
-    finally:
+    def close(self) -> None:
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        proc.terminate()
         try:
-            picam.stop()
-            picam.close()
-        except Exception:
-            pass
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
-if __name__ == "__main__":
-    main()
-"""
-
-
-def find_system_picam_python() -> Optional[str]:
-    """Locate a system Python binary (e.g. /usr/bin/python3) that has picamera2 available."""
-    candidates = ["/usr/bin/python3", "/usr/bin/python3.13", "/usr/bin/python3.12"]
-    for cand in candidates:
-        if os.path.isfile(cand) and cand != sys.executable:
+    def _one_life(self, stop: threading.Event) -> Optional[int]:
+        command = self._command()
+        self._patience_ends = time.monotonic() + self._first_picture_s
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as proc:
+            self._proc = proc
+            helpers = [
+                threading.Thread(target=work, args=(proc,), name="camera-bridge", daemon=True)
+                for work in (self._listen_for_errors, self._watch)
+            ]
+            for helper in helpers:
+                helper.start()
             try:
-                res = subprocess.run(
-                    [cand, "-c", "import picamera2; print('OK')"],
-                    capture_output=True,
-                    text=True,
-                    timeout=2,
-                )
-                if res.returncode == 0 and "OK" in res.stdout:
-                    return cand
-            except Exception:
-                pass
-    return None
+                self._receive(proc.stdout, stop)
+                if not stop.is_set():
+                    self._let_it_end(proc)
+            finally:
+                self.close()
+                for helper in helpers:  # also its last words belong to this life
+                    helper.join(timeout=1.5)
+        return proc.returncode
+
+    @staticmethod
+    def _let_it_end(proc: subprocess.Popen) -> None:
+        """Its stream ends a moment before it does; ended by us, it could not say why."""
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            logger.debug("the camera process goes on without its stream")
+
+    def _watch(self, proc: subprocess.Popen) -> None:
+        while proc.poll() is None:
+            if time.monotonic() > self._patience_ends:
+                self.error = "the camera sends no pictures"
+                proc.kill()
+                return
+            time.sleep(min(1.0, self._silence_s / 4))
+
+    def _listen_for_errors(self, proc: subprocess.Popen) -> None:
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line:
+                logger.debug("camera process: %s", line)
+                self._hear(line)
+
+
+class CameraBridge(CameraProcess):
+    """The camera of a Pi, in the Python where apt puts its packages."""
+
+    def __init__(
+        self,
+        python: str,
+        settings: Dict[str, Any],
+        on_picture: Callable[[bytes], None],
+        on_message: Callable[[Dict[str, Any]], None],
+        **patience: Any,
+    ) -> None:
+        super().__init__(on_picture, **patience)
+        self._python, self._settings, self._on_message = python, settings, on_message
+
+    def _command(self) -> List[str]:
+        return [self._python, str(_WORKER), json.dumps(self._settings)]
+
+    def _receive(self, stream: Any, stop: threading.Event) -> None:
+        while not stop.is_set():
+            header = _read_exact(stream, HEADER.size)
+            if len(header) < HEADER.size:
+                return
+            kind, length = HEADER.unpack(header)
+            if length > MAX_MESSAGE_BYTES:
+                self.error = f"invalid message size from the camera bridge: {length}"
+                return
+            data = _read_exact(stream, length)
+            if len(data) < length:
+                return
+            if kind == PICTURE:
+                self._arrived(data)
+            else:
+                self._on_message(json.loads(data))
+
+    def _hear(self, line: str) -> None:
+        if line.startswith("ERROR"):
+            self.error = line

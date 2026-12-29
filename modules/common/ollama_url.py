@@ -28,6 +28,8 @@ _ENV_OLLAMA_URL_KEYS: tuple[str, ...] = (
     "AGENT_OLLAMA_BASE_URL",
     "OLLAMA_BASE_URL",
 )
+# All the names an Ollama address goes by, also in packages that are not ours
+ENV_OLLAMA_URL_NAMES: tuple[str, ...] = (*_ENV_OLLAMA_URL_KEYS, "SENTRYBOT_OLLAMA_URL", "OLLAMA_HOST")
 
 
 def default_ollama_base_url() -> str:
@@ -136,6 +138,7 @@ def ensure_sentrybot_ollama_host_env() -> None:
 __all__ = [
     "DEFAULT_LOCAL_OLLAMA_URL",
     "DEFAULT_REMOTE_OLLAMA_URL",
+    "ENV_OLLAMA_URL_NAMES",
     "default_ollama_base_url",
     "unwrap_url",
     "is_bad_ollama_url",

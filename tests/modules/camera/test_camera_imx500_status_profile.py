@@ -26,6 +26,7 @@ class _Cap:
             "running": self.has_frame,
             "gave_up": False,
             "has_frame": self.has_frame,
+            "sees": self.has_frame,
             "opencv": {"available": True},
             "picamera2": {"available": False, "import_error": "missing"},
         }
