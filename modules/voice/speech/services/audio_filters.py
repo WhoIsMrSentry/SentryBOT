@@ -4,7 +4,9 @@ import logging
 import math
 import struct
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+from modules.voice.echo_canceller import EchoCanceller
 
 try:
     import numpy as np
@@ -12,6 +14,8 @@ except Exception:
     np = None
 
 logger = logging.getLogger("speech.audio_filters")
+
+_OWN_VOICE_GAIN = 0.1  # what is left of the robot's own sentence must not be read as somebody's words
 
 
 def downmix_stereo_pcm(chunk: bytes, dtype: str = "int16") -> bytes:
@@ -82,6 +86,9 @@ def apply_gain_pcm16(chunk: bytes, gain: float) -> bytes:
     return struct.pack("<" + "h" * len(out), *out)
 
 
+_WORD_S = 0.5  # who was loud enough is heard this much longer: "hemen dur" begins loud and ends quiet
+
+
 class SoftwareEchoGate:
     """Software Acoustic Echo Suppression (AES) and Barge-In Gate.
 
@@ -100,6 +107,7 @@ class SoftwareEchoGate:
         self.suppression_gain = float(suppression_gain)
         self.barge_in_ratio = float(barge_in_ratio)
         self.hold_time_s = float(hold_time_s)
+        self._let_through_until = 0.0
         self._tts_playing: bool = False
         self._last_tts_activity_ts: float = 0.0
         self._estimated_echo_rms: float = 1200.0
@@ -125,6 +133,8 @@ class SoftwareEchoGate:
         # If user speaks loudly over TTS, trigger barge-in and pass chunk through
         threshold = self._estimated_echo_rms * self.barge_in_ratio
         if input_rms >= threshold:
+            self._let_through_until = now + _WORD_S
+        if now < self._let_through_until:
             return chunk, True
 
         # Otherwise attenuate chunk to suppress speaker echo
@@ -137,6 +147,9 @@ class SpeechAudioFilterMixin:
 
     cfg: Dict[str, Any]
     capture: Any
+    recognizer: Any
+    _last_sound: Any = None
+    _called_at: float = 0.0  # a wake word was heard then, and the recogniser does not know it yet
     _direction: Any
     _last_angle: Optional[float]
     _last_angle_ts: float
@@ -148,6 +161,7 @@ class SpeechAudioFilterMixin:
     _utterance_pcm: bytearray
     _max_utterance_bytes: int
     _echo_gate: Optional[SoftwareEchoGate]
+    _echo_canceller: Optional[EchoCanceller]
 
     def set_tts_playback_state(self, active: bool, estimated_rms: float = 1200.0) -> None:
         """Inform speech filter about TTS playback status for acoustic echo suppression."""
@@ -204,10 +218,19 @@ class SpeechAudioFilterMixin:
             n += 1
         return math.sqrt(acc / n) if n else 0.0
 
-    def _condition_mono_chunk(self, mono: bytes, rms: float) -> bytes:
-        echo_gate = getattr(self, "_echo_gate", None)
+    def _condition_mono_chunk(self, mono: bytes, rms: float, heard_at: float = 0.0) -> bytes:
+        called = bool(getattr(getattr(self, "ears", None), "called", False))
+        echo_gate = None if called else getattr(self, "_echo_gate", None)  # the robot is silent, a person talks
+        canceller = getattr(self, "_echo_canceller", None)
         echo_suppressed = False
-        if echo_gate is not None:
+        cleaned = canceller.clean(np.frombuffer(mono, dtype="<i2"), heard_at) if canceller and heard_at else None
+        own_voice_removed = cleaned is not None and (cleaned.reliable or cleaned.own_voice_only)
+        if own_voice_removed:
+            echo_suppressed = cleaned.own_voice_only
+            mono = apply_gain_pcm16(cleaned.sound.tobytes(), _OWN_VOICE_GAIN if echo_suppressed else 1.0)
+        if self._last_sound is not None:
+            self._last_sound.add(mono, heard_at or time.time())
+        if echo_gate is not None and not own_voice_removed:
             echo_active = echo_gate.is_echo_active()
             mono, barge_in = echo_gate.process_chunk(mono, rms)
             if barge_in:
@@ -219,6 +242,18 @@ class SpeechAudioFilterMixin:
             mono = apply_gain_pcm16(mono, getattr(self, "_stt_input_gain", 1.0))
         self._append_utterance_pcm(mono)
         return mono
+
+    def _since_the_wakeword(self) -> List[bytes]:
+        """The sentence begins where the wake word ended, not where it was found."""
+        called_at, self._called_at = self._called_at, 0.0
+        since = self._last_sound.since(called_at)
+        self.recognizer.request_reset(drop_sec=0.0, called_ago_s=self._seconds_of(since))
+        self._last_frame_echo_suppressed = False
+        gain = getattr(self, "_stt_input_gain", 1.0)
+        return [apply_gain_pcm16(sound, gain) for sound in since]
+
+    def _seconds_of(self, sounds: List[bytes]) -> float:
+        return sum(map(len, sounds)) / (2.0 * self.recognizer.cfg.samplerate)
 
     def _direction_wrapper(self, stream):
         direction_est = getattr(self, "_direction", None)
@@ -277,7 +312,11 @@ class SpeechAudioFilterMixin:
             else:
                 mono = chunk
 
-            yield self._condition_mono_chunk(mono, rms)
+            sound = self._condition_mono_chunk(mono, rms, getattr(chunk, "heard_at", 0.0))
+            if self._called_at and self._last_sound is not None:
+                yield from self._since_the_wakeword()
+            else:
+                yield sound
 
 
 __all__ = [

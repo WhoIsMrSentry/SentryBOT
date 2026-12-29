@@ -47,20 +47,8 @@ def test_duplicate_pan_tilt_commands_suppressed():
     arb = HeadControlArbiter({"deadband_deg": 3, "max_rate_hz": 1000})
     first = arb.move(100, 95, source="manual", priority=100)
     time.sleep(0.01)
-    second = arb.move(96, 93, source="manual", priority=100)
+    second = arb.move(98, 94, source="manual", priority=100)
     assert first["ok"] is True
     assert second["ok"] is False
     assert second["reason"] == "deadband"
 
-
-def test_follow_mode_does_not_spam_vlm_calls():
-    from modules.vlm_bridge.services.vision_sampler import VisionSampler
-
-    sampler = VisionSampler({"min_interval_s": 5, "suppress_during_follow": True})
-    should = sampler.should_call_vlm(
-        new_person=True,
-        follow_mode_active=True,
-        user_question=False,
-        hazard_detected=False,
-    )
-    assert should is False

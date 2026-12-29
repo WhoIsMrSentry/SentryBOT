@@ -190,11 +190,16 @@ class PiSsd1306Driver:
             self._cmd(self._target_contrast)
             self._dimmed = False
 
+    def frame_bytes(self) -> bytes:
+        """Return an immutable copy of the 128x64 1-bit page-packed frame buffer."""
+        with self._lock:
+            return bytes(self._buffer)
+
     def show_pil_image(self, image: Any) -> None:
         with self._lock:
+            self._pil_to_buffer(image)
             if not self._ok and not self._maybe_reconnect_locked():
                 return
-            self._pil_to_buffer(image)
             dirty_pages = self._dirty_page_indices()
             now = time.monotonic()
             try:

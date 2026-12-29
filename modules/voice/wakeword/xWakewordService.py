@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import logging
 import math
+import re
 import threading
 import time
 from threading import Event, Lock, Thread
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Deque, Iterable, Iterator, Optional
 
 from fastapi import FastAPI
+import numpy as np
 
 from modules.voice.audio_router import get_audio_router
-from modules.voice.speech.services.audio_filters import SoftwareEchoGate
+from modules.voice.echo_canceller import EchoCanceller
+from modules.voice.speech.services.audio_filters import downmix_stereo_pcm
+from modules.voice.speech.services.wake_phrase import contains_wakeword
 from modules.voice.wakeword.config_loader import load_audio_router_config, load_config
 from modules.voice.wakeword.services.openwakeword_runner import OpenWakewordRunner
 from modules.voice.wakeword.services.wakeword_actions import WakewordActions, _now
@@ -25,6 +30,9 @@ except Exception:
     pass
 
 logger = logging.getLogger("wakeword")
+
+_OWN_NAME = re.compile(r"\bsentry\w*", re.IGNORECASE)
+_LEAD_S = 0.4  # sound from before the first loud moment; the "h" of "hey" is quiet
 
 
 def _chunk_rms_int16(chunk: bytes) -> float:
@@ -55,6 +63,8 @@ class WakewordService:
         self._lock = Lock()
         self._last_trigger_ts = 0.0
         self._active_window = False
+        self._window_number = 0
+        self._heard_at = 0.0  # when the sound that the detector gets now was heard
         self._thread: Optional[Thread] = None
         self._stream_iter: Optional[Iterator[bytes]] = None
         self._degraded_reason: Optional[str] = None
@@ -76,15 +86,12 @@ class WakewordService:
         self._vad_hangover_until = 0.0
         self._energy_gate_skipped = 0
         self._energy_gate_passed = 0
-        self._echo_gate = SoftwareEchoGate(
-            suppression_gain=float(ow_cfg.get("echo_suppression_gain", 0.05)),
-            barge_in_ratio=float(ow_cfg.get("echo_barge_in_ratio", 3.0)),
-            hold_time_s=float(ow_cfg.get("echo_hold_time_s", 0.75)),
-        )
-
+        self._speak_service: Any = None
+        self._echo_canceller = EchoCanceller() if ow_cfg.get("echo_canceller") else None
         try:
             audio_channels = int((self.cfg.get("audio", {}) or {}).get("channels", 1))
             ow_cfg.setdefault("input_channels", audio_channels)
+            self._channels = max(1, int(ow_cfg["input_channels"]))
             self._openwakeword = OpenWakewordRunner(ow_cfg)
         except Exception as exc:
             self._degraded_reason = str(exc)
@@ -101,34 +108,21 @@ class WakewordService:
             bool(self._degraded_reason),
         )
 
-    def set_tts_playback_state(self, active: bool, estimated_rms: float = 1200.0) -> None:
-        """Inform wakeword energy gate about active TTS playback to avoid self-interruption."""
-        gate = getattr(self, "_echo_gate", None)
-        if gate is None:
-            gate = SoftwareEchoGate(suppression_gain=0.05, barge_in_ratio=3.0, hold_time_s=0.75)
-            self._echo_gate = gate
-        gate.set_tts_playback(active, estimated_rms)
-
     def attach_speak_service(self, speak_service: Any) -> bool:
-        """Bridge SpeakService playback state to WakewordService to suppress TTS echo wakewords."""
-        register = getattr(speak_service, "register_playback_listener", None)
-        if not callable(register):
-            return False
-        register(lambda active, rms=1200.0: self.set_tts_playback_state(active, estimated_rms=rms))
-        return True
+        """Lets the robot tell its own voice from a person who says the wake word."""
+        self._speak_service = speak_service
+        return hasattr(speak_service, "saying")
+
+    def _robot_says_it(self) -> bool:
+        """Its own name is no wake word for the detector: a person may interrupt "Ben SentryBOT"."""
+        saying = getattr(getattr(self, "_speak_service", None), "saying", "")
+        return isinstance(saying, str) and contains_wakeword(_OWN_NAME.sub(" ", saying), include_phonetic=True)
 
     def _should_feed_wakeword(self, chunk: bytes, capture: Any = None) -> bool:
-        """Lightweight RMS/VAD and echo gate avoiding ONNX false triggers on TTS playback."""
+        """Spares the processor while the room is quiet. While the robot talks everything is let through: the model
+        finds the wake word over another voice, but not in sound with holes."""
         if not chunk:
             return False
-        rms: Optional[float] = None
-        gate = getattr(self, "_echo_gate", None)
-        if gate is not None and gate.is_echo_active():
-            rms = _chunk_rms_int16(chunk)
-            _, barge_in = gate.process_chunk(chunk, rms)
-            if not barge_in:
-                self._energy_gate_skipped += 1
-                return False
         if not self._vad_gate_enabled or self._vad_min_rms <= 0.0:
             self._energy_gate_passed += 1
             return True
@@ -143,9 +137,7 @@ class WakewordService:
             self._energy_gate_passed += 1
             return True
 
-        if rms is None:
-            rms = _chunk_rms_int16(chunk)
-        if rms >= self._vad_min_rms:
+        if _chunk_rms_int16(chunk) >= self._vad_min_rms:
             self._vad_hangover_until = now + self._vad_hangover_sec
             self._energy_gate_passed += 1
             return True
@@ -157,12 +149,31 @@ class WakewordService:
         self._energy_gate_skipped += 1
         return False
 
+    def _without_own_voice(self, chunk: bytes) -> bytes:
+        """While the robot talks: the same sound without its voice, once the filter can do that."""
+        canceller, heard_at = getattr(self, "_echo_canceller", None), getattr(chunk, "heard_at", 0.0)
+        if canceller is None or not heard_at:
+            return chunk
+        mono = downmix_stereo_pcm(chunk) if self._channels == 2 else chunk
+        cleaned = canceller.clean(np.frombuffer(mono, dtype="<i2"), heard_at)
+        return np.repeat(cleaned.sound, self._channels).tobytes() if cleaned.reliable else chunk
+
     def _gated_stream(self, stream: Iterable[bytes], capture: Any = None) -> Iterator[bytes]:
+        lead: Deque[bytes] = deque()
+        lead_bytes = int(_LEAD_S * 16000) * 2 * self._channels
         for chunk in stream:
             if self._stop_event.is_set():
                 break
+            self._heard_at = getattr(chunk, "heard_at", 0.0)
+            chunk = self._without_own_voice(chunk)
             if self._should_feed_wakeword(chunk, capture):
+                yield from lead
+                lead.clear()
                 yield chunk
+                continue
+            lead.append(chunk)
+            while sum(map(len, lead)) > lead_bytes:
+                lead.popleft()
 
     def start(self) -> None:
         with self._lock:
@@ -226,13 +237,6 @@ class WakewordService:
             self._thread = t
         t.start()
 
-    def _ensure_listener_restarted(self, retries: int = 6, delay_sec: float = 0.2) -> None:
-        for _ in range(max(1, retries)):
-            self.start_background()
-            time.sleep(max(0.05, delay_sec))
-            if self.listening:
-                return
-
     def stop(self) -> None:
         self._stop_event.set()
         with self._lock:
@@ -251,27 +255,31 @@ class WakewordService:
                 pass
 
     def _on_wakeword(self, wakeword: str) -> None:
-        now = _now()
+        """A wake word during the window of another one starts anew."""
+        now, heard_at = _now(), self._heard_at
         with self._lock:
-            if self._active_window:
-                return
             if now - self._last_trigger_ts < self.detector.cfg.cooldown_sec:
+                return
+            if self._robot_says_it():
+                logger.info("wake word ignored, the robot says it itself")
                 return
             self._last_trigger_ts = now
             self._active_window = True
-        logger.info("openwakeword detected: %s", wakeword)
+            self._window_number += 1
+            number = self._window_number
+        logger.info("Wake word: %s", wakeword)
         self.actions.interrupt_robot_speech()
-        logger.info("wakeword candidate: %s at %f (barge-in)", wakeword, now)
-        Thread(target=self._command_window, args=(wakeword,), daemon=True).start()
+        Thread(target=self._command_window, args=(wakeword, number, heard_at), daemon=True).start()
 
-    def _command_window(self, wakeword: str) -> None:
+    def _is_newest(self, number: int) -> bool:
+        with self._lock:
+            return number == self._window_number
+
+    def _command_window(self, wakeword: str, number: int, heard_at: float) -> None:
         try:
             self.actions.emit_event("wakeword.detected", wakeword)
             window_started_ts = _now()
-            try:
-                self.actions.start_speech(wakeword=wakeword)
-            except TypeError:
-                self.actions.start_speech()
+            self.actions.start_speech(wakeword=wakeword, heard_at=heard_at)
             if self.actions.listen_window_sec <= 0:
                 return
             deadline = _now() + self.actions.listen_window_sec
@@ -285,6 +293,8 @@ class WakewordService:
             while _now() < deadline:
                 if self._stop_event.is_set():
                     break
+                if not self._is_newest(number):
+                    return
                 if (
                     _now() >= grace_until
                     and self.actions.stop_on_final
@@ -295,15 +305,27 @@ class WakewordService:
             self.actions.stop_speech()
         finally:
             with self._lock:
-                self._active_window = False
+                self._active_window = self._active_window and number != self._window_number
 
     @property
     def listening(self) -> bool:
         with self._lock:
             return self._listening
 
+    def reset_calibration(self) -> dict[str, Any]:
+        ow = self._openwakeword
+        if ow is None or not hasattr(ow, "reset_calibration"):
+            return {"ok": False, "reason": "openwakeword_unavailable"}
+        return {"ok": True, **ow.reset_calibration()}
+
     def status(self) -> dict[str, Any]:
         openwakeword_ready = bool(self._openwakeword is not None)
+        ow = self._openwakeword
+        cal_info = (
+            ow.calibration_status()
+            if ow is not None and hasattr(ow, "calibration_status")
+            else {"enabled": False, "done": True, "threshold": None, "samples": 0}
+        )
         with self._lock:
             return {
                 "ok": bool(openwakeword_ready and not self._degraded_reason),
@@ -316,6 +338,7 @@ class WakewordService:
                 "degraded": bool(self._degraded_reason),
                 "degraded_reason": self._degraded_reason,
                 "openwakeword_ready": openwakeword_ready,
+                "calibration": cal_info,
                 "energy_gate": {
                     "enabled": self._vad_gate_enabled,
                     "min_rms": self._vad_min_rms,

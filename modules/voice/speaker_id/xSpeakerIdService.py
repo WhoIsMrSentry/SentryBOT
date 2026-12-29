@@ -103,9 +103,6 @@ class SpeakerIdService:
             "backend": "voiceprint_mvp",
         }
 
-    def identify_pcm(self, speaker_pcm: Any, samplerate: int = 16000) -> Dict[str, Any]:
-        return self.identify(speaker_pcm, samplerate)
-
     def list_profiles(self) -> List[str]:
         return self.store.names()
 

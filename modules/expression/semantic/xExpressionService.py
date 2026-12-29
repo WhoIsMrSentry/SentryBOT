@@ -111,7 +111,7 @@ class xExpressionService:
 
 def create_app(config_path: str | None = None) -> FastAPI:
     service = xExpressionService(config_path=config_path)
-    router = get_router(service.engine)
+    router = get_router(service.engine, service.output_bridge)
     if hasattr(router, "set_arbiter"):
         router.set_arbiter(service.arbiter)
 

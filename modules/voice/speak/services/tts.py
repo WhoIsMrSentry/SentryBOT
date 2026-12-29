@@ -17,6 +17,7 @@ from .lang_detect import (
     piper_voice_for_language,
     resolve_speak_language,
 )
+from .ema_model import EmaModel
 from .pcm import PCM
 from .tts_piper_model import (  # noqa: F401
     PersistentPiperModel,
@@ -24,7 +25,7 @@ from .tts_piper_model import (  # noqa: F401
     _wav_bytes_to_pcm,
     _int16_bytes_to_pcm,
 )
-from .tts_remote_backends import TTSBackend, XTTSHttpBackend, RemoteTTSHttpBackend
+from .tts_remote_backends import RemoteTTSHttpBackend, TTSBackend
 
 logger = logging.getLogger("speak.tts")
 _synth_cancel = threading.Event()
@@ -90,21 +91,21 @@ def _dummy_allowed(cfg: Dict[str, Any]) -> bool:
 
 
 class PiperBackend(TTSBackend):
+    """The voices on the robot itself. Most are Piper models, an entry with `engine: ema` is an EMA one."""
+
     def __init__(self, cfg: TTSConfig, piper_cfg: Dict[str, Any]) -> None:
         self.tcfg = cfg
         self.piper_cfg = copy.deepcopy(piper_cfg)
         self.default_voice = str(piper_cfg.get("voice", "tr")).strip().lower() or "tr"
-        self._models: Dict[str, PersistentPiperModel] = {}
-        self._ensure_model(self.default_voice)
-        preload = piper_cfg.get("preload_voices", [])
-        if isinstance(preload, list):
-            for voice_key in preload:
-                key = str(voice_key or "").strip().lower()
-                if key and key != self.default_voice:
-                    try:
-                        self._ensure_model(key)
-                    except Exception as exc:
-                        logger.warning("Piper preload skipped for voice=%s: %s", key, exc)
+        self._models: Dict[str, Any] = {}
+        speaking = list(dict.fromkeys((piper_cfg.get("language_voices") or {}).values()))
+        for voice_key in piper_cfg.get("preload_voices") or speaking or [self.default_voice]:
+            try:
+                self._ensure_model(str(voice_key or ""))
+            except Exception as exc:
+                logger.warning("Piper preload skipped for voice=%s: %s", voice_key, exc)
+        if not self._models:
+            self._ensure_model(self.default_voice)
 
     def _voice_cfg(self, voice_key: str) -> Dict[str, Any]:
         voices = self.piper_cfg.get("voices", {})
@@ -113,19 +114,21 @@ class PiperBackend(TTSBackend):
         entry = voices.get(voice_key)
         return dict(entry) if isinstance(entry, dict) else {}
 
-    def _ensure_model(self, voice_key: str) -> PersistentPiperModel:
+    def _ensure_model(self, voice_key: str) -> Any:
         key = str(voice_key or self.default_voice).strip().lower() or self.default_voice
         model = self._models.get(key)
         if model is not None:
             return model
         resolved = self._voice_cfg(key)
         try:
-            model = PersistentPiperModel(self.tcfg, self.piper_cfg, resolved, synth_cancel=_synth_cancel)
+            kind = EmaModel if str(resolved.get("engine") or "").strip().lower() == "ema" else PersistentPiperModel
+            model = kind(self.tcfg, self.piper_cfg, resolved, synth_cancel=_synth_cancel)
         except Exception:
-            if key != self.default_voice:
-                logger.warning("Piper voice %s unavailable; using %s", key, self.default_voice)
-                return self._ensure_model(self.default_voice)
-            raise
+            any_other = next(iter(self._models.values()), None)
+            model = any_other if key == self.default_voice else self._ensure_model(self.default_voice)
+            if model is None:
+                raise
+            logger.warning("Piper voice %s unavailable; %s speaks instead", key, Path(model.model_path).stem)
         self._models[key] = model
         return model
 
@@ -191,7 +194,7 @@ class TextToSpeech:
             if tcfg.engine == "piper":
                 return PiperBackend(tcfg, cfg.get("piper", {}) if isinstance(cfg.get("piper"), dict) else {})
             if tcfg.engine == "xtts":
-                return XTTSHttpBackend(tcfg, cfg.get("xtts", {}) if isinstance(cfg.get("xtts"), dict) else {})
+                return UnavailableBackend(tcfg, "copied voices (xtts) are only on the remote server")
             return UnavailableBackend(tcfg, f"unsupported TTS engine: {tcfg.engine}")
         except Exception as exc:
             reason = str(exc)
@@ -200,6 +203,25 @@ class TextToSpeech:
                 return DummyBackend(tcfg)
             logger.warning("TTS unavailable: %s", reason)
             return UnavailableBackend(tcfg, reason)
+
+    def use_voice(self, language: str, voice: str) -> Dict[str, Any]:
+        """Another voice of the robot speaks this language from the next sentence on. It is loaded now, not then."""
+        piper = self._base_cfg.setdefault("piper", {})
+        if voice not in (piper.get("voices") or {}):
+            raise ValueError(f"{voice} adında bir ses yok")
+        if isinstance(self.backend, PiperBackend):
+            model = self.backend._ensure_model(voice)
+            if any(other is model for key, other in self.backend._models.items() if key != voice):
+                raise ValueError(f"{voice} sesinin dosyaları yok")  # the reserve would speak, and nobody would know why
+        piper["language_voices"] = {**(piper.get("language_voices") or {}), language: voice}
+        return {"voice": voice}
+
+    def set_volume(self, volume: float) -> Dict[str, Any]:
+        """How loud the robot's own voices are, 1.0 as they were recorded."""
+        self._base_cfg.setdefault("piper", {})["volume"] = float(volume)
+        with self._cache_lock:
+            self._pcm_cache.clear()  # these sentences were made in the old loudness
+        return {"volume": float(volume)}
 
     def is_available(self) -> bool:
         return not isinstance(self.backend, UnavailableBackend)
@@ -259,12 +281,10 @@ class TextToSpeech:
 
     def _backend_cache_key(self, requested_engine: str, cfg: Dict[str, Any]) -> tuple[Any, ...]:
         remote_cfg = cfg.get("remote", {}) if isinstance(cfg.get("remote"), dict) else {}
-        xtts_cfg = cfg.get("xtts", {}) if isinstance(cfg.get("xtts"), dict) else {}
         return (
             requested_engine,
             bool(remote_cfg.get("enabled", False)),
             str(remote_cfg.get("endpoint") or ""),
-            str(xtts_cfg.get("endpoint") or ""),
         )
 
     def _get_or_build_backend(self, requested_engine: str, cfg: Dict[str, Any]) -> TTSBackend:
@@ -337,24 +357,25 @@ class TextToSpeech:
                 self._pcm_cache_put(cache_key, pcm)
             return pcm
 
-        if isinstance(backend, (XTTSHttpBackend, RemoteTTSHttpBackend)):
-            speaker_wav = overrides.get("speaker_wav") if isinstance(overrides, dict) else None
-            language = overrides.get("language") if isinstance(overrides, dict) else None
-            cache_key = (backend.__class__.__name__, requested_engine, language or "", str(speaker_wav or ""), text)
+        if isinstance(backend, RemoteTTSHttpBackend):
+            how = {key: (overrides or {}).get(key) for key in ("speaker_wav", "language")}
+            runtime = cfg.get("piper", {}) if isinstance(cfg.get("piper"), dict) else {}
+            voice_key = self._resolve_piper_voice(text, cfg, overrides) if requested_engine == "piper" else None
+            prosody = tuple(str(runtime.get(key, "")) for key in ("length_scale", "noise_scale", "noise_w"))
+            cache_key = ("remote", requested_engine, voice_key, *how.values(), *prosody, text)
             if len(text) <= self._pcm_cache_max_chars:
                 cached = self._pcm_cache_get(cache_key)
                 if cached is not None:
                     return cached
             try:
-                pcm = backend.synthesize(text, speaker_wav=speaker_wav, language=language)
+                pcm = backend.synthesize(text, voice_key=voice_key, runtime=runtime, **how)
             except Exception as exc:
                 if "synthesis_cancelled" in str(exc) or _synth_cancel.is_set():
                     raise
-                logger.warning("remote TTS failed (%s); falling back to cached local Piper", exc)
+                logger.warning("the remote voice failed (%s), the robot speaks itself", exc)
                 local = self._get_fallback_piper(cfg)
-                voice_key = self._resolve_piper_voice(text, cfg, overrides)
-                piper_cfg = cfg.get("piper", {}) if isinstance(cfg.get("piper"), dict) else {}
-                return local.synthesize(text, voice_key=voice_key, runtime=piper_cfg)
+                voice_key = voice_key or self._resolve_piper_voice(text, cfg, overrides)
+                return local.synthesize(text, voice_key=voice_key, runtime=runtime)
             if len(text) <= self._pcm_cache_max_chars:
                 self._pcm_cache_put(cache_key, pcm)
             return pcm
@@ -377,7 +398,6 @@ __all__ = [
     "TTSUnavailableError",
     "PersistentPiperModel",
     "PiperBackend",
-    "XTTSHttpBackend",
     "RemoteTTSHttpBackend",
     "TTSBackend",
     "cancel_synthesis",

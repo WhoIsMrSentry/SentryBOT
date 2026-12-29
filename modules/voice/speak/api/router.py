@@ -59,6 +59,7 @@ def _split_text_chunks(text: str, max_chars: int = 180) -> list[str]:
 def get_router(service: SpeakService) -> APIRouter:
     router = APIRouter()
     stream_jobs: Dict[str, Dict[str, Any]] = {}
+    job_ended = threading.Condition()  # wakes everyone who waits for a job as soon as one ends
     queue_obj: SpeechPriorityQueue = getattr(service, "priority_queue", None) or SpeechPriorityQueue(
         stop_callback=service.stop
     )
@@ -121,6 +122,7 @@ def get_router(service: SpeakService) -> APIRouter:
                     language=payload.get("language"),
                     trace_id=f"{trace_id}-c{index}",
                     voice=payload.get("voice"),
+                    up_next=chunks[index] if index < len(chunks) else "",
                 )
                 if not result.get("ok"):
                     raise RuntimeError(str(result.get("detail") or result.get("error") or "TTS failed"))
@@ -144,6 +146,8 @@ def get_router(service: SpeakService) -> APIRouter:
                         return
                 continue
             _run_stream_job(req.options)
+            with job_ended:
+                job_ended.notify_all()
 
     def _ensure_worker_started() -> None:
         nonlocal worker_thread
@@ -155,10 +159,15 @@ def get_router(service: SpeakService) -> APIRouter:
     @router.get("/speak/status")
     async def status() -> Dict[str, Any]:
         health = service.tts.health()
+        from modules.voice.speak.xSpeakService import _TONE_PRESETS
+
+        pending = int(getattr(queue_obj, "pending_count", 0 if queue_obj.is_empty else 1))
         return {
             "ready": bool(health.get("available", False)),
             "tts": health,
             "is_speaking": bool(getattr(service, "is_speaking", False)),
+            "queue_pending": pending,
+            "available_tones": list(_TONE_PRESETS.keys()),
         }
 
     @router.get("/speak/latency/latest")
@@ -201,6 +210,22 @@ def get_router(service: SpeakService) -> APIRouter:
             latency_trace.finish(trace_id, "failed", {"detail": repr(exc)})
             return {"ok": False, "trace_id": trace_id, "error": repr(exc)}
 
+    def _chunks(text: str, payload: Dict[str, Any]) -> list[str]:
+        default_chunk = int(getattr(service, "stream_max_chunk_chars", 180))
+        max_chars = max(40, int(payload.get("max_chunk_chars", default_chunk)))
+        cleaner = getattr(service, "_clean_text_for_speech", None)
+        return [c for c in _split_text_chunks(text, max_chars) if (cleaner(c) if callable(cleaner) else c.strip())]
+
+    @router.post("/speak/prepare")
+    async def prepare(payload: dict) -> Dict[str, Any]:
+        """Voice the first part of what `/speak/say_stream` will be asked to say next."""
+        text = service._clean_text_for_speech(str(payload.get("text", "")))
+        chunks = _chunks(text, payload)
+        if not chunks:
+            return {"ok": True, "skipped": True}
+        voice = {key: payload.get(key) for key in ("engine", "tone", "speaker_wav", "language", "voice")}
+        return await asyncio.to_thread(service.prepare, chunks[0], **voice)
+
     @router.post("/speak/say_stream")
     async def say_stream(payload: dict) -> Dict[str, Any]:
         _prune_stream_jobs()
@@ -212,15 +237,7 @@ def get_router(service: SpeakService) -> APIRouter:
         trace_id = str(payload.get("trace_id") or uuid.uuid4().hex[:16])
         if not text:
             return {"ok": True, "job_id": "", "trace_id": trace_id, "chunks": 0, "skipped": True}
-        default_chunk = int(getattr(service, "stream_max_chunk_chars", 180))
-        chunks = [
-            c
-            for c in _split_text_chunks(
-                text,
-                max_chars=max(40, int(payload.get("max_chunk_chars", default_chunk))),
-            )
-            if (cleaner(c) if callable(cleaner) else c.strip())
-        ]
+        chunks = _chunks(text, payload)
         if not chunks:
             return {"ok": True, "job_id": "", "trace_id": trace_id, "chunks": 0, "skipped": True}
 
@@ -254,9 +271,16 @@ def get_router(service: SpeakService) -> APIRouter:
         _ensure_worker_started()
         return {"ok": True, "job_id": job_id, "trace_id": trace_id, "chunks": len(chunks)}
 
+    def _wait_for_end(job: Dict[str, Any], seconds: float) -> None:
+        with job_ended:
+            job_ended.wait_for(lambda: job.get("status") not in {"queued", "running"}, timeout=seconds)
+
     @router.get("/speak/jobs/{job_id}")
-    async def job_status(job_id: str) -> Dict[str, Any]:
+    async def job_status(job_id: str, wait_s: float = 0.0) -> Dict[str, Any]:
+        """State of a job; with `wait_s` the answer comes when the job ends, or after that time."""
         job = stream_jobs.get(str(job_id))
+        if job is not None and wait_s > 0:
+            await asyncio.to_thread(_wait_for_end, job, min(5.0, wait_s))
         return {"ok": job is not None, "job": job}
 
     @router.post("/speak/play")

@@ -1,7 +1,7 @@
 fastapi>=0.110
 uvicorn[standard]>=0.23
-# Optional, only on Raspberry Pi 5 SPI setup
-# pi5neo
+# The lights, on the SPI line of the Pi 5
+pi5neo>=1.1,<2; platform_machine == "aarch64"
 
 # Optional, for Arduino serial control
 # pyserial

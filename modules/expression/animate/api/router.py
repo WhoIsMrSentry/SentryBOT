@@ -24,20 +24,21 @@ def get_router(anim: xAnimateService) -> APIRouter:
         return anim.status()
 
     @r.post("/run")
-    async def run(name: str, speed: float = 1.0, loop: bool = Query(False)):
+    async def run(name: str, speed: float = 1.0, loop: bool = Query(False), wait: bool = Query(True)):
+        """``wait=false`` (and a loop) answers after the first step; ``ok`` then says whether the body takes part."""
         if not math.isfinite(speed) or speed <= 0.0:
             raise HTTPException(status_code=400, detail="speed must be finite and > 0")
         try:
             # Pre-validate name & YAML file before launching execution
+            name = anim.pick(name)
             anim.load(name)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=f"animation not found: {name}") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        if loop:
-            anim.start_async(name, speed=speed, loop=True)
-            return {"ok": True, "loop": True, "status": "running", "name": name}
+        if loop or not wait:
+            return {"loop": loop, **await run_in_threadpool(anim.begin, name, speed=speed, loop=loop)}
 
         timeout_s = max(1.0, float(anim.cfg.get("run_timeout_s", 30.0)))
         try:

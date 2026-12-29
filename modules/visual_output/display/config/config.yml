@@ -15,9 +15,8 @@ screen:
   image_format: png         # png | jpeg | webp
 
 remote_image_gen:
-  enabled: false            # enable when PC remote_image_server is running
-  endpoint: http://whoismrsentry.local:8092
-  auth_token: ""
+  enabled: false            # filled in from remote_server in config/agent.yaml
+  endpoint: ''
   timeout_s: 15.0
   poll_interval_s: 1.5
   max_wait_s: 240.0

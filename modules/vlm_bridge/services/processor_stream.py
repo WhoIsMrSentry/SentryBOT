@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import logging
 import queue
 import threading
@@ -13,6 +12,9 @@ except ImportError:
     cv2 = None  # type: ignore
 
 import requests
+
+from modules.common.failure_log import note_failure
+from modules.gateway.readiness import is_gateway_stopping
 
 logger = logging.getLogger("vlm_bridge")
 
@@ -31,6 +33,10 @@ class ProcessorStreamMixin:
     _inference_thread: Optional[threading.Thread]
     _frame_lock: threading.Lock
     _latest_raw_frame: Optional[Any]
+    _frame_number: int
+    _frame_at: float
+    _camera_off_after_s: float
+    people_watch: Any
     _latest_annotated_frame: Optional[bytes]
     latest_results: List[Dict[str, Any]]
     blind_mode_enabled: bool
@@ -74,13 +80,11 @@ class ProcessorStreamMixin:
             logger.info("Vision hybrid capture started (remote infer + local frames)")
 
     def _hybrid_vlm_loop(self) -> None:
-        interval = max(4.0, float(getattr(getattr(self, "vision_sampler", None), "min_interval_s", 5.0)))
-        while not self._stop_event.is_set():
-            try:
-                self._maybe_sample_vlm(list(self.latest_results))
-            except Exception:
-                pass
-            time.sleep(interval)
+        """Another computer finds the people; the model still looks at the picture of this camera."""
+        while not self._stop_event.wait(1.0):
+            frame = self._grab_frame()
+            if frame is not None:
+                self._maybe_look(frame, list(self.latest_results))
 
     def stop_stream_processing(self) -> None:
         if self.processing_mode != "local" and not self.hybrid_local_capture:
@@ -232,9 +236,7 @@ class ProcessorStreamMixin:
                 cap = None
                 continue
 
-            with self._frame_lock:
-                self._latest_raw_frame = frame
-
+            self._note_frame(frame)
             time.sleep(0.003)
 
         if cap is not None:
@@ -243,40 +245,53 @@ class ProcessorStreamMixin:
             except Exception:
                 pass
 
+    def _note_frame(self, frame: Any) -> None:
+        with self._frame_lock:
+            self._latest_raw_frame = frame
+            self._frame_number += 1
+            self._frame_at = time.monotonic()
+        self._note_picture(self._camera_off_after_s)
+
     def _inference_loop(self) -> None:
+        """Every new picture once; without new ones the robot does not see any more."""
+        done = 0
         while not self._stop_event.is_set():
-            frame = None
             with self._frame_lock:
-                if self._latest_raw_frame is not None:
-                    frame = self._latest_raw_frame.copy()
-
-            if frame is None:
-                time.sleep(0.08)
+                number, frame = self._frame_number, self._latest_raw_frame
+            if number == done or frame is None:
+                if not self.sees():
+                    self._nothing_to_see()
+                self._stop_event.wait(0.02)
                 continue
-
-            parsed_results, annotated = self._analyze_frame(frame, enable_follow=True)
-            if self._onsensor_active():
-                extras = self._onsensor_object_results(frame_shape=frame.shape)
-                if extras:
-                    parsed_results = list(parsed_results) + extras
-            self.latest_results = parsed_results
-
-            self._maybe_sample_vlm(parsed_results)
-            self._enqueue_side_effects(parsed_results)
-
-            cond = getattr(self, "_mjpeg_cond", None)
-            subs = int(getattr(self, "_mjpeg_subscribers", 0) or 0)
-            if cv2 is not None and subs > 0:
-                ok, buf = cv2.imencode(".jpg", annotated)
-                if ok:
-                    with self._frame_lock:
-                        self._latest_annotated_frame = buf.tobytes()
-                    if cond is not None:
-                        with cond:
-                            self._mjpeg_seq = int(getattr(self, "_mjpeg_seq", 0)) + 1
-                            cond.notify_all()
-
+            done = number
+            try:
+                self._take_in(frame)
+            except Exception as exc:
+                note_failure("a camera picture", exc, logger)
             time.sleep(0.05)
+
+    def _take_in(self, frame: Any) -> None:
+        results = self._analyze_frame(frame, enable_follow=True)
+        self.latest_results = results
+        self._maybe_look(frame, results)
+        self._enqueue_side_effects(results)
+        if cv2 is not None and int(getattr(self, "_mjpeg_subscribers", 0) or 0) > 0:
+            self._show(self._draw(frame, results))
+
+    def _nothing_to_see(self) -> None:
+        """The camera is off: that is not the same as an empty room, so nobody has left."""
+        self.people_watch.camera_off()
+        self.latest_results = []
+
+    def _show(self, picture: Any) -> None:
+        ok, jpeg = cv2.imencode(".jpg", picture)
+        if not ok:
+            return
+        with self._frame_lock:
+            self._latest_annotated_frame = jpeg.tobytes()
+        with self._mjpeg_cond:
+            self._mjpeg_seq += 1
+            self._mjpeg_cond.notify_all()
 
     def generate_frames(self) -> Generator[bytes, None, None]:
         cond = getattr(self, "_mjpeg_cond", None)
@@ -287,7 +302,7 @@ class ProcessorStreamMixin:
             self._mjpeg_subscribers = int(getattr(self, "_mjpeg_subscribers", 0)) + 1
         last_seq = -1
         try:
-            while not self._stop_event.is_set():
+            while not self._stop_event.is_set() and not is_gateway_stopping():
                 with cond:
                     if self._stop_event.is_set():
                         break
@@ -313,56 +328,23 @@ class ProcessorStreamMixin:
     def analyze_snapshot(self) -> List[Dict[str, Any]]:
         if self.processing_mode != "local":
             return [{"error": "Local analysis disabled in remote mode"}]
-
-        if self._is_http_camera_source():
-            frame = None
-            with self._frame_lock:
-                if self._latest_raw_frame is not None:
-                    frame = self._latest_raw_frame.copy()
-            if frame is None:
-                return [{"error": "No frame available yet"}]
-            results, _annotated = self._analyze_frame(frame, enable_follow=False)
-            return results
-
-        if cv2 is None:
-            return [{"error": "OpenCV not available"}]
-        cap = cv2.VideoCapture(self.camera_source)
-        if not cap.isOpened():
-            return [{"error": "Could not open camera"}]
-        ok, frame = cap.read()
-        cap.release()
-        if not ok or frame is None:
-            return [{"error": "Failed to capture frame"}]
-
-        results, _annotated = self._analyze_frame(frame, enable_follow=False)
-        return results
+        frame = self._grab_frame()
+        if frame is None:
+            return [{"error": "No frame available yet"}]
+        return self._analyze_frame(frame, enable_follow=False)
 
     def _grab_frame(self) -> Optional[Any]:
+        """The newest picture; None when the camera gives none, for an old one does not show the present."""
         with self._frame_lock:
-            if self._latest_raw_frame is not None:
+            fresh = time.monotonic() - self._frame_at <= self._camera_off_after_s
+            if self._latest_raw_frame is not None and fresh:
                 return self._latest_raw_frame.copy()
-        if self._is_http_camera_source():
+        capturing = self._capture_thread is not None and self._capture_thread.is_alive()
+        if capturing or self._is_http_camera_source() or cv2 is None:
             return None
-        if cv2 is None:
-            return None
+        cap = cv2.VideoCapture(self.camera_source)
         try:
-            cap = cv2.VideoCapture(self.camera_source)
-            if cap.isOpened():
-                ok, snap = cap.read()
-                cap.release()
-                if ok and snap is not None:
-                    return snap
-        except Exception:
-            pass
-        return None
-
-    def _encode_frame_b64(self, frame: Any, quality: int = 80) -> Optional[str]:
-        if cv2 is None:
-            return None
-        try:
-            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
-            if not ok:
-                return None
-            return base64.b64encode(buf.tobytes()).decode("ascii")
-        except Exception:
-            return None
+            ok, picture = cap.read() if cap.isOpened() else (False, None)
+            return picture if ok else None
+        finally:
+            cap.release()

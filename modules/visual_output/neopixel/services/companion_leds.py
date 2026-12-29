@@ -1,6 +1,10 @@
 """Companion LED modes: jewel thinking ring, center eye, face, wake spin.
 
 Layout (config-driven): jewel indices + stick segments for brows.
+
+It owns the LEDs. At rest (`eye`, `face`) it lends them to a short effect and takes them
+back afterwards; in a conversation it does not. While the robot speaks the light follows
+the loudness of its voice, whatever the mode.
 """
 
 from __future__ import annotations
@@ -8,7 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .companion_led_helpers import (
     Color,
@@ -27,14 +31,17 @@ class CompanionLedController(CompanionLedRenderMixin):
     """Background renderer for jewel + stick companion animations."""
 
     VALID_MODES = {"off", "listen", "thinking", "eye", "face", "wake_spin", "wake_chase"}
+    RESTING_MODES = {"eye", "face"}
 
     def __init__(
         self,
         driver: Any,
         cfg: Optional[Dict[str, Any]] = None,
         frame_lock: Optional[threading.RLock] = None,
+        voice: Optional[Callable[[float], Optional[float]]] = None,
     ) -> None:
         self._driver = driver
+        self._voice = voice or (lambda _at: None)  # loudness 0..1 of the robot's own voice, None = silent
         self._frame_lock = frame_lock or threading.RLock()
         self._cfg = cfg if isinstance(cfg, dict) else {}
         layout = self._cfg.get("layout", {}) if isinstance(self._cfg.get("layout"), dict) else {}
@@ -103,6 +110,19 @@ class CompanionLedController(CompanionLedRenderMixin):
         self._wake_spin_wait_ms = float(wake_spin.get("wait_ms", 45))
         self._wake_spin_next_mode = str(wake_spin.get("next_mode", "eye")).strip().lower()
 
+        effects = self._cfg.get("effects", {}) if isinstance(self._cfg.get("effects"), dict) else {}
+        self.effect_hold_s = float(effects.get("hold_s", 1.5))
+        self.effect_max_s = float(effects.get("max_s", 4.0))
+        self._lent_until = 0.0
+        self._conversation_max_s = float(effects.get("conversation_max_s", 45.0))
+        self._mode_since = 0.0
+        self._order_stays_s = float(effects.get("order_stays_s", 1800.0))
+        self._order_waits_s = float(effects.get("order_waits_s", 30.0))
+        self._kept: Optional[tuple[Color, float]] = None  # the colour that breathes at rest, until when
+        self._painted: Dict[int, Color] = {}  # lights that somebody gave a colour of their own
+        self._painted_until = 0.0
+        self._waiting: Optional[tuple[Callable[[], Any], float]] = None
+
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._wakeup = threading.Event()
@@ -129,10 +149,87 @@ class CompanionLedController(CompanionLedRenderMixin):
         with self._lock:
             return self._mode not in {"", "off"}
 
+    @property
+    def lent(self) -> bool:
+        """An effect has the LEDs."""
+        return time.monotonic() < self._lent_until
+
+    @property
+    def is_busy(self) -> bool:
+        """The light tells something about the conversation: no effect may cover it."""
+        return self.is_active and (self.mode not in self.RESTING_MODES or self._voice(time.time()) is not None)
+
+    def lend(self, seconds: float) -> bool:
+        """Leave the LEDs to an effect for a while; False when they are needed. Nothing to do when off."""
+        if self.is_busy or self.keeps_a_plain_light:
+            return False
+        if self.is_active:
+            self._lent_until = time.monotonic() + max(0.0, seconds)
+        return True
+
+    def take_back(self) -> None:
+        with self._lock:
+            self._lent_until = 0.0
+            self._last_rendered_frame = None
+
+    def keep(self, color: Optional[Color], breathing: bool = False) -> None:
+        """Somebody asked for this light: it is the resting light for a long while. None: the usual one."""
+        until = time.monotonic() + self._order_stays_s
+        with self._lock:
+            self._kept = (color, until) if breathing and color is not None else None
+            self._painted = {} if breathing or color is None else dict.fromkeys(self._companion_indices(), color)
+            self._painted_until = until
+            self._waiting = None  # the last wish counts
+            self._last_rendered_frame = None
+
+    def paint(self, pixels: Mapping[int, Optional[Color]]) -> None:
+        """Give single lights a colour of their own; None gives a light back to the robot."""
+        with self._lock:
+            wanted = {**self._painted_lights(), **pixels}
+            self._painted = {index: color for index, color in wanted.items() if color is not None}
+            self._painted_until = time.monotonic() + self._order_stays_s
+            self._waiting = None
+            self._last_rendered_frame = None
+
+    def when_free(self, action: Callable[[], Any]) -> None:
+        """Do this as soon as the conversation leaves the LEDs alone, unless that takes too long."""
+        with self._lock:
+            self._waiting = (action, time.monotonic() + self._order_waits_s)
+
+    @property
+    def keeps_a_plain_light(self) -> bool:
+        return self.is_active and bool(self._painted_lights())
+
+    def _kept_light(self) -> Optional[Color]:
+        kept = self._kept
+        return kept[0] if kept is not None and time.monotonic() < kept[1] else None
+
+    def _painted_lights(self) -> Dict[int, Color]:
+        return self._painted if time.monotonic() < self._painted_until else {}
+
+    def _shown_paint(self, mode: str, level: Optional[float]) -> Dict[int, Color]:
+        """The colours of single lights show at rest; all lights dark also in a conversation, for off means off."""
+        painted = self._painted_lights()
+        resting = mode in self.RESTING_MODES and level is None
+        all_dark = len(painted) == len(self._companion_indices()) and not any(map(any, painted.values()))
+        return painted if mode != "wake_spin" and (resting or all_dark) else {}
+
+    def _do_what_waited(self) -> None:
+        if self._waiting is None or self.is_busy:
+            return
+        with self._lock:
+            (action, until), self._waiting = self._waiting, None
+        if time.monotonic() < until:
+            action()
+
     def status(self) -> Dict[str, Any]:
         with self._lock:
             return {
                 "mode": self._mode,
+                "lent": self.lent,
+                "asked_for": self._kept_light() is not None or bool(self._painted_lights()),
+                "painted": sorted(self._painted_lights()),
+                "centre": self._jewel_start + self._center_rel,
                 "pending_mode": self._pending_mode,
                 "active_semantic_animation": self._active_semantic_animation,
                 "renderer_alive": bool(self._thread and self._thread.is_alive()),
@@ -214,13 +311,14 @@ class CompanionLedController(CompanionLedRenderMixin):
 
     def set_mode(self, mode: str) -> bool:
         mode = str(mode or "off").strip().lower()
-        aliases = {"vu": "listen", "listen_vu": "listen", "": "off"}
+        aliases = {"vu": "listen", "listen_vu": "listen", "breathe": "eye", "": "off"}
         mode = aliases.get(mode, mode)
         if mode not in self.VALID_MODES:
             logger.warning("unknown companion mode ignored: %s", mode)
             return False
         was_off = False
         with self._lock:
+            self._mode_since = time.monotonic()
             if mode == self._mode and mode != "wake_spin":
                 return True
             if self._mode == "wake_spin" and mode not in {"off", "wake_spin"}:
@@ -241,6 +339,8 @@ class CompanionLedController(CompanionLedRenderMixin):
             if mode == "off":
                 self._pending_mode = ""
                 self._active_semantic_animation = ""
+        if mode not in self.RESTING_MODES:
+            self._lent_until = 0.0
         if mode == "off":
             with self._frame_lock:
                 self._clear_companion_range()
@@ -277,14 +377,27 @@ class CompanionLedController(CompanionLedRenderMixin):
         interval = max(0.015, self._tick_ms / 1000.0)
         while not self._stop.is_set():
             with self._lock:
+                if self._is_forgotten():
+                    self._mode = "eye"
                 mode = self._mode
             if mode == "off":
                 self._wakeup.wait(timeout=1.0)
                 self._wakeup.clear()
                 continue
+            level = self._voice(time.time())
+            if level is not None and self.lent:
+                self.take_back()
             try:
+                self._do_what_waited()
                 with self._frame_lock:
-                    if mode == "listen":
+                    self._paint = self._shown_paint(mode, level)
+                    if self.lent:
+                        self._last_rendered_frame = None
+                    elif len(self._paint) == len(self._companion_indices()):
+                        self._commit_frame({})
+                    elif level is not None and mode != "wake_spin":
+                        self._render_speaking_frame(level)
+                    elif mode == "listen":
                         self._render_listen_frame()
                     elif mode == "eye":
                         self._render_eye_frame()
@@ -300,6 +413,11 @@ class CompanionLedController(CompanionLedRenderMixin):
             except Exception as exc:
                 logger.debug("companion frame failed: %s", exc)
             self._stop.wait(interval)
+
+    def _is_forgotten(self) -> bool:
+        """Listening or thinking for so long that its end must have been lost."""
+        busy = self._mode in {"listen", "thinking", "wake_chase"}
+        return busy and time.monotonic() - self._mode_since > self._conversation_max_s
 
     def _complete_wake_spin(self) -> None:
         with self._lock:

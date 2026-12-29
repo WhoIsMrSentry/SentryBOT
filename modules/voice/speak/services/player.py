@@ -8,12 +8,15 @@ import weakref
 from dataclasses import dataclass
 from typing import Dict, Optional
 
+from modules.voice.played_sound import played_sound, resample
+
 from .pcm import PCM
 
 _ACTIVE_PLAYERS: "weakref.WeakSet[AudioPlayer]" = weakref.WeakSet()
 _ACTIVE_LOCK = threading.Lock()
 _play_stop = threading.Event()
 _global_stop_epoch: int = 0
+_quiet_until: float = 0.0
 
 try:
     import sounddevice as sd
@@ -23,6 +26,25 @@ except Exception:
     sf = None  # type: ignore
 
 logger = logging.getLogger("speak.player")
+
+
+def _cut_the_sound() -> None:
+    """End the sound at once, with what already waits in the sound card. Only for the thread that plays:
+    two threads that stop the same stream wait for each other, and the sound goes on for seconds."""
+    for end in (lambda: sd.get_stream().abort(), sd.stop):
+        try:
+            end()
+        except Exception as exc:
+            logger.debug("the sound could not be cut: %s", exc)
+
+
+def _output_delay_s() -> float:
+    """How much later than the call the first sample is heard."""
+    try:
+        latency = sd.get_stream().latency
+        return max(0.0, float(latency[-1] if isinstance(latency, (tuple, list)) else latency))
+    except Exception:
+        return 0.0
 
 
 class _StopPlaybackDescriptor:
@@ -37,7 +59,7 @@ class _StopPlaybackDescriptor:
 @dataclass
 class OutputConfig:
     device: Optional[str] = None
-    samplerate: int = 22050
+    samplerate: int = 0  # 0: as the voice was made
     channels: int = 1
     dtype: str = "float32"
 
@@ -46,27 +68,23 @@ class AudioPlayer:
     def __init__(self, cfg: Dict):
         self.cfg = OutputConfig(
             device=cfg.get("device"),
-            samplerate=int(cfg.get("samplerate", 22050)),
+            samplerate=int(cfg.get("samplerate") or 0),
             channels=int(cfg.get("channels", 1)),
             dtype=str(cfg.get("dtype", "float32")),
         )
+        self._card_rates: Dict[int, int] = {}
         self._play_lock = threading.Lock()
         self._play_stop = threading.Event()
         with _ACTIVE_LOCK:
             _ACTIVE_PLAYERS.add(self)
 
     def _stop_instance(self) -> None:
-        """Stop playback immediately without blocking on _play_lock."""
+        """Tell the thread that plays to cut the sound; it is woken at once."""
         global _global_stop_epoch
         with _ACTIVE_LOCK:
             _global_stop_epoch += 1
             self._play_stop.set()
             _play_stop.set()
-        if sd is not None:
-            try:
-                sd.stop()
-            except Exception as exc:
-                logger.debug("stop_playback: %s", exc)
 
     @classmethod
     def _stop_all(cls) -> None:
@@ -77,13 +95,18 @@ class AudioPlayer:
             players = list(_ACTIVE_PLAYERS)
         for p in players:
             p._play_stop.set()
-        if sd is not None:
-            try:
-                sd.stop()
-            except Exception as exc:
-                logger.debug("stop_playback: %s", exc)
 
     stop_playback = _StopPlaybackDescriptor()
+
+    @staticmethod
+    def keep_quiet(seconds: float) -> None:
+        """Play nothing for this long: somebody has the floor. 0 ends it."""
+        global _quiet_until
+        _quiet_until = time.monotonic() + max(0.0, float(seconds))
+
+    @property
+    def is_quiet(self) -> bool:
+        return time.monotonic() < _quiet_until
 
     @property
     def stop_epoch(self) -> int:
@@ -98,14 +121,40 @@ class AudioPlayer:
 
     @property
     def is_stopped(self) -> bool:
-        return self._play_stop.is_set() or _play_stop.is_set()
+        return self._play_stop.is_set() or _play_stop.is_set() or self.is_quiet
+
+    def missing(self) -> str:
+        """Why nothing can be heard; empty when the sound has a way out."""
+        try:
+            self._ensure_backends()
+            sd.query_devices(self.cfg.device, "output")
+            return ""
+        except Exception as exc:
+            return str(exc) or type(exc).__name__
 
     def _ensure_backends(self) -> None:
         if sd is None:
             raise RuntimeError("sounddevice not available. Install with 'pip install sounddevice'.")
 
+    def _rate_for(self, voice_rate: int) -> int:
+        """The rate of the voice where the sound card takes it, else the card's own."""
+        if voice_rate not in self._card_rates:
+            rate = voice_rate
+            try:
+                sd.check_output_settings(device=self.cfg.device, samplerate=voice_rate, channels=self.cfg.channels)
+            except Exception as exc:
+                logger.info("The sound card does not take %d Hz: %s", voice_rate, exc)
+                try:
+                    rate = int(sd.query_devices(self.cfg.device, "output")["default_samplerate"]) or voice_rate
+                except Exception:
+                    rate = voice_rate
+            self._card_rates[voice_rate] = rate
+        return self._card_rates[voice_rate]
+
     def play_blocking(self, pcm: PCM) -> float:
         """Play PCM float32 audio and wait interruptibly via Event.wait."""
+        if self.is_quiet:
+            return 0.0
         self._ensure_backends()
         import numpy as np
 
@@ -114,19 +163,11 @@ class AudioPlayer:
             data = data.astype(np.float32)
 
         in_sr = int(pcm.samplerate or self.cfg.samplerate or 22050)
-        out_sr = int(self.cfg.samplerate or in_sr)
-        if out_sr > 0 and in_sr > 0 and in_sr != out_sr and data.size > 0:
-            new_len = max(1, int(round(data.shape[0] * (out_sr / float(in_sr)))))
-            x_old = np.linspace(0.0, 1.0, data.shape[0])
-            x_new = np.linspace(0.0, 1.0, new_len)
-            if data.ndim == 1:
-                data = np.interp(x_new, x_old, data).astype(np.float32)
-            else:
-                cols = [np.interp(x_new, x_old, data[:, c]) for c in range(data.shape[1])]
-                data = np.stack(cols, axis=1).astype(np.float32)
-            play_sr = out_sr
-        else:
-            play_sr = in_sr
+        play_sr = self.cfg.samplerate or self._rate_for(in_sr)
+        if in_sr != play_sr and data.size > 0:
+            channels = [data] if data.ndim == 1 else list(data.T)
+            data = np.stack([resample(one, in_sr, play_sr) for one in channels], axis=-1).astype(np.float32)
+            data = data[:, 0] if pcm.data.ndim == 1 else data
 
         if data.ndim == 1 and self.cfg.channels == 2:
             data = np.stack([data, data], axis=1)
@@ -142,16 +183,15 @@ class AudioPlayer:
         with self._play_lock:
             sd.play(data, samplerate=play_sr, device=self.cfg.device, blocking=False)
             started = time.monotonic()
+            played_sound().started(data, play_sr, time.time(), delay_s=_output_delay_s())
             end_time = started + dur_sec
             while True:
                 remaining = end_time - time.monotonic()
                 if remaining <= 0:
                     break
-                if self._play_stop.wait(timeout=min(0.05, remaining)) or _play_stop.is_set():
-                    try:
-                        sd.stop()
-                    except Exception:
-                        pass
+                if self._play_stop.wait(timeout=min(0.05, remaining)) or self.is_stopped:
+                    _cut_the_sound()
+                    played_sound().stopped(time.time())
                     break
             if not self.is_stopped:
                 try:

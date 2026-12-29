@@ -5,6 +5,13 @@ gesture preempts it; the automatic blink and the mood-change mask-blink only fir
 when it is free, so moves never overlap. A mood change that arrives while it is
 busy waits in `_pending` and applies (masked) the moment it frees. A separate
 eased pose (gaze + size) glides toward its target, so everything settles, never snaps.
+
+While the robot speaks (`voice` gives a loudness) a mouth moves below the eyes and no
+activity is shown: it has stopped thinking and it looks at the person.
+
+A person can ask for a face (`ask_eyes`, each eye may have its own) or for a drawing
+(`ask_picture`). It stays for a while over the moods; an activity covers it, and of a
+drawing also the talking face, for as long as they last.
 """
 from __future__ import annotations
 
@@ -12,7 +19,8 @@ import math
 import random
 import threading
 import time
-from typing import Optional
+from dataclasses import dataclass
+from typing import Callable, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
@@ -23,20 +31,35 @@ from .primitives import ease, rounded_rect
 from .vibes import VIBES, VibeState, render_vibe
 
 _TAU_GAZE, _TAU_SIZE = 0.09, 0.11            # gaze / eye-size settle time-constants
+_TAU_MOUTH, _TAU_TALK = 0.035, 0.08          # the mouth follows words, the face makes room for it
+_MOUTH_Y, _MOUTH_TOP = 55, 43                # centre of the mouth, first row that is not for the eyes
 _AUTO = ({"left", "right"}, 0.20, 1, 0.5)    # spontaneous blink (eyes, dur, reps, anchor)
 _MASK = ({"left", "right"}, 0.24, 1, 0.5)    # blink that hides a mood's lid swap
 _TR_MAP = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What a person wants to see: a mood for each eye, or a drawing."""
+
+    until: float
+    eyes: Optional[Tuple[str, str]] = None
+    picture: Optional[Image.Image] = None
 
 
 class EyeEngine:
     def __init__(self, show, *, width=128, height=64, fps=30,
                  eye_w=36, eye_h=36, radius=12, gap=10,
                  set_brightness=None, bright=None, initial_contrast=None,
-                 widgets=True):        # bright = explicit cap; None preserves panel contrast
+                 widgets=True,
+                 voice: Optional[Callable[[float], Optional[float]]] = None):  # bright = explicit cap; None preserves panel contrast
         self._show = show
         self._set_brightness, self._bright = set_brightness, bright
         self._base_contrast = initial_contrast
         self._widgets = bool(widgets)
+        self._voice = voice                              # loudness 0..1 at a wall-clock time, None = silent
+        self._mouth = self._talk = 0.0                   # how far it is open; how far the eyes made room
+        self._talking = False
         self._cur_bright = initial_contrast if bright is None else None
         self.W, self.H, self.fps = width, height, max(5, fps)
         self.eye_w, self.eye_h, self.radius, self.gap = eye_w, eye_h, radius, gap
@@ -56,7 +79,9 @@ class EyeEngine:
         self._blink = self._gesture = self._activity = None
         self._activity_start = 0.0
         self._restore_mood = None                        # mood to return to after a face-swapping gesture
+        self._mood_before = None                         # mood to return to after an activity with a face of its own
         self._next_blink = self._next_idle = 0.0
+        self._asked: Optional[Asked] = None              # what a person wants to see instead of the mood
         self._vibe = None                                # retro full-screen loop (eyes hidden)
         self._widget_battery = ""                        # top-strip widget state
         self._widget_text = ""
@@ -81,7 +106,7 @@ class EyeEngine:
         """Play a retro full-screen vibe loop; 'idle'/None clears it (eyes return)."""
         n = (name or "idle").lower()
         with self._lock:
-            self._vibe = n if n in VIBES and n != "idle" else None
+            self._vibe = n if n in VIBES and n != "idle" and self._wish(time.monotonic()) is None else None
 
     def set_widget(self, kind: str, value: str = "") -> None:
         """Feed the top status strip: kind 'battery' (e.g. '84%') or 'text'."""
@@ -92,6 +117,30 @@ class EyeEngine:
                 self._widget_battery = value
             elif kind == "text":
                 self._widget_text = value
+
+    def ask_eyes(self, left: str, right: str, stays_s: float) -> bool:
+        """Show these moods, left and right as seen on the display. False: there is no such mood."""
+        if left not in MOODS or right not in MOODS:
+            return False
+        with self._lock:
+            self._begin_wish(Asked(until=time.monotonic() + stays_s, eyes=(left, right)))
+            if not (self._blink or self._gesture):
+                self._begin_blink(time.monotonic(), _MASK)
+        return True
+
+    def ask_picture(self, picture: Image.Image, stays_s: float) -> None:
+        """Show this drawing, one bit for each dot, on the whole display."""
+        with self._lock:
+            self._begin_wish(Asked(until=time.monotonic() + stays_s, picture=picture))
+
+    def as_usual(self) -> None:
+        """The robot has its face back."""
+        with self._lock:
+            self._asked = None
+
+    def asked(self) -> Optional[Asked]:
+        with self._lock:
+            return self._wish(time.monotonic())
 
     def set_gaze(self, x: float, y: float, hold_s: float = 3.0) -> None:
         """Direct eye pupils towards target coordinate (gaze/face tracking)."""
@@ -114,14 +163,8 @@ class EyeEngine:
     def set_mood(self, mood):
         m = mood.lower() if mood and mood.lower() in MOODS else "neutral"
         with self._lock:
-            self._restore_mood = None                    # an explicit mood change cancels a pending gesture-restore
-            if m == self.mood:
-                self._pending = None
-            elif self._blink or self._gesture:           # busy -> apply (masked) once free
-                self._pending = m
-            else:
-                self.mood = m
-                self._begin_blink(time.monotonic(), _MASK)
+            self._mood_before = None                     # a new mood outlives the activity
+            self._wear(m)
 
     def play_gesture(self, name):
         """Play a commanded blink/gesture; it preempts whatever is on the moving
@@ -146,14 +189,68 @@ class EyeEngine:
         name = (name or "idle").lower()
         act = name if name in ACTIVITIES and name != "idle" else None
         with self._lock:
-            if self._vibe is not None:                   # a vibe owns the whole screen
+            if self._vibe is not None or (act and self._talking):  # the screen or the face is taken
                 return
+            if act == "listening" and self._activity != act:
+                self.look_x = self.look_y = 0.0          # looks at whoever speaks, not where it glanced last
             self._activity = act
             self._activity_start = time.monotonic()
-        if act in ACT_MOOD:
-            self.set_mood(ACT_MOOD[act])                 # takes the lock itself
+            if act in ACT_MOOD:
+                self._mood_before = self._mood_before or self._pending or self.mood
+                self._wear(ACT_MOOD[act])
+            else:
+                self._take_off()
 
     # -------------------------------------------------------------- internals
+    def _begin_wish(self, asked):
+        """What is shown now makes room for it (caller holds the lock)."""
+        self._asked, self._vibe = asked, None
+
+    def _wish(self, now) -> Optional[Asked]:
+        return self._asked if self._asked is not None and now < self._asked.until else None
+
+    def _shown_moods(self, now):
+        """The moods of the left and the right eye (caller holds the lock)."""
+        asked = self._wish(now)
+        return asked.eyes if asked is not None and asked.eyes and self._activity is None else (self.mood, self.mood)
+
+    def _wear(self, mood):
+        """Change the face, hidden by a blink (caller holds the lock)."""
+        self._restore_mood = None                        # cancels a pending gesture-restore
+        if mood == self.mood:
+            self._pending = None
+        elif self._blink or self._gesture:               # busy -> apply (masked) once free
+            self._pending = mood
+        else:
+            self.mood = mood
+            self._begin_blink(time.monotonic(), _MASK)
+
+    def _take_off(self):
+        """The activity is over: back to the mood from before it (caller holds the lock)."""
+        before, self._mood_before = self._mood_before, None
+        if before is not None:
+            self._wear(before)
+
+    def _listen_to_itself(self, dt):
+        """Follow the loudness of its own voice; the first word ends whatever activity was shown."""
+        level = self._voice(time.time()) if self._voice is not None else None
+        with self._lock:
+            starts, self._talking = level is not None and not self._talking, level is not None
+            if starts and self._activity is not None:
+                self._activity = None
+                self._take_off()
+        self._mouth = ease(self._mouth, level or 0.0, dt, _TAU_MOUTH)
+        self._talk = ease(self._talk, 1.0 if self._talking else 0.0, dt, _TAU_TALK)
+
+    def _draw_mouth(self, d):
+        """Closed lips to an open mouth, in the strip below the eyes."""
+        d.rectangle([0, _MOUTH_TOP, self.W - 1, self.H - 1], fill=0)
+        w, h = (24 + 10 * self._mouth) * self._talk, 2 + 13 * self._mouth
+        x, y = (self.W - w) / 2 + self.gx / 2, _MOUTH_Y - h / 2
+        rounded_rect(d, x, y, w, h, h / 2, 1)
+        if h > 7:
+            rounded_rect(d, x + 3, y + 2, w - 6, h - 4, (h - 4) / 2, 0)
+
     def _begin_blink(self, now, spec):
         """Start a blink, clearing the moving layer (caller holds the lock)."""
         eyes, dur, reps, anchor = spec
@@ -178,6 +275,7 @@ class EyeEngine:
 
     def _step(self, now, dt):
         """Retire finished moves, schedule automatic ones, ease the pose to target."""
+        self._listen_to_itself(dt)
         with self._lock:
             if self._blink and now - self._blink["start"] > self._blink["dur"]:
                 self._blink = None
@@ -205,7 +303,8 @@ class EyeEngine:
             if self._activity and self._activity in ACT_EXPIRY:
                 if ACT_EXPIRY[self._activity](now, self._activity_start):
                     self._activity = None
-            mood, act, look = self.mood, self._activity, (self.look_x, self.look_y)
+                    self._take_off()
+            mood, act, look = self._shown_moods(now)[0], self._activity, (self.look_x, self.look_y)
 
         spec = MOODS.get(mood, MOODS.get("neutral", {}))
         base = self._bright if self._bright is not None else (
@@ -221,9 +320,12 @@ class EyeEngine:
 
         bw = self.eye_w + spec.get("dw", 0)
         bh = self.eye_h + spec.get("dh", 0)
+        bh *= 1.0 - 0.2 * self._talk
         if act:
             tx, ty, hmult = pose(act, now)
             bh *= hmult
+            if act == "listening":
+                tx, ty = tx + look[0], ty + look[1]       # sways a little around the person
         else:
             tx, ty = look
         self.gx = ease(self.gx, tx, dt, _TAU_GAZE)
@@ -233,7 +335,8 @@ class EyeEngine:
 
     def _render(self, now):
         with self._lock:                                 # snapshot; the dicts are never mutated in place
-            mood, act, b, g, vibe = self.mood, self._activity, self._blink, self._gesture, self._vibe
+            act, b, g, vibe = self._activity, self._blink, self._gesture, self._vibe
+            moods, asked = self._shown_moods(now), self._wish(now)
             widget_battery = self._widget_battery
             widget_text = self._widget_text
             subtitle_text = self._subtitle_text
@@ -249,7 +352,7 @@ class EyeEngine:
             or_ = o if "right" in b["eyes"] else or_
 
         # gesture: one enveloped move (dx, dy, convergence, scale_w, scale_h[, size-bias])
-        dx = dy = conv = 0.0
+        dx, dy, conv = 0.0, -5.0 * self._talk, 0.0
         msw = msh = 1.0
         gbias = 0.0
         gkind = gph = genv = None
@@ -257,12 +360,11 @@ class EyeEngine:
             ph = min(1.0, (now - g["start"]) / g["dur"])
             gkind, gph, genv = g["kind"], ph, math.sin(ph * math.pi)
             ret = GESTURES_FN[g["kind"]][1](ph, genv)
-            dx, dy, conv, msw, msh = ret[:5]
+            dx, dy, conv, msw, msh = ret[0], ret[1] + dy, ret[2], ret[3], ret[4]
             gbias = ret[5] if len(ret) > 5 else 0.0
 
-        spec = MOODS[mood]
-        paint, tilt = spec.get("paint"), spec.get("tilt", 0.0)
-        bias = spec.get("bias", 0.0) + gbias             # + = right eye bigger, left smaller
+        specs = [MOODS[mood] for mood in moods]
+        extras = specs[0] if moods[0] == moods[1] else {}  # a hat or a cloud belongs to a whole face
 
         d = self._draw
         d.rectangle([0, 0, self.W - 1, self.H - 1], fill=0)   # clear the reused buffer
@@ -272,13 +374,19 @@ class EyeEngine:
             except Exception:
                 pass                                     # a broken vibe must not kill the face
             return self._img                             # no widgets/eyes while a vibe runs
+        if asked is not None and asked.picture is not None and not act and self._talk < 0.15:
+            self._img.paste(asked.picture)
+            return self._img
         slot = self.base_lx + self.gx + dx                    # left eye's slot origin
-        eyes = () if spec.get("bare") else \
+        eyes = () if extras.get("bare") else \
             ((slot, ol, False), (slot + self.eye_w + self.gap, or_, True))  # 'bare' draws no eyes
         for sx, openness, right in eyes:
+            spec = specs[right]
+            paint, tilt = spec.get("paint"), spec.get("tilt", 0.0)
+            bias = spec.get("bias", 0.0) + gbias              # + = right eye bigger, left smaller
             es = 1.0 + (bias if right else -bias)             # parallax: the near eye swells
-            w = max(2.0, self.ew * msw * es)
-            ho = max(2.0, self.eh * msh * es)                 # open height (before the blink)
+            w = max(2.0, (self.ew + spec.get("dw", 0) - specs[0].get("dw", 0)) * msw * es)
+            ho = max(2.0, (self.eh + spec.get("dh", 0) - specs[0].get("dh", 0)) * msh * es)  # open height (before the blink)
             h = max(2.0, ho * openness)
             ex = sx + (self.eye_w - w) / 2 + (-conv if right else conv)
             ey = self.base_ly + self.gy + dy + (tilt if right else -tilt) \
@@ -287,12 +395,15 @@ class EyeEngine:
             rounded_rect(d, ex, ey, w, h, r, 1)
             if openness > 0.6 and paint:                      # lids drop out while (half-)blinked
                 paint(d, ex, ey, w, h, r, right)
-        if spec.get("decor"):
-            spec["decor"](d, self.W, self.H, now, self.gx, self.gy)
+        if extras.get("decor"):
+            extras["decor"](d, self.W, self.H, now, self.gx, self.gy)
         if act in OVERLAYS:
             OVERLAYS[act](d, self.W, self.H, now)
         if gkind in GESTURE_FX:                           # gesture-time extras (e.g. a smoke cloud)
             GESTURE_FX[gkind](d, self.W, self.H, gph, genv)
+
+        if self._talk > 0.15:
+            self._draw_mouth(d)
 
         # Top status strip widgets: battery + custom text left, clock right
         if self._widgets:
@@ -306,7 +417,7 @@ class EyeEngine:
                 pass
 
         # STT recognized speech text banner overlay (128x64 bottom strip)
-        if subtitle_text and now < subtitle_expiry:
+        if subtitle_text and now < subtitle_expiry and not self._talking:
             txt = subtitle_text.translate(_TR_MAP)
             d.rectangle([0, self.H - 14, self.W - 1, self.H - 1], fill=0)
             d.line([(0, self.H - 14), (self.W - 1, self.H - 14)], fill=1)

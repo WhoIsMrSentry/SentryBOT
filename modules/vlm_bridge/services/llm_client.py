@@ -14,7 +14,8 @@ try:
 except Exception:
     httpx = None
 
-from modules.common.ollama_url import default_ollama_base_url, normalize_ollama_url
+from modules.common.ollama_url import normalize_ollama_url
+from modules.common.remote_server import with_key
 
 logger = logging.getLogger("vlm_bridge.llm")
 _REAL_HTTPX = httpx
@@ -204,7 +205,9 @@ def generate_text(
 
     try:
         def _run_with_client(client: Any, *, timeout_kw: Optional[float] = None) -> Optional[str]:
-            post_kwargs: Dict[str, Any] = {"timeout": timeout_kw} if timeout_kw is not None else {}
+            post_kwargs: Dict[str, Any] = with_key(endpoint)
+            if timeout_kw is not None:
+                post_kwargs["timeout"] = timeout_kw
             if _is_legacy_generate_endpoint(endpoint):
                 from modules.common.model_roles import DEFAULT_VISION_MODEL
 
@@ -254,6 +257,7 @@ def generate_text(
                 "query": text,
                 "apply_actions": "false",
                 "response_lang": response_lang,
+                "own_wait_s": float(timeout),
             }
             explicit_model = str((ollama_cfg or {}).get("model") or "").strip()
             if explicit_model:
@@ -286,11 +290,3 @@ def generate_text(
             _mark_cooldown(endpoint, cooldown_s)
         logger.debug("VLM LLM request failed: %s", exc)
         return None
-
-
-def default_ollama_endpoint() -> str:
-    return _resolve_default_chat_endpoint()
-
-
-def default_generate_endpoint() -> str:
-    return f"{default_ollama_base_url()}/api/generate"

@@ -28,7 +28,9 @@ def test_set_processing_mode_local_blocked_without_hardware(monkeypatch):
     assert proc.processing_mode == "remote"
 
 
-def test_has_vision_context_uses_latest_results():
+def test_it_sees_as_long_as_somebody_sends_pictures():
     proc = VisionProcessor({"vision": {"processing_mode": "remote", "follow_runtime_profile": False}})
-    proc.latest_results = [{"label": "person", "name": "Ali"}]
+    assert proc.has_vision_context() is False
+    proc.ingest_remote_results([{"label": "person", "name": "Ali", "bbox": [10, 10, 60, 80], "confidence": 0.9}])
     assert proc.has_vision_context() is True
+    assert [r["name"] for r in proc.latest_results] == ["Ali"]

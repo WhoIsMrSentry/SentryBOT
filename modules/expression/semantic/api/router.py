@@ -26,17 +26,22 @@ class ExpressRequest(BaseModel):
     force: bool = Field(False, description="Skip visual lock and rate limiting")
 
 
-def get_router(engine: SemanticExpressionEngine | None = None) -> APIRouter:
+def get_router(
+    engine: SemanticExpressionEngine | None = None, bridge: ExpressionOutputBridge | None = None
+) -> APIRouter:
     """Create the expression API router.
 
     Args:
         engine: Optional legacy SemanticExpressionEngine (for backward compat).
                 The new ExpressionArbiter is created with adapter clients during startup.
+        bridge: The service's output bridge. Share it: two bridges each remember only their own
+                sends and would leave the lights and the face in the other one's state.
     """
     router = APIRouter(prefix="/expression", tags=["expression"])
 
     # Legacy bridge (still works for backward compat)
-    bridge = ExpressionOutputBridge(engine) if engine else None
+    if bridge is None and engine is not None:
+        bridge = ExpressionOutputBridge(engine)
     arbiter: Optional[ExpressionArbiter] = None
 
     @router.get("/state")

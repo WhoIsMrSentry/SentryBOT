@@ -11,17 +11,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cfg = load_config()
     hw = cfg.get("hardware", {}) if isinstance(cfg.get("hardware"), dict) else {}
-    drv_cfg = NeoDriverConfig(
-        device=str(hw.get("device", "/dev/spidev0.0")),
-        num_leds=int(hw.get("num_leds", 23)),
-        speed_khz=int(hw.get("speed_khz", 800)),
-        ws2812_spi_khz=int(hw.get("ws2812_spi_khz", 2400)),
-        backend=str(hw.get("backend", "auto")),
-        order=str(hw.get("order", "GRB")),
-        max_brightness=float(hw.get("max_brightness", 0.7)),
-        max_current_ma=int(hw.get("max_current_ma", 900)),
-    )
-    runner = NeoRunner(drv_cfg, segments=hw.get("segments", []))
+    runner = NeoRunner(NeoDriverConfig.from_config(hw), segments=hw.get("segments", []))
     cmd = argv[0].lower() if argv else "demo"
     keep_lit = False
     try:

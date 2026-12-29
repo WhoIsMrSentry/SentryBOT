@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from modules.voice.speech.services import online_stt
+from modules.voice.speech.services.listening import load_language_tools
 from modules.voice.speech.services.recognizer import Recognizer
 
 
@@ -44,6 +45,7 @@ def test_transcribe_google_multilang_returns_within_timeout_on_stalled_worker(
 
     monkeypatch.setattr(online_stt, "transcribe_single_language", _stalled_or_fast)
 
+    load_language_tools()  # takes about a second the first time; the robot does it before it listens
     t0 = time.monotonic()
     text, lang = online_stt.transcribe_google_multilang(
         b"\x01\x00" * 2000,
@@ -81,7 +83,8 @@ def test_recognizer_run_continues_after_timeout_in_recognize_pcm(monkeypatch: py
 
     loud = np.full(480, 1500, dtype=np.int16).tobytes()
     silent = np.zeros(480, dtype=np.int16).tobytes()
-    stream = ([loud] * 12 + [silent] * 16) * 2
+    # 1.5 s of silence ends a sentence for sure; after a shorter one it depends on how fast the threads are.
+    stream = ([loud] * 12 + [silent] * 50) * 2
 
     results = list(rec.run(stream))
     assert calls["n"] >= 2

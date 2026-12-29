@@ -29,7 +29,7 @@ quiet_hours:
   start: "23:00"
   end: "07:00"
   suppress_effects: true
-  allow_events: ["error", "warning", "owner.locked"]
+  allow_events: ["error", "warning", "owner.locked", "reminder.due"]
 
 thresholds:
   cpu_temp: { warm: 65, hot: 75, hysteresis: 3 }
@@ -114,6 +114,13 @@ rules:
     priority: high
     cooldown_ms: 200
 
+  - id: speech_user_started   # somebody begins to talk; the words are not known yet
+    when: { event: speech.user_started }
+    action:
+      companion: { mode: listen, eye_color: "#30E3CA" }
+    priority: high
+    cooldown_ms: 600
+
   - id: speech_start
     when: { event: speech.start }
     action:
@@ -168,6 +175,12 @@ rules:
     action: { effect: { name: METEOR, duration_ms: 900 } }
     priority: medium
     cooldown_ms: 5000
+
+  - id: reminder_due
+    when: { event: reminder.due }
+    action: { effect: { name: RAINBOW_CYCLE, duration_ms: 1800 } }
+    priority: high
+    cooldown_ms: 1500
 
   - id: autonomy_excited
     when: { event: autonomy.excited }

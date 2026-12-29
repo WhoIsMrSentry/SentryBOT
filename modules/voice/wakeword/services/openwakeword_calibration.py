@@ -104,6 +104,22 @@ class OpenWakewordCalibrationMixin:
         )
         return True
 
+    def reset_calibration(self) -> dict[str, Any]:
+        self._calibration_scores.clear()
+        self._calibration_started_ts = time.time()
+        self._calibration_done = not self._auto_calibration_enabled
+        return self.calibration_status()
+
+    def calibration_status(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self._auto_calibration_enabled),
+            "done": bool(self._calibration_done),
+            "threshold": round(float(self._threshold), 6),
+            "samples": len(self._calibration_scores),
+            "min_samples": int(self._calibration_min_samples),
+            "duration_sec": float(self._calibration_duration_sec),
+        }
+
     def _log_periodic_probe(self, best_label: Optional[str], best_score: float):
         if not self._log_every_n_chunks or (self._chunk_counter % self._log_every_n_chunks != 0):
             return

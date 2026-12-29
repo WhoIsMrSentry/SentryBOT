@@ -144,18 +144,10 @@ def _include_neopixel(app: FastAPI, started: Dict[str, object]) -> None:
 
     ncfg = _merge_with_agent_section(load_neo_cfg(None), "neopixel")
     hw = ncfg.get("hardware", {})
-    cfg_obj = NeoDriverConfig(
-        device=str(hw.get("device", "/dev/spidev0.0")),
-        num_leds=int(hw.get("num_leds", 30)),
-        speed_khz=int(hw.get("speed_khz", 800)),
-        ws2812_spi_khz=int(hw.get("ws2812_spi_khz", 2400)),
-        backend=str(hw.get("backend", "auto")),
-        order=str(hw.get("order", "GRB")),
-    )
     preset_meta = ncfg.get("presets_meta", {}) if isinstance(ncfg.get("presets_meta", {}), dict) else {}
     preset_store = Path(__file__).resolve().parents[2] / "visual_output" / "neopixel" / "config" / "config.yml"
     runner = NeoRunner(
-        cfg_obj,
+        NeoDriverConfig.from_config(hw),
         segments=hw.get("segments", []),
         presets=ncfg.get("presets", {}),
         preset_store_path=str(preset_store),

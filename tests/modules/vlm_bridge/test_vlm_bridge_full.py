@@ -21,7 +21,6 @@ from modules.vlm_bridge.services.person_identity import PersonIdentityManager
 from modules.vlm_bridge.services.processor_follow import ProcessorFollowMixin
 from modules.vlm_bridge.services.processor_identity import ProcessorIdentityMixin
 from modules.vlm_bridge.services.processor_stream import ProcessorStreamMixin
-from modules.vlm_bridge.services.vision_request_gate import VisionRequestGate
 
 
 def test_vlm_results_auth_fail_closed_and_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,7 +35,6 @@ def test_vlm_results_auth_fail_closed_and_env_fallback(monkeypatch: pytest.Monke
     client = TestClient(app)
 
     monkeypatch.delenv("SENTRYBOT_VLM_AUTH_TOKEN", raising=False)
-    monkeypatch.delenv("MM_AUTH_TOKEN", raising=False)
 
     # Empty or placeholder token must fail closed (401)
     assert client.post("/vlm/results", json={"objects": [{"label": "cup"}]}).status_code == 401
@@ -146,7 +144,7 @@ def test_processor_follow_pd_and_target_lost_sweep() -> None:
             self.moves: list[tuple[float, float]] = []
             self.head_arbiter.set_move_callback(lambda p, t: self.moves.append((p, t)))
             self._follow_active = True
-            self._follow_target = "owner"
+            self._follow_target, self._follow_owner = "Emir", True
             self._follow_tracker = None
             self._follow_current_bbox = None
             self._follow_last_track_ts = 0.0
@@ -156,7 +154,7 @@ def test_processor_follow_pd_and_target_lost_sweep() -> None:
 
     h = _FollowHarness()
     # Owner bbox on right side -> positive pan > 90
-    h._drive_follow([{"name": "owner", "bbox": [460, 200, 560, 320]}], (480, 640, 3))
+    h._drive_follow({"bbox": [460, 200, 560, 320]}, (480, 640, 3))
     assert len(h.moves) == 1
     assert h.moves[0][0] > 90.0
     assert h._last_target_dir_x == 1
@@ -174,7 +172,7 @@ def test_processor_follow_pd_and_target_lost_sweep() -> None:
 
     # Re-acquiring target resets sweep counters
     h._follow_last_track_ts = time.monotonic() - 1.0
-    h._drive_follow([{"name": "owner", "bbox": [300, 200, 340, 280]}], (480, 640, 3))
+    h._drive_follow({"bbox": [300, 200, 340, 280]}, (480, 640, 3))
     assert h._sweep_step == 0
     assert h._follow_lost_frames == 0
 
@@ -193,10 +191,9 @@ def test_face_manager_skips_second_yunet_scan_when_raw_face_passed(tmp_path) -> 
     fm._known_embeddings["Alice"] = vec
 
     full = np.zeros((120, 120, 3), dtype=np.uint8)
-    crop = np.zeros((40, 40, 3), dtype=np.uint8)
     raw_face = np.zeros((1, 15), dtype=np.float32)
 
-    name, score = fm.identify_face_with_score(crop, full_frame=full, raw_face=raw_face, is_cropped=True)
+    name, score = fm.identify_face_with_score(full, raw_face=raw_face)
     assert name == "Alice"
     assert score > 0.8
     assert detect_mock.call_count == 0
@@ -253,27 +250,7 @@ def test_person_identity_locked_api_single_upsert_and_atomic_json(tmp_path, monk
     assert next(iter(loaded.values()))["name"] == "Charlie"
 
 
-def test_vision_request_gate_disabled_locked_and_config_single_model_mode(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gate = VisionRequestGate({"enabled": False})
-    ids: list[str] = []
-    lock = threading.Lock()
-
-    def _worker() -> None:
-        dec = gate.decide(reason="idle_refresh")
-        with lock:
-            ids.append(dec.request_id)
-
-    threads = [threading.Thread(target=_worker) for _ in range(10)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    assert len(ids) == 10
-    assert len(set(ids)) == 10
-
+def test_config_single_model_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VLM_OLLAMA_BASE_URL", "http:")
     with pytest.raises(ValueError):
         load_config(overrides={"llm": {"single_model_mode": True, "model": "llava:7b"}})

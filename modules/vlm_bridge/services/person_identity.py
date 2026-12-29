@@ -44,6 +44,8 @@ RECOGNITION_LABELS = {
 RELATIONSHIP_TYPES = frozenset({
     "owner", "family", "friend", "known", "stranger", "unknown",
 })
+OWNER_LEVEL = 5
+_LEVEL_OF = {"stranger": 1, "known": 2, "friend": 3, "family": 4}  # being the owner needs a level that was given
 
 
 @dataclass
@@ -105,20 +107,21 @@ class PersonIdentityManager:
         self._lock = threading.RLock()
         self._records: Dict[str, PersonMemoryRecord] = {}
         self._name_index: Dict[str, str] = {}  # name.lower() -> person_id
+        self._owner_names: frozenset[str] = frozenset()
         self._load()
 
     # ── Public API ────────────────────────────────────────────────────
 
     def recognize(
-        self, name: str, confidence: float = 0.0, face_score: float = 0.0,
+        self, name: str, confidence: float = 0.0, face_score: float = 0.0, visit: bool = True,
     ) -> PersonMemoryRecord:
-        """Look up or create a person record by name."""
+        """Look up or create a person record by name. ``visit``: they came, and did not only turn round."""
         with self._lock:
             name_key = name.strip().lower() if name else "unknown"
             pid = self._name_index.get(name_key)
             if pid and pid in self._records:
                 rec = self._records[pid]
-                rec.seen_count += 1
+                rec.seen_count += int(visit)
                 rec.last_seen = time.strftime("%Y-%m-%dT%H:%M:%S")
                 if confidence > 0:
                     rec.trust_score = min(1.0, rec.trust_score * 0.9 + confidence * 0.1)
@@ -133,47 +136,58 @@ class PersonIdentityManager:
                 self._save_unlocked(record=rec)
                 return rec
 
-            # New person
-            rec = PersonMemoryRecord(
-                name=name.strip() if name else "Unknown",
-                recognition_level=0,
-                relationship="unknown",
-                first_seen=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                last_seen=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                seen_count=1,
-                trust_score=min(1.0, confidence),
-            )
-            self._records[rec.person_id] = rec
-            if name_key != "unknown":
-                self._name_index[name_key] = rec.person_id
+            rec = self._new_record(name.strip() if name else "Unknown")
+            rec.seen_count, rec.trust_score = 1, min(1.0, confidence)
             self._save_unlocked(record=rec)
             return rec
+
+    def _new_record(self, name: str) -> PersonMemoryRecord:
+        now, key = time.strftime("%Y-%m-%dT%H:%M:%S"), name.lower()
+        rec = PersonMemoryRecord(name=name, first_seen=now, last_seen=now)
+        if key in self._owner_names:
+            self._make_owner(rec)
+        self._records[rec.person_id] = rec
+        if key != "unknown":
+            self._name_index[key] = rec.person_id
+        return rec
+
+    @staticmethod
+    def _make_owner(rec: PersonMemoryRecord) -> None:
+        rec.recognition_level, rec.relationship, rec.owner_priority = OWNER_LEVEL, "owner", True
+
+    def owner_is_called(self, name: str, *others: str) -> None:
+        """The settings say who the owner is; from now on every record under one of these names is theirs."""
+        with self._lock:
+            self._owner_names = frozenset(n.strip().lower() for n in (name, *others) if n and n.strip())
+            for key in self._owner_names:
+                rec = self.get_person(key)
+                if rec is not None and not (rec.owner_priority and rec.recognition_level >= OWNER_LEVEL):
+                    self._make_owner(rec)
+                    self._save_unlocked(record=rec)
 
     def remember_person(
         self, name: str, relationship: str = "", recognition_level: int = -1,
     ) -> PersonMemoryRecord:
-        """Store or update a person's relationship and level."""
+        """Store a person, or add what is new about one. Nobody gets less than they had: hearing a name again
+        does not make a family member a mere acquaintance (that takes `update_relationship_by_name_or_id`)."""
+        relationship = relationship if relationship in RELATIONSHIP_TYPES else ""
+        if relationship == "owner" and recognition_level < OWNER_LEVEL and not self.is_owner(name):
+            relationship = "known"  # anybody can say that
+        if recognition_level < 0:
+            recognition_level = _LEVEL_OF.get(relationship, -1)
         with self._lock:
             name_key = name.strip().lower()
             pid = self._name_index.get(name_key)
             if pid and pid in self._records:
                 rec = self._records[pid]
             else:
-                rec = PersonMemoryRecord(
-                    name=name.strip(),
-                    first_seen=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    last_seen=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                )
-                self._records[rec.person_id] = rec
-                self._name_index[name_key] = rec.person_id
+                rec = self._new_record(name.strip())
 
-            if relationship and relationship in RELATIONSHIP_TYPES:
-                rec.relationship = relationship
-            if recognition_level >= 0:
-                rec.recognition_level = max(0, min(5, recognition_level))
-            if rec.recognition_level >= 5:
-                rec.owner_priority = True
-                rec.relationship = "owner"
+            if recognition_level < 0 or recognition_level >= rec.recognition_level:
+                rec.relationship = relationship or rec.relationship
+                rec.recognition_level = min(5, max(rec.recognition_level, recognition_level))
+            if rec.recognition_level >= OWNER_LEVEL:
+                self._make_owner(rec)
 
             self._save_unlocked(record=rec)
             return rec
@@ -188,19 +202,10 @@ class PersonIdentityManager:
             rec.relationship = relationship
         if recognition_level >= 0:
             rec.recognition_level = max(0, min(5, recognition_level))
-        if rec.recognition_level >= 5:
-            rec.owner_priority = True
-            rec.relationship = "owner"
+        if rec.recognition_level >= OWNER_LEVEL:
+            self._make_owner(rec)
         self._save_unlocked(record=rec)
         return rec
-
-    def update_relationship(
-        self, person_id: str, relationship: str = "", recognition_level: int = -1,
-    ) -> Optional[PersonMemoryRecord]:
-        with self._lock:
-            return self._update_relationship_unlocked(
-                person_id, relationship=relationship, recognition_level=recognition_level
-            )
 
     def update_relationship_by_name_or_id(
         self,
@@ -229,33 +234,9 @@ class PersonIdentityManager:
                 recognition_level=recognition_level,
             )
 
-    def append_conversation_note(self, person_id: str, text: str) -> bool:
-        with self._lock:
-            rec = self._records.get(person_id)
-            if not rec:
-                return False
-            line = str(text or "").strip()
-            if not line:
-                return False
-            rec.conversation_notes.append(line)
-            if len(rec.conversation_notes) > 100:
-                rec.conversation_notes = rec.conversation_notes[-100:]
-            if self._social_db is not None:
-                try:
-                    self._social_db.chat_episodes.append(
-                        person_id=person_id,
-                        role="note",
-                        text=line,
-                    )
-                except Exception as exc:
-                    logger.debug("chat_episodes append failed: %s", exc)
-                return True
-            self._save_unlocked()
-            return True
-
     def set_owner(self, name: str) -> PersonMemoryRecord:
         """Manually assign owner status to a person."""
-        return self.remember_person(name, relationship="owner", recognition_level=5)
+        return self.remember_person(name, relationship="owner", recognition_level=OWNER_LEVEL)
 
     def get_person(self, name: str) -> Optional[PersonMemoryRecord]:
         with self._lock:
@@ -275,32 +256,20 @@ class PersonIdentityManager:
     def get_owner(self) -> Optional[PersonMemoryRecord]:
         with self._lock:
             for rec in self._records.values():
-                if rec.owner_priority or rec.recognition_level >= 5:
+                if rec.owner_priority or rec.recognition_level >= OWNER_LEVEL:
                     return rec
             return None
 
     def is_owner(self, name: str) -> bool:
+        """The settings or the memory say so."""
         rec = self.get_person(name)
-        return rec is not None and rec.recognition_level >= 5
-
-    def add_note(self, name: str, note: str, category: str = "appearance") -> None:
-        with self._lock:
-            pid = self._name_index.get(name.strip().lower())
-            rec = self._records.get(pid) if pid else None
-            if not rec:
-                return
-            target = getattr(rec, f"{category}_notes", None)
-            if isinstance(target, list):
-                target.append(note)
-                if len(target) > 20:
-                    target[:] = target[-20:]
-            self._save_unlocked()
+        return name.strip().lower() in self._owner_names or (rec is not None and rec.recognition_level >= OWNER_LEVEL)
 
     # ── Internal ──────────────────────────────────────────────────────
 
     def _auto_upgrade_level(self, rec: PersonMemoryRecord) -> None:
         """Auto-promote recognition level based on seen_count."""
-        if rec.recognition_level >= 5:
+        if rec.recognition_level >= OWNER_LEVEL:
             return
         if rec.seen_count >= 50 and rec.recognition_level < 2:
             rec.recognition_level = 2
@@ -401,4 +370,4 @@ class PersonIdentityManager:
 # Alias for backward-compatible imports
 PersonIdentity = PersonIdentityManager
 
-__all__ = ["PersonIdentityManager", "PersonIdentity", "PersonMemoryRecord", "RECOGNITION_LABELS"]
+__all__ = ["OWNER_LEVEL", "PersonIdentityManager", "PersonIdentity", "PersonMemoryRecord", "RECOGNITION_LABELS"]

@@ -35,7 +35,7 @@ class IdentifyPayload(BaseModel):
 
 
 def get_router(service: Optional[SpeakerIdService] = None) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(prefix="/speaker_id")  # nothing without it: /status is the gateway's own address
     svc = service or get_default()
 
     def _svc() -> SpeakerIdService:
@@ -51,7 +51,20 @@ def get_router(service: Optional[SpeakerIdService] = None) -> APIRouter:
         resolver = getattr(s, "identity_resolver", None)
         if resolver is not None and "identity_fusion" not in data:
             data["identity_fusion"] = resolver.status()
+        if hasattr(s, "health"):
+            try:
+                data["store_ok"] = bool(s.health().get("store_ok", False))
+            except Exception:
+                pass
         return data
+
+    def _clear_signals_payload() -> Dict[str, Any]:
+        s = _svc()
+        resolver = getattr(s, "identity_resolver", None)
+        if resolver is not None and hasattr(resolver, "clear"):
+            resolver.clear()
+            return {"ok": True, **resolver.status()}
+        return {"ok": False, "reason": "identity_resolver_unavailable"}
 
     def _profiles_payload() -> Dict[str, Any]:
         s = _svc()
@@ -110,15 +123,14 @@ def get_router(service: Optional[SpeakerIdService] = None) -> APIRouter:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    # Unprefixed routes (when mounted with prefix="/speaker_id") and explicit "/speaker_id/*" routes
-    for prefix in ("", "/speaker_id"):
-        router.add_api_route(f"{prefix}/status", _status_payload, methods=["GET"])
-        router.add_api_route(f"{prefix}/profiles", _profiles_payload, methods=["GET"])
-        router.add_api_route(f"{prefix}/profiles/{{person_id}}", _forget_payload, methods=["DELETE"])
-        router.add_api_route(f"{prefix}/forget/{{person_id}}", _forget_payload, methods=["DELETE", "POST"])
-        router.add_api_route(f"{prefix}/active_identity", _active_identity_payload, methods=["GET"])
-        router.add_api_route(f"{prefix}/signal", _signal_payload, methods=["POST"])
-        router.add_api_route(f"{prefix}/enroll", _enroll_payload, methods=["POST"])
-        router.add_api_route(f"{prefix}/identify", _identify_payload, methods=["POST"])
+    router.add_api_route("/status", _status_payload, methods=["GET"])
+    router.add_api_route("/profiles", _profiles_payload, methods=["GET"])
+    router.add_api_route("/profiles/{person_id}", _forget_payload, methods=["DELETE"])
+    router.add_api_route("/forget/{person_id}", _forget_payload, methods=["DELETE", "POST"])
+    router.add_api_route("/active_identity", _active_identity_payload, methods=["GET"])
+    router.add_api_route("/signal", _signal_payload, methods=["POST"])
+    router.add_api_route("/clear", _clear_signals_payload, methods=["POST"])
+    router.add_api_route("/enroll", _enroll_payload, methods=["POST"])
+    router.add_api_route("/identify", _identify_payload, methods=["POST"])
 
     return router

@@ -4,12 +4,16 @@ server:
   host: 0.0.0.0
   port: 8082
 
+wakeword_required: true          # only what follows "Hey Mycroft" is transcribed and answered; "dur" always stops
+listen_window_sec: 12.0          # this long after the wake word a sentence may begin
+
 audio:
   device: plughw:0,0     # ALSA device (from `arecord -l`) - set to card 0, device 0
   samplerate: 16000
   channels: 2            # two I2S mics for direction estimation
   dtype: int16
   frame_ms: 30
+  echo_canceller: true           # take the robot's own voice out, so a normal voice can interrupt it
   vu:
     window_ms: 90
     noise_floor: 120
@@ -28,11 +32,42 @@ recognition:
   channels: 1
   input_gain: 1.2
   silence_threshold: 130.0
+  min_speech_sec: 0.15        # shorter sounds are clicks; "dur" is about 0.3 s
 
+  second_language_grace_s: 0.4   # how long English may still answer once the Turkish text is there
+  misheard_names:                # what the recognisers write for a name they do not know
+    Sentry: [century, centuri, centry, centri, centre, sentri, senti, santri, sentir]
+    GLaDOS: [grados, godos, gladis, gladys, gladius, gla dos, glad os, gılados]
+  misheard_beside:               # an ordinary word that is wrong only beside these (beginnings of words)
+  - {written: [kitap, kitab, itap, gitap, gitar], meant: GitHub, before: [hesab, hesaplar, profil, repo, io]}
+  - {written: [araçtır], meant: araştır, after: [internet, web, google]}
+  caller:                        # a television goes on talking: its voice must not become part of the sentence
+    louder: 1.5                  # this many times as loud as the room is the person who said "Hey Mycroft"
+    like_wakeword: 0.4           # ... and at least this loud, compared with the wake word itself
+    busy_room: 0.5               # voices during this part of the last seconds: somebody else keeps talking
+    room_memory_s: 10.0
+    longest_s: 8.0               # a sentence in a busy room is cut here if the person is not louder than the room
+  turn:                          # a sentence is over after a silence of ...
+    complete_pause_s: 0.6        # ... this long when its words sound finished ("dur" ends at once)
+    unfinished_pause_s: 1.4      # ... this long when they lead on ("... olursa ve")
+    same_words_s: 1.2            # others go on talking, there is no silence: over when this much more sound brings no new word; 0: off
+    first_look_s: 2.5            # ... and there the words are looked up after this long, if there was no pause until then
+  local:                         # Turkish on the robot itself (scripts/setup/install_stt_model.py)
+    engine: auto                 # auto: used when package and model are there; off
+    model_dir: models/seda-v0.1  # about 170 MB of memory
+    threads: 1                   # at most one processor core, and only while somebody talks
+    sure: -0.4                   # this confident: its text counts, Google is not asked
+    usable: -0.9                 # this confident: used when Google has no text or there is no network
+    agrees: 0.8                  # its text and Google's Turkish text this alike (0 to 1): it was Turkish, whatever the English says
+    head_start_s: 0.2            # its text is waited for this long before Google is asked too
+    online_patience_s: 1.6       # Google may take this long when there is a usable text
+    online_rest_s: 20.0          # after such a timeout Google is left alone this long
   vad:
-    enabled: false             # enable WebRTC VAD pre-filter
-    aggressiveness: 2          # 0-3 (3 = most aggressive)
-    hangover_ms: 300           # keep audio after speech end (ms)
+    engine: auto                 # auto: Silero voice detector if its file is there, else energy (loudness)
+    speech_prob: 0.2             # Silero: how sure it must be; higher misses a short "dur"
+    noise_ratio: 1.7             # energy: a voice is this much louder than the room
+    max_noise_floor: 600         # energy: louder than this is never taken for room noise
+    hangover_ms: 300             # silence after which the words so far are looked up
 
 direction:
   enabled: true

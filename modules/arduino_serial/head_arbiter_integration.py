@@ -7,7 +7,6 @@ for all head movement commands (track, set_pose with pan/tilt).
 from __future__ import annotations
 
 import logging
-import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -23,6 +22,7 @@ class HeadMovementResult:
     reason: Optional[str] = None
     original_pan: Optional[float] = None
     original_tilt: Optional[float] = None
+    move: Optional[int] = None  # the arbiter's number, to take the move back if it is not delivered
 
 
 class HeadArbiterTransportWrapper:
@@ -37,7 +37,6 @@ class HeadArbiterTransportWrapper:
         self.head_arbiter = head_arbiter
         self.enable = enable
         self.bypass_for_testing = bypass_for_testing
-        self._lock = threading.Lock()
 
         # Track commands that require head arbiter
         self._HEAD_COMMANDS = frozenset({"track", "set_pose"})
@@ -45,10 +44,6 @@ class HeadArbiterTransportWrapper:
         # indices stay ungated (R2: no servo bypass channels).
         self._PAN_INDEX = 0
         self._TILT_INDEX = 1
-        # Last-known pose axes; center (90) until the first gated move so
-        # single-axis set_servo calls always carry a complete pan/tilt pair.
-        self._last_pan: Optional[float] = 90.0
-        self._last_tilt: Optional[float] = 90.0
 
     def is_head_command(self, command: Dict[str, Any]) -> bool:
         """Check if command requires head arbiter."""
@@ -65,6 +60,13 @@ class HeadArbiterTransportWrapper:
             return len(pose) >= 2
         return True
 
+    def _complete(self, pan: Optional[float], tilt: Optional[float]) -> tuple[float, float]:
+        """A command for one axis leaves the other where the arbiter has it: most moves do not pass through here."""
+        if pan is None or tilt is None:
+            at = self.head_arbiter.current_position
+            pan, tilt = at["pan"] if pan is None else pan, at["tilt"] if tilt is None else tilt
+        return pan, tilt
+
     def extract_pan_tilt(self, command: Dict[str, Any]) -> tuple[Optional[float], Optional[float]]:
         """Extract pan/tilt from command, preserving valid 0.0 coordinates."""
         cmd = command.get("cmd")
@@ -74,11 +76,10 @@ class HeadArbiterTransportWrapper:
                 deg = float(command.get("deg", 90.0))
             except (TypeError, ValueError):
                 return None, None
-            with self._lock:
-                if index == self._PAN_INDEX:
-                    return deg, self._last_tilt
-                if index == self._TILT_INDEX:
-                    return self._last_pan, deg
+            if index == self._PAN_INDEX:
+                return self._complete(deg, None)
+            if index == self._TILT_INDEX:
+                return self._complete(None, deg)
             return None, None
         if cmd == "track":
             raw_pan = command["pan"] if command.get("pan") is not None else command.get("head_pan")
@@ -88,12 +89,7 @@ class HeadArbiterTransportWrapper:
                 tilt = float(raw_tilt) if raw_tilt is not None else None
             except (TypeError, ValueError):
                 return None, None
-            with self._lock:
-                if pan is None:
-                    pan = self._last_pan
-                if tilt is None:
-                    tilt = self._last_tilt
-            return pan, tilt
+            return self._complete(pan, tilt)
         if cmd == "set_pose":
             pose = command.get("pose", [])
             if len(pose) >= 2:
@@ -120,6 +116,7 @@ class HeadArbiterTransportWrapper:
 
         original_pan, original_tilt = pan, tilt
         priority_map = {
+            "manual": 100,
             "safety": 95,
             "owner_follow": 85,
             "active_speaker": 75,
@@ -128,14 +125,14 @@ class HeadArbiterTransportWrapper:
             "vlm_interest": 50,
             "vlm_bridge": 50,
             "autonomy": 30,
-            "animate": 90,
+            "animate": 90,  # as in HeadControlArbiter
             "speech": 60,
             "idle": 20,
         }
         priority = priority_map.get(source, 30)
 
         try:
-            result = self.head_arbiter.move(pan=pan, tilt=tilt, source=source, priority=priority)
+            result = self.head_arbiter.authorize(pan=pan, tilt=tilt, source=source, priority=priority)
             if not isinstance(result, dict) or not result.get("ok", False):
                 reason = result.get("reason", "arbiter_denied") if isinstance(result, dict) else "arbiter_denied"
                 return HeadMovementResult(
@@ -147,17 +144,13 @@ class HeadArbiterTransportWrapper:
 
             final_pan = result.get("pan", pan)
             final_tilt = result.get("tilt", tilt)
-            with self._lock:
-                if final_pan is not None:
-                    self._last_pan = float(final_pan)
-                if final_tilt is not None:
-                    self._last_tilt = float(final_tilt)
             return HeadMovementResult(
                 allowed=True,
                 pan=final_pan,
                 tilt=final_tilt,
                 original_pan=original_pan,
                 original_tilt=original_tilt,
+                move=result.get("move"),
             )
         except Exception as exc:
             logger.warning("Head arbiter error, denying command (fail-closed): %s", exc)
@@ -168,8 +161,17 @@ class HeadArbiterTransportWrapper:
                 reason=f"arbiter_error:{exc}",
             )
 
+    def discard(self, move: Optional[int]) -> None:
+        """Tell the arbiter that an approved head move was not carried out; None: it was no head move."""
+        if move is not None:
+            self.head_arbiter.discard(move)
+
     def wrap_command(self, command: Dict[str, Any], source: str = "autonomy") -> Dict[str, Any]:
         """Wrap command with arbiter checks and return potentially modified command."""
+        return self.approve(command, source)[0]
+
+    def approve(self, command: Dict[str, Any], source: str = "autonomy") -> tuple[Dict[str, Any], Optional[int]]:
+        """The command as it may be sent, and the number of its head move for `discard`."""
         result = self.check_and_wrap(command, source)
 
         if not result.allowed:
@@ -200,6 +202,6 @@ class HeadArbiterTransportWrapper:
                     modified["deg"] = float(result.pan)
                 elif index == self._TILT_INDEX and result.tilt is not None:
                     modified["deg"] = float(result.tilt)
-            return modified
+            return modified, result.move
 
-        return command
+        return command, None

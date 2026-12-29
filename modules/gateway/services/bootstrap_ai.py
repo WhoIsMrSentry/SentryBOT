@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
 from fastapi import FastAPI
 
@@ -14,6 +14,15 @@ from .bootstrap_config import (
 )
 
 logger = logging.getLogger("gateway.bootstrap.ai")
+
+
+def make_track_callback(ardu: Any) -> Callable[[float, float], Any]:
+    """Sender for moves the head arbiter has already approved, so the transport must not ask it again."""
+
+    def _track(head_pan: float, head_tilt: float) -> Any:
+        return ardu.track(head_pan=float(head_pan), head_tilt=float(head_tilt), bypass_arbiter=True)
+
+    return _track
 
 
 def _include_vlm_bridge(app: FastAPI, started: Dict[str, object], cfg: Dict[str, Any]) -> None:
@@ -32,16 +41,12 @@ def _include_vlm_bridge(app: FastAPI, started: Dict[str, object], cfg: Dict[str,
             cam_hw = False
     if hasattr(processor, "set_camera_hardware_available"):
         processor.set_camera_hardware_available(cam_hw)
+    if getattr(cam_svc, "stands_still", False) is True:  # the webcam of a PC does not turn with the head
+        processor._follow_cfg["camera_on_head"] = False
     ardu = started.get("arduino")
     if ardu is not None and hasattr(processor, "set_track_callback") and hasattr(ardu, "track"):
 
-        def _track_callback(head_pan: float, head_tilt: float, drive: int = 0):
-            try:
-                return ardu.track(head_pan=float(head_pan), head_tilt=float(head_tilt), drive=int(drive))
-            except Exception:
-                return None
-
-        processor.set_track_callback(_track_callback)
+        processor.set_track_callback(make_track_callback(ardu))
 
     if _should_autostart_services():
         vision_cfg = vcfg.get("vision", {}) if isinstance(vcfg.get("vision", {}), dict) else {}
@@ -142,7 +147,7 @@ def _include_expression(app: FastAPI, started: Dict[str, object], cfg: Dict[str,
             adapters.setdefault("head_enabled", False)
     svc = xExpressionService(config_overrides=ecfg)
     started["expression"] = svc
-    router = get_expression_router(svc.engine)
+    router = get_expression_router(svc.engine, svc.output_bridge)
     if hasattr(router, "set_arbiter"):
         router.set_arbiter(svc.arbiter)
     app.include_router(router)
@@ -417,7 +422,7 @@ def _include_display(app: FastAPI, started: Dict[str, object]) -> None:
     from modules.visual_output.display.xDisplayService import DisplayService  # type: ignore
     from modules.visual_output.display.api.router import get_router as get_display_router  # type: ignore
 
-    dcfg = _merge_with_agent_section(load_display_cfg(None), "display")
+    dcfg = load_display_cfg(None, _agent_section("display"))
     svc = DisplayService(dcfg, state_store=started.get("state_manager"))
 
     def _on_image_ready(frame: Any, _job: Any) -> None:
@@ -515,23 +520,12 @@ def _wire_wakeword_interactions(started: Dict[str, object]) -> None:
         return
     actions = getattr(wakeword, "actions", None)
     if actions is not None:
-        attach = getattr(actions, "attach_services", None)
-        if callable(attach):
-            attach(
-                interactions_engine=started.get("interactions"),
-                speech_service=started.get("speech"),
-                speak_service=started.get("speak"),
-                agent_service=started.get("agent_core"),
-            )
-        else:
-            if started.get("interactions") is not None:
-                actions._interactions_engine = started.get("interactions")
-            if started.get("speech") is not None:
-                actions._speech_service = started.get("speech")
-            if started.get("speak") is not None:
-                actions._speak_service = started.get("speak")
-            if started.get("agent_core") is not None:
-                actions._agent_service = started.get("agent_core")
+        actions.attach_services(
+            interactions=started.get("interactions"),
+            speech=started.get("speech"),
+            speak=started.get("speak"),
+            agent=started.get("agent_core"),
+        )
         logger.info("wakeword wired to speech/speak/agent/interactions engines (in-process 0ms barge-in)")
     speak = started.get("speak")
     if speak is not None and hasattr(wakeword, "attach_speak_service"):
@@ -634,6 +628,9 @@ def _wire_multimodal_identity(started: Dict[str, object]) -> None:
 
         try:
             vlm_bridge.event_bus.subscribe_all(_on_vlm_face)
+            watch: Any = getattr(vlm_bridge, "people_watch", None)
+            if watch is not None:  # the events come once per arrival, but what a face proves fades after seconds
+                watch.on_recognised.append(lambda name, sure: resolver.observe_face(person_id=name, confidence=sure))
             logger.info("vlm_bridge face events wired to ActiveSpeakerResolver")
         except Exception as exc:
             logger.debug("vlm_bridge face wiring to resolver failed: %s", exc)

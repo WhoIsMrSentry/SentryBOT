@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import re
-from typing import Tuple
+from typing import Optional, Tuple
 
 WAKE_PHRASES: Tuple[str, ...] = (
     "hey mycroft",
@@ -34,6 +34,8 @@ CONTEXTUAL_PHONETIC_WAKE_PHRASES: Tuple[str, ...] = (
     "hey minecraft",
     "ey minecraft",
     "play minecraft",
+    "pay minecraft",
+    "a minecraft",
     "minecraft",
     "a microsoft",
     "hey microsoft",
@@ -44,6 +46,19 @@ CONTEXTUAL_PHONETIC_WAKE_PHRASES: Tuple[str, ...] = (
     "hey my god",
     "ey my god",
 )
+
+# The local recogniser writes "hey microft", "hem mikroft", "hey micro"; matched by likeness, without spaces.
+# Without the "hey" it has to be closer, or "Microsoft" and "micro" would count as well.
+_WAKE_SOUNDS = {
+    "heymycroft": 0.8, "heymicroft": 0.8, "heymaykroft": 0.8,
+    "mycroft": 0.9, "microft": 0.9, "mikroft": 0.9, "maykroft": 0.9,
+}
+
+# The end of "Mycroft", when a sentence begins a moment too early: "raft sistemi kapat". No Turkish word is among them.
+_WAKE_TAIL_RE = re.compile(r"^\s*(?:[ck]?r[aouı]|[ao])ft\b[\s,.:;!?-]*", re.IGNORECASE)
+
+# After its own name these words choose a persona; the name is then no address that can be left out.
+_NAME_IS_MEANT = r"(?!['’]|\w|\s+(?:moduna|modu|modunu|mode|karakterine|karakteri|persona|ol\b))"
 
 _ALL_EXACT_PHRASES = WAKE_PHRASES + UNAMBIGUOUS_PHONETIC_WAKE_PHRASES
 _WAKE_PHRASE_RE = re.compile(
@@ -62,15 +77,20 @@ _CONTEXTUAL_PREFIX_RE = re.compile(
             reverse=True,
         )
     )
-    + r")[\s,.:;!?-]*",
+    + rf"){_NAME_IS_MEANT}[\s,.:;!?-]*",
     re.IGNORECASE,
 )
 _EXACT_PREFIX_RE = re.compile(
     r"^\s*(?:"
     + "|".join(re.escape(p) for p in sorted(_ALL_EXACT_PHRASES, key=len, reverse=True))
-    + r")[\s,.:;!?-]*",
+    + rf"){_NAME_IS_MEANT}[\s,.:;!?-]*",
     re.IGNORECASE,
 )
+
+
+def likeness(heard: str, meant: str) -> float:
+    """0 to 1: how much two written words sound alike, judged by their letters."""
+    return SequenceMatcher(None, heard, meant).ratio()
 
 
 def _normalize_phonetic(text: str) -> str:
@@ -106,6 +126,35 @@ def strip_wakeword_prefix(text: str, *, include_phonetic: bool = False) -> str:
             break
         out = nxt
     return out
+
+
+def after_the_wakeword(text: str) -> Optional[str]:
+    """What follows when `text` begins with something that sounds like "Hey Mycroft"; None when it does not."""
+    words = _normalize_phonetic(text).split()
+    alike, count = max(
+        (likeness("".join(words[:n]), sound) - enough, n)
+        for n in range(1, min(3, len(words)) + 1)
+        for sound, enough in _WAKE_SOUNDS.items()
+    ) if words else (-1.0, 0)
+    return " ".join(words[count:]) if alike >= 0.0 else None
+
+
+def without_the_wakeword(text: str) -> str:
+    """The command alone, from a sentence that is known to begin with the wake word, however that was written."""
+    command = strip_wakeword_prefix(text, include_phonetic=True)
+    if command == str(text or "").strip():
+        command = after_the_wakeword(text) or command
+    return command
+
+
+def without_the_tail(text: str) -> str:
+    """A Turkish command without what is left of the wake word before it."""
+    return _WAKE_TAIL_RE.sub("", str(text or ""))
+
+
+def names_a_topic(text: str) -> bool:
+    """ "Minecraft nedir": the game itself, not the wake word taken for it, for that one was "Hey Minecraft"."""
+    return bool(re.match(r"\s*(?:minecraft|microsoft)\W+\w", str(text or ""), re.IGNORECASE))
 
 
 def is_wakeword_echo_transcript(

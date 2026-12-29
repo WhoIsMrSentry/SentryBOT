@@ -3,7 +3,7 @@ server:
   port: 8083
 audio_out:
   device: null
-  samplerate: 22050
+  samplerate: 0             # 0: as the voice was made (EMA 48000, GLaDOS 22050); a number: always this
   channels: 1
   dtype: float32
 tts:
@@ -15,11 +15,11 @@ tts:
   samplerate: 22050
   stream_max_chunk_chars: 180
   pcm_cache_max_entries: 24
-  remote:
+  remote:                       # filled in from remote_server in config/agent.yaml
     enabled: false
-    endpoint: http://192.168.1.100:5000/tts/synthesize
-    timeout: 120
-    auth_token: ''
+    endpoint: ''
+    timeout: 15                 # then the robot speaks with its own voice
+    rests_s: 60                 # and asks the server again after this long
   piper:
     voice: tr
     auto_language: true
@@ -31,21 +31,23 @@ tts:
     language_voices:
       tr: tr
       en: glados
-    preload_voices:
-      - tr
-      - glados
+    pronunciations:              # how a voice of this language has to read a word to say it right
+      tr: {SentryBOT: Sentri bot, Sentry: Sentri, GLaDOS: Gladoz, Mycroft: Maykroft}
+      en: {SentryBOT: Sentry bot, GLaDOS: Gladdoss, Mycroft: My croft}
     voices:
       tr:
         model_path: data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx
         config_path: data/piper_models/tr_TR-dfki-medium/tr_TR-dfki-medium.onnx.json
+      ema:                       # Turkish, no torch (scripts/setup/install_ema_model.py)
+        engine: ema
+        model_dir: models/ema-lightning
+        threads: 3
+        gain: 1.4
       glados:
         model_path: data/piper_models/en-glados-medium/glados_piper_medium.onnx
         config_path: data/piper_models/en-glados-medium/glados_piper_medium.onnx.json
-  xtts:
-    endpoint: http://192.168.1.100:5000/tts/synthesize
-    timeout: 120
-    language: tr
-    speaker_wav: null
+  xtts:                         # a voice copied from a recording, only on the remote server
+    speaker_wav: null           # name of the recording there
 liveliness:
   enabled: true
   expression_base_url: '@gateway/expression'
