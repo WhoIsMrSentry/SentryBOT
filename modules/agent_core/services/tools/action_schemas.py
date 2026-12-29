@@ -40,13 +40,13 @@ def get_action_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "queue_action",
-                "description": "Submit an action (lights, sound, animation, etc.) to the action arbiter with priority and TTL.",
+                "description": "Submit an action to the action arbiter with priority and TTL. Prefer the tool made for it if there is one.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action_type": {
                             "type": "string",
-                            "description": "Type of action: head_move, speak, lights, animation, sound, etc.",
+                            "description": "Type of action: head_move, look_around, speak, lights, animation, sound, ears, laser",
                         },
                         "priority": {
                             "type": "integer",
@@ -77,7 +77,7 @@ def get_action_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "cancel_action",
-                "description": "Cancel a queued action by action_id.",
+                "description": "Cancel a movement started with queue_action, by its action_id. Not for reminders or 'tell me when' tasks.",
                 "parameters": {
                     "type": "object",
                     "properties": {"action_id": {"type": "string"}},
@@ -90,12 +90,8 @@ def get_action_tool_definitions() -> List[Dict[str, Any]]:
             "function": {
                 "name": "express_emotion",
                 "description": (
-                    "Express a canonical emotion across all modalities atomically. "
-                    "Coordinates NeoPixel LEDs (effect+color+speed), OLED faces (animation), "
-                    "TTS voice (tone+pitch+speed), head servos (pan/tilt), and ear servos "
-                    "to produce a UNIFIED, semantically-grounded expression. "
-                    "Use this for genuine emotional reactions — the LLM should call this "
-                    "tool whenever it 'feels' something, instead of just describing it."
+                    "Act a feeling that somebody asks to see ('kızgın ol', 'üzgün bak', 'act surprised'): lights, "
+                    "face, voice, head and ears at once. Not for your own feeling, which is the first line of your answer."
                 ),
                 "parameters": {
                     "type": "object",

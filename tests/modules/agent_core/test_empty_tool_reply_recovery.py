@@ -285,11 +285,12 @@ def test_streaming_preserves_eval_metadata_and_avoids_double_speak_across_steps(
             {"message": {"content": "tell me more."}, "done": True, "done_reason": "stop", "eval_count": 40},
         ]
     )
-    step2_dup = {
+    step2_dup = iter([{
         "message": {"content": "Please tell me more."},
+        "done": True,
         "done_reason": "stop",
         "eval_count": 15,
-    }
+    }])
     agent.ollama_client.chat.side_effect = [step1_late_tool, step2_dup]
     spoken2: list[tuple[int, str]] = []
     final_text2, _ = agent._run_native_history_loop(
@@ -302,3 +303,22 @@ def test_streaming_preserves_eval_metadata_and_avoids_double_speak_across_steps(
     assert "tell me more." in " ".join(s for _, s in spoken2)
     assert not any("Please tell me more." == s for _, s in spoken2)
     assert final_text2 == "Please tell me more."
+
+
+def test_the_model_is_told_when_nothing_happened() -> None:
+    """ "close the system": a calm face, "I am closing the system now", and the system stayed on."""
+    agent = _make_agent()
+    answers = iter([
+        {"content": "calm\nI am closing the system now.", "tool_calls": []},
+        {"content": 'I did not. Say "shut down" and then yes.', "tool_calls": []},
+    ])
+    asked: list[str] = []
+
+    def _fake_chat(model, messages, tools, options, on_sentence=None):
+        asked.append(messages[-1]["content"])
+        return {"done_reason": "stop", "message": {"role": "assistant", **next(answers)}}
+
+    agent._chat_maybe_stream = _fake_chat  # type: ignore[method-assign]
+    text, steps = agent._run_native_history_loop("m", [{"role": "user", "content": "close it all"}], max_steps=1)
+    assert text == 'I did not. Say "shut down" and then yes.' and steps == 2
+    assert asked[0] == "close it all" and "nothing happened" in asked[1] and "I am closing the system now." in asked[1]

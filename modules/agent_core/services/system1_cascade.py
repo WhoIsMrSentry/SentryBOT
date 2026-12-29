@@ -6,7 +6,7 @@ import logging
 import threading
 from typing import Any, Dict, Optional, Sequence, Tuple
 
-from modules.agent_core.services.system1_rules import classify as rules_classify
+from modules.agent_core.services.system1_rules import classify as rules_classify, is_bare_answer
 
 logger = logging.getLogger("agent.system1_cascade")
 
@@ -70,11 +70,6 @@ class System1CascadeEngine:
             while len(self._intent_cache) > self._cache_maxsize:
                 self._intent_cache.popitem(last=False)
 
-    def invalidate_cache(self) -> None:
-        with self._cache_lock:
-            self._intent_cache.clear()
-            self._emotion_cache.clear()
-
     def cache_stats(self) -> Dict[str, Any]:
         with self._cache_lock:
             total = self._cache_hits + self._cache_misses
@@ -137,6 +132,14 @@ class System1CascadeEngine:
         return self._engine.sensor_boost_hold_s
 
     @property
+    def filler_enabled(self) -> bool:
+        return self._engine.filler_enabled
+
+    @property
+    def filler_after_s(self) -> float:
+        return self._engine.filler_after_s
+
+    @property
     def emergency_threshold(self) -> float:
         return self._engine.emergency_threshold
 
@@ -165,8 +168,10 @@ class System1CascadeEngine:
         return self._embed
 
     def decide(self, text: str) -> Optional[Any]:
+        """Only the spoken words count. With what the camera shows added to them, 33 to 37 of 44 decisions changed:
+        "müziği durdur" became an emergency stop."""
         cleaned = str(text or "").strip()
-        if not cleaned:
+        if not cleaned or is_bare_answer(cleaned):
             return None
 
         cache_key = f"{int(self.rules_enabled)}:{int(self._embed_enabled)}:{cleaned.lower()}"
@@ -212,16 +217,8 @@ class System1CascadeEngine:
         self,
         text: str,
         world_state: Optional[Dict[str, Any]] = None,
-        visual_context: Optional[str] = None,
     ) -> Optional[Any]:
-        enriched = str(text or "").strip()
-        if not enriched:
-            return None
-        if visual_context:
-            scene_hint = str(visual_context)[:100]
-            enriched = f"{enriched} [Sahne: {scene_hint}]"
-
-        decision = self.decide(enriched)
+        decision = self.decide(text)
         if decision is None:
             return None
 
@@ -246,14 +243,11 @@ class System1CascadeEngine:
         self,
         user_prompt: str,
         world_state: Optional[Dict[str, Any]] = None,
-        visual_context: Optional[str] = None,
     ) -> Tuple[bool, Optional[Any]]:
         if not self._engine.fast_path_enabled:
             return False, None
 
-        decision = self.decide_with_context(
-            user_prompt, world_state=world_state, visual_context=visual_context
-        )
+        decision = self.decide_with_context(user_prompt, world_state=world_state)
         if decision is None:
             return False, None
 

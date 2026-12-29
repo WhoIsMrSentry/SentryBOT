@@ -90,7 +90,6 @@ def test_agent_core_bridges_tr_to_en_and_back(monkeypatch):
     agent.ollama_think = False
     agent.ollama_keep_alive = -1
     agent.chat_history = []
-    agent.max_history = 10
     agent.cooldown = 0.0
     agent.last_run = 0.0
     agent.is_busy = False
@@ -153,13 +152,15 @@ def test_agent_core_bridges_tr_to_en_and_back(monkeypatch):
     assert res is not None
     assert res["text"] == "Işıklar artık mavi."
     assert "English" in seen_messages[0][0]["content"]
-    assert seen_messages[0][1]["content"].startswith("Turn the lights blue")
+    assert "\nTurn the lights blue" in seen_messages[0][1]["content"]
     assert "[CompanionContext speaker=Emir]" in seen_messages[0][1]["content"]
     assert spoken_tool_calls == [("Mavi olarak ayarlandı.", "tr")]
     assert res["speech_handled"] is True
     # Chat history preserves original Turkish text
     assert agent.chat_history[0]["content"].startswith("Işıkları mavi yap")
-    assert agent.chat_history[1]["content"] == "Işıklar artık mavi."
+    assert agent.chat_history[-1]["content"] == "Işıklar artık mavi."
+    # ... and the English original next to it, so the next turn needs no translation
+    assert agent.chat_history[-1]["bridge"] == "The lights are blue now."
 
 
 def test_detect_language_english_without_langdetect(monkeypatch):

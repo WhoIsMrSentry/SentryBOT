@@ -16,9 +16,10 @@ languages:
       - "Sure, give me a second."
     plan_prefix: "My plan: "
     persona_start: "Putting the answer together."
-    tool_error: "There was a problem while running {tool}."
+    tool_error: "Something went wrong there."
     safe_stop: "I stopped the action safely."
-    provider_unavailable: "LLM provider is currently unreachable."
+    provider_unavailable: "I can't reach my computer right now, so I can't think. The time, the weather, reminders and my lights still work."
+    provider_lost: "I lost my train of thought, my computer stopped answering."
     vision_capture: "Image captured, processing now."
     subagent_start: "Running the {module} module."
     vlm_processing:
@@ -39,8 +40,6 @@ languages:
       get_vision: "Image captured."
       get_visual_context: "Got the view, checking people now."
       get_sensor_data: "Sensor data received."
-      search_memory: "Memory search complete."
-      ask_vlm_about_scene: "Scene analysis complete."
 
   tr:
     name: Turkish
@@ -52,9 +51,10 @@ languages:
       - "Bir saniye, üzerinde çalışıyorum."
     plan_prefix: "Planım: "
     persona_start: "Sonuçları birleştirip yanıt hazırlıyorum."
-    tool_error: "{tool} çalışırken bir sorun oldu."
+    tool_error: "Bunu yaparken bir sorun oldu."
     safe_stop: "İşlemi güvenli şekilde durdurdum."
-    provider_unavailable: "LLM servisine su anda ulasilamiyor."
+    provider_unavailable: "Şu an düşünemiyorum, bilgisayarıma ulaşamıyorum. Saat, hava durumu, hatırlatma ve ışıklar yine de çalışır."
+    provider_lost: "Sözüm yarıda kaldı, bilgisayarım cevap vermiyor."
     vision_capture: "Görüntüyü aldım, şimdi işliyorum."
     subagent_start: "{module} modülünü çalıştırıyorum."
     vlm_processing:
@@ -75,8 +75,6 @@ languages:
       get_vision: "Görüntüyü aldım."
       get_visual_context: "Görüntüyü aldım, şimdi kişileri kontrol ediyorum."
       get_sensor_data: "Sensör verileri geldi."
-      search_memory: "Hafıza taraması tamamlandı."
-      ask_vlm_about_scene: "Sahne analizi tamamlandı."
 
   de:
     name: German
@@ -86,7 +84,7 @@ languages:
       - "Einen Moment, ich bin dran."
     plan_prefix: "Mein Plan: "
     persona_start: "Ich stelle die Antwort zusammen."
-    tool_error: "Beim Ausführen von {tool} gab es ein Problem."
+    tool_error: "Dabei gab es ein Problem."
     safe_stop: "Ich habe den Vorgang sicher gestoppt."
     vision_capture: "Bild aufgenommen, verarbeite es jetzt."
     subagent_start: "Ich starte das Modul {module}."
@@ -101,7 +99,7 @@ languages:
       - "Un momento, ya voy."
     plan_prefix: "Mi plan: "
     persona_start: "Estoy preparando la respuesta."
-    tool_error: "Hubo un problema al ejecutar {tool}."
+    tool_error: "Hubo un problema al hacerlo."
     safe_stop: "Detuve la acción de forma segura."
     vision_capture: "Imagen capturada, procesando ahora."
     subagent_start: "Ejecutando el módulo {module}."
@@ -116,7 +114,7 @@ languages:
       - "Un instant, j'y suis."
     plan_prefix: "Mon plan : "
     persona_start: "Je prépare la réponse."
-    tool_error: "Un problème est survenu avec {tool}."
+    tool_error: "Un problème est survenu."
     safe_stop: "J'ai arrêté l'action en toute sécurité."
     vision_capture: "Image capturée, traitement en cours."
     subagent_start: "J'exécute le module {module}."
@@ -131,7 +129,7 @@ languages:
       - "Un attimo, ci penso io."
     plan_prefix: "Il mio piano: "
     persona_start: "Sto preparando la risposta."
-    tool_error: "C'è stato un problema con {tool}."
+    tool_error: "C'è stato un problema."
     vision_capture: "Immagine acquisita, la sto elaborando."
     subagent_start: "Eseguo il modulo {module}."
     vlm_processing:
@@ -145,7 +143,7 @@ languages:
       - "Um momento, já vou."
     plan_prefix: "Meu plano: "
     persona_start: "Estou montando a resposta."
-    tool_error: "Houve um problema ao executar {tool}."
+    tool_error: "Houve um problema ao fazer isso."
     vision_capture: "Imagem capturada, processando agora."
     subagent_start: "Executando o módulo {module}."
     vlm_processing:
@@ -159,7 +157,7 @@ languages:
       - "Секунду, уже занимаюсь."
     plan_prefix: "Мой план: "
     persona_start: "Собираю ответ."
-    tool_error: "При выполнении {tool} возникла проблема."
+    tool_error: "При этом возникла проблема."
     vision_capture: "Изображение получено, обрабатываю."
     subagent_start: "Запускаю модуль {module}."
     vlm_processing:
@@ -173,7 +171,7 @@ languages:
       - "لحظة من فضلك."
     plan_prefix: "خطتي: "
     persona_start: "أقوم بتجهيز الإجابة."
-    tool_error: "حدثت مشكلة أثناء تشغيل {tool}."
+    tool_error: "حدثت مشكلة أثناء ذلك."
     vision_capture: "تم التقاط الصورة، أعالجها الآن."
     subagent_start: "أشغل وحدة {module}."
     vlm_processing:
@@ -187,7 +185,7 @@ languages:
       - "少々お待ちください。"
     plan_prefix: "プラン: "
     persona_start: "回答をまとめています。"
-    tool_error: "{tool} の実行中に問題が発生しました。"
+    tool_error: "途中で問題が発生しました。"
     vision_capture: "画像を取得しました。処理中です。"
     subagent_start: "{module} モジュールを実行しています。"
     vlm_processing:
@@ -201,7 +199,7 @@ languages:
       - "잠시만요."
     plan_prefix: "계획: "
     persona_start: "답변을 정리하고 있어요."
-    tool_error: "{tool} 실행 중 문제가 발생했어요."
+    tool_error: "하는 중에 문제가 발생했어요."
     vision_capture: "이미지를 캡처했어요. 처리 중입니다."
     subagent_start: "{module} 모듈을 실행하고 있어요."
     vlm_processing:
@@ -215,7 +213,7 @@ languages:
       - "稍等一下。"
     plan_prefix: "我的计划："
     persona_start: "正在整理答案。"
-    tool_error: "运行 {tool} 时出现问题。"
+    tool_error: "执行时出现了问题。"
     vision_capture: "已拍摄图像，正在处理。"
     subagent_start: "正在运行 {module} 模块。"
     vlm_processing:
@@ -229,7 +227,7 @@ languages:
       - "Momentje, ik ga aan de slag."
     plan_prefix: "Mijn plan: "
     persona_start: "Ik stel het antwoord samen."
-    tool_error: "Er ging iets mis bij het uitvoeren van {tool}."
+    tool_error: "Daarbij ging er iets mis."
     vision_capture: "Afbeelding vastgelegd, ik verwerk hem nu."
     subagent_start: "Ik voer de module {module} uit."
     vlm_processing:
@@ -243,7 +241,7 @@ languages:
       - "Chwileczkę, już się tym zajmuję."
     plan_prefix: "Mój plan: "
     persona_start: "Przygotowuję odpowiedź."
-    tool_error: "Wystąpił problem podczas uruchamiania {tool}."
+    tool_error: "Wystąpił przy tym problem."
     vision_capture: "Obraz przechwycony, przetwarzam."
     subagent_start: "Uruchamiam moduł {module}."
     vlm_processing:

@@ -12,6 +12,8 @@ except ImportError:
 
 from modules.common.persona_scope import get_active_persona_meta
 
+from ..decision_center import Wish
+
 logger = logging.getLogger("autonomy.vocal_prosody")
 
 _FOLLOW_USER_LANGS = frozenset({"", "auto", "follow_user", "user"})
@@ -155,7 +157,8 @@ class VocalProsodyMixin:
             and not bool(curiosity_cfg.get("sound_llm_enabled"))
         ):
             return True
-        if bool(getattr(self, "_speech_busy", False)) or self._robot_is_speaking():
+        talking = getattr(self, "_person_is_talking", None)
+        if bool(getattr(self, "_speech_busy", False)) or (callable(talking) and talking()) or self._robot_is_speaking():
             return True
         if bool(getattr(getattr(self, "agent", None), "is_busy", False)):
             return True
@@ -171,18 +174,20 @@ class VocalProsodyMixin:
                 pass
         return False
 
+    def _ear_rest_s(self) -> float:
+        cfg = self.config.get("sound_direction")
+        return float(cfg.get("ears_rest_s", 2.0)) if isinstance(cfg, dict) else 2.0
+
     def _react_to_sound(self, angle: float) -> None:
         now = time.time()
-        last_reaction = float(self.state.get("last_sound_reaction_time", 0.0) or 0.0)
-        if (now - last_reaction) < 12.0:
-            return
-        self.state["last_sound_reaction_time"] = now
-        logger.info("Sound detected at %s", angle)
-        # Anlık İşitsel Kulak Refleksi (Pi GPIO 12 & 13)
-        try:
+        self.audio_event_needs_bridge.observe({"type": "sound", "sound_angle": angle}, source="ears")
+        if now - float(self.state.get("ears_moved_at", 0.0)) >= self._ear_rest_s():
+            self.state["ears_moved_at"] = now  # a reflex: it needs no decision
             self.client.queue_action("piservo_reflex", priority=90, payload={"angle": float(angle)})
-        except Exception:
-            pass
+        sector = "left" if angle < -30 else "right" if angle > 30 else "ahead"
+        if not self.decisions.grant(Wish("sound", self._react_to_sound, topic=sector), now):
+            return  # it gets used to a noise that goes on
+        logger.info("Sound detected at %s", angle)
         offset = max(-70, min(70, angle))
         target_pan = max(0, min(180, 90 + offset))
         self.state["current_pan"] = target_pan
@@ -292,8 +297,8 @@ class VocalProsodyMixin:
         if replies:
             return str(random.choice(replies))
         if "?" in str(text):
-            return "Su an baglanti yok, ama birazdan tekrar deneyebilirim."
-        return f"Su an {service} ulasilamiyor, yine de buradayim."
+            return "Şu an bağlantı yok, ama birazdan tekrar deneyebilirim."
+        return f"Şu an {service} ulaşılamıyor, yine de buradayım."
 
     @staticmethod
     def _offline_context_label(text: str) -> str:

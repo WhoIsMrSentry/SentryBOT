@@ -1,11 +1,23 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from typing import Any, Optional
 
 logger = logging.getLogger("autonomy.perception_context")
+
+
+def _metres(written: Any) -> Optional[float]:
+    """A distance the camera model wrote: 1.5 or "1.5", but also "2 m" or "yakın", which count as unknown."""
+    try:
+        metres = float(written)
+    except (TypeError, ValueError):
+        return None
+    return metres if math.isfinite(metres) else None
+
+_REGIONS = {"left": "mid_left", "ahead": "center", "right": "mid_right"}
 
 
 class PerceptionContextMixin:
@@ -68,17 +80,6 @@ class PerceptionContextMixin:
                     cache.pop(old_k, None)
         return record
 
-    def _emit_step_event_async(self, event_type: str, prompt: str) -> None:
-        if not (getattr(self, "agent", None) and self.config.get("llm", {}).get("enabled", False)):
-            return
-        if hasattr(self, "_dispatch_agent_step_event"):
-            self._dispatch_agent_step_event(event_type, prompt)
-        else:
-            try:
-                self.agent.step_event(event_type, prompt)
-            except Exception as exc:
-                logger.debug("%s event step_event failed: %s", event_type, exc)
-
     def get_canonical_perception_context(self, base: object = None) -> dict:
         """Merge current vision/audio state into one status-only autonomy context."""
         from modules.autonomy.services.vision_context_to_autonomy import build_autonomy_vision_signal
@@ -130,109 +131,38 @@ class PerceptionContextMixin:
         })
         return context
 
-    def _forward_visual_events_to_agent(self) -> None:
-        """Forward key autonomy/vision signals to Agent Core event endpoint and trigger LLM reactions."""
-        interval = float(getattr(self, "_vision_cfg", {}).get("forward_interval_s", 8.0) or 8.0)
-        now = time.time()
-        if now - float(self.state.get("last_agent_vision_forward_poll", 0.0) or 0.0) < max(1.0, interval):
-            return
-        self.state["last_agent_vision_forward_poll"] = now
-        if not hasattr(self.client, "emit_agent_event"):
-            return
-        try:
-            ctx_resp = self._get_cached_visual_context()
-            if not (isinstance(ctx_resp, dict) and ctx_resp.get("available")):
-                return
-            ctx = ctx_resp.get("context", {}) if isinstance(ctx_resp.get("context", {}), dict) else {}
-            hazards = ctx.get("hazards", []) if isinstance(ctx.get("hazards", []), list) else []
-            people = ctx.get("people", []) if isinstance(ctx.get("people", []), list) else []
+    def _place_people(self, people: list) -> None:
+        """Tell the scene register and a waiting behaviour plan who is where."""
+        scene_reg = getattr(self, "scene_register", None)
+        for person in people if scene_reg is not None else []:
+            scene_reg.update_person(
+                person_id=str(person.get("name") or person.get("person_id") or person.get("id") or "person"),
+                region=_REGIONS.get(str(person.get("side") or "")),
+                distance_m=_metres(person.get("distance_m") or person.get("distance")),
+            )
+        composer = getattr(self, "behavior_composer", None)
+        if composer is not None and people:
+            composer.check_wake_condition("person_entered", {"count": len(people)})
 
-            scene_reg = getattr(self, "scene_register", None)
-            if scene_reg is not None and hasattr(scene_reg, "update_person"):
-                for p in people:
-                    if isinstance(p, dict):
-                        pid = str(p.get("name") or p.get("person_id") or p.get("id") or "person")
-                        box = p.get("bbox") or p.get("box")
-                        dist = p.get("distance_m") or p.get("distance")
-                        try:
-                            scene_reg.update_person(
-                                person_id=pid,
-                                bbox=tuple(box) if isinstance(box, (list, tuple)) and len(box) >= 4 else None,
-                                distance_m=float(dist) if dist is not None else None,
-                            )
-                        except Exception:
-                            pass
-
-            composer = getattr(self, "behavior_composer", None)
-            if composer is not None and hasattr(composer, "check_wake_condition") and people:
-                composer.check_wake_condition("person_entered", {"count": len(people)})
-            if hazards:
-                self.client.emit_agent_event("hazard_detected", {"count": len(hazards)})
-                self.appraise_event("visual_hazard", intensity=min(1.0, len(hazards) / 3.0))
-                self._emit_step_event_async(
-                    "hazard_detected",
-                    (
-                        f"EVENT: Visual hazard detected! {len(hazards)} hazard(s) in view. "
-                        f"React appropriately - express alarm, move to safety, or investigate. "
-                        f"Use your tools (like express_emotion) to act, then confirm briefly."
-                    ),
-                )
-                return
-            owner_seen = False
-            new_people = 0
-            for p in people:
-                if not isinstance(p, dict):
-                    continue
-                lvl = int(p.get("recognition_level", 0) or 0)
-                rel = str(p.get("relationship", "")).lower()
-                if lvl >= 5 or rel == "owner":
-                    owner_seen = True
-                if lvl <= 1:
-                    new_people += 1
-            if owner_seen:
-                self.client.emit_agent_event("owner_follow_intent", {})
-                self._emit_step_event_async(
-                    "owner_seen",
-                    (
-                        f"EVENT: Your owner just appeared in view! "
-                        f"Express joy/excitement. Greet them naturally, move your head toward them, "
-                        f"maybe say something warm. Use your tools (like express_emotion) to act, then confirm briefly."
-                    ),
-                )
-            elif new_people > 0:
-                self.client.emit_agent_event("new_person_seen", {"count": new_people})
-                self.appraise_event("new_person", intensity=min(1.0, new_people / 2.0))
-                self._emit_step_event_async(
-                    "new_person_seen",
-                    (
-                        f"EVENT: You see {new_people} new person/people you don't recognize. "
-                        f"React with curiosity or caution. Turn toward them, maybe say hello or observe silently. "
-                        f"Use your tools (like express_emotion) to express your reaction, then confirm in one sentence."
-                    ),
-                )
-            elif self.state.get("vision_context_needs", {}).get("new_object"):
-                self.appraise_event("new_object", intensity=0.5)
-                self.client.emit_agent_event("new_object_seen", {})
-                if getattr(self, "agent", None) and self.config.get("llm", {}).get("enabled", False):
-                    try:
-                        self._submit_agentic_decision(
-                            reason="vision",
-                            context_note="I see a new object that I haven't seen before. I should investigate it.",
-                        )
-                    except Exception as exc:
-                        logger.debug("New object agentic decision failed: %s", exc)
-            elif self.state.get("is_bored"):
-                self.client.emit_agent_event("idle_comment_request", {"prompt": "look around and comment naturally"})
-                self._emit_step_event_async(
-                    "idle_comment",
-                    (
-                        f"EVENT: You're bored and nothing's happening. Look around the room and make a "
-                        f"spontaneous comment or observation. Pick something interesting to look at, "
-                        f"express a brief thought. Use your tools (like express_emotion), then speak naturally."
-                    ),
-                )
-        except Exception:
-            pass
+    def _feed_needs_with_sight(self, ctx: dict, people: list, now: float, changed: bool) -> None:
+        """What the camera sees has to reach the part that chooses goals."""
+        new_for_s = float(self._vision_cfg.get("scene_new_for_s", 20.0))
+        is_new = now - float(self.state.get("scene_changed_at", 0.0) or 0.0) < new_for_s
+        seen = {
+            "summary": ctx.get("summary"),
+            "objects": ctx.get("objects"),
+            "hazards": self.state.get("scene_hazards"),
+            "people": people,
+            "person_seen": bool(people),
+            "owner_present": self._owner_seen_recently() if self.owner_cfg.get("enabled") else False,
+            "new_object": is_new,
+            "scene_stable": not is_new,
+            "confidence": ctx.get("confidence", 0.65),
+        }
+        if changed:
+            self.observe_vision_context_for_needs(seen, source="camera")
+        else:
+            self.state["vision_context_needs"] = self.vision_context_needs_bridge.observe(seen, source="camera")
 
     def handle_sound_interrupt(self, payload: Optional[dict] = None) -> dict:
         try:

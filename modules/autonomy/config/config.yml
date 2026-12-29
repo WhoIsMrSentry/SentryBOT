@@ -7,29 +7,43 @@ runtime:
   start_on_gateway_boot: true
 
 defaults:
-  loop_interval_ms: 500
-  boredom_threshold_s: 120
-  alone_threshold_s: 180
+  # The loop ticks every tick_interval_s and thinks every poll_interval_s, or at once after an event.
+  tick_interval_s: 0.05
+  poll_interval_s: 0.5
+  boredom_threshold_s: 300
+  alone_threshold_s: 900
   mood:
-    decay_rate: 0.5
+    decay_rate: 1.0               # how fast feelings settle: 0 = never, 2 = twice as fast
+    baseline:                     # where each feeling comes to rest...
+      happiness: 55
+      energy: 75
+      curiosity: 45
+      fear: 0
+      anger: 0
+    half_life_s:                  # ...and how long half of the way back takes
+      happiness: 600
+      energy: 1200
+      curiosity: 300
+      fear: 45
+      anger: 120
     anger_threshold: 38
     furious_threshold: 75
     initial_happiness: 50
-    initial_energy: 100
-    max_happiness: 100
-    max_energy: 100
+    initial_energy: 80
     needs:
-      social:
+      social:                     # high = lonely
         initial: 50
-        decay_per_s: 0.08
-        interaction_fill: 18
-      stimulation:
+        growth_per_s: 0.03
+        growth_in_company_per_s: 0.02  # somebody is here, but nobody talks
+        talk_relief: 25           # what one sentence from a person does
+      stimulation:                # high = bored
         initial: 40
-        growth_per_s: 0.12
-        interaction_drain: 12
-      rest:
+        growth_per_s: 0.04
+        talk_relief: 15
+      rest:                       # high = rested
         initial: 80
-        drain_per_s: 0.06
+        drain_per_s: 0.01         # with people around
+        recover_per_s: 0.01       # while nothing happens
         sleep_fill: 35
   body_language:
     profiles:
@@ -112,57 +126,17 @@ endpoints:
   agent_core: '@gateway/agent'
   wakeword: '@gateway/wakeword'
 behaviors:
-  idle:
-    enabled: true
-    actions:
-    - look_around
-    - blink
-    - sigh
-    - stretch
-    - monologue
-  idle_tree:
-    enabled: true
-    interval_s: 6
-    fallback_to_llm: false
-    path: modules/autonomy/config/idle_behaviors.yml
   curiosity:
     enabled: true
-    face_tracking: true
-    sound_reaction: true
     sound_llm_enabled: false
   sleep:
     enabled: true
     start_hour: 3
     end_hour: 6
-    wake_up_action: stretch
 llm:
   enabled: true
   model: nemotron-3.5-bolt:e4b
   auto_select_persona: false
-  warmup_on_start: true
-  prompt_template: 'Sen duyguları olan bir robotsun.
-
-
-    Şu anki İç Durumun:
-
-    - Mutluluk: {happiness}/100 (Düşükse üzgün, yüksekse neşeli)
-
-    - Enerji: {energy}/100 (Düşükse uykulu/yorgun)
-
-    - Sıkılma: {is_bored} (Evet ise ilgi istiyorsun)
-
-    - Son Etkileşim: {last_interaction_ago} saniye önce
-
-    - Saat: {time}
-
-
-    GÖREV: Bu duruma uygun, çok kısa (maksimum 10 kelime) bir iç ses cümlesi kur.
-
-    - Robotik değil, canlı bir karakter gibi konuş.
-
-    - Sadece söyleyeceğin cümleyi yaz.
-
-    '
 speech_quiet_hours:
   enabled: true
   start: 01:00
@@ -178,53 +152,139 @@ liveliness:
   enabled: true
   amplitude_deg: 4.0
   max_amplitude_deg: 12.0
+  while_watching_deg: 1.5      # looks at somebody: the head only breathes
   period_ms: 4500
   refresh_interval_s: 20.0
+shutdown:                      # "sistemi kapat" ends the robot's program after a "yes"; the computer stays on
+  enabled: true
+  answer_within_s: 45
+  goodbye_max_s: 8
+  filler: [sentry, sentrybot, robot, lütfen, artık, şimdi, hemen, tamam, hadi, o, zaman,
+           please, now, okay, ok, the, can, could, you, just]
+  ask: [sistemi kapat, sistemi durdur, sistemi kapatır mısın, sistemini kapat, sistemini durdur, sistemi sonlandır,
+        yazılımı kapat, yazılımı durdur, yazılımını kapat, yazılımını durdur, programı kapat, programı durdur,
+        programını kapat, programını durdur, kendini kapat, kendini kapatır mısın, robotu kapat, kapan, kapanır mısın,
+        kapanabilirsin, sistemi kapatabilir misin, sistemi kapatalım, kapat sistemi, kendini kapatabilir misin, kapat kendini,
+        programdan çık,
+        shut down, shutdown, shut down the system, shutdown the system, shut the system down, shut yourself down,
+        shut yourself off, shut the system off, shut down the robot, shut down the program,
+        close the system, close system, close yourself, close down, close the program, close the robot,
+        turn yourself off, turn off yourself, turn off the system, turn the system off, turn off the robot,
+        switch yourself off, switch off the system, switch the system off, power off, power down, power yourself off,
+        power off the system, stop the system, stop the program, end the program, exit the program]
+  agree: [evet, evet kapat, evet kapan, evet kapatabilirsin, kapat, kapatabilirsin, olur, tamam, eminim, aynen, 'yes', yep, sure, do it]
+  refuse: [hayır, hayır kapatma, hayır kapanma, kapatma, kapanma, yok, vazgeçtim, iptal, boşver, dur, 'no', cancel, never mind]
+  question: {tr: "Kapanayım mı? Beni çağırıp evet dersen kapanırım.", en: "Shall I turn off? Call me and say yes."}
+  goodbye: {tr: "Tamam, kapanıyorum. Görüşürüz!", en: "Okay, turning off. See you!"}
+  stay: {tr: "Tamam, buradayım.", en: "Okay, I'm staying."}
+# Only when the brain runs without agent_core: with it the simple things still work, see
+# modules/agent_core/config/basic_commands.yml. Nothing here may promise to answer later: nobody would do it.
 offline_mode:
   enabled: true
   availability_ttl_s: 5
   fallback_replies:
-  - Su an baglanti zayif, ama seni dinliyorum.
-  - Cevap motoruna ulasamiyorum, kisa sure sonra tekrar deneyelim.
-  - Simdi yerel moddayim, yine de yanindayim.
+  - Bilgisayarıma ulaşamıyorum, o yüzden şu an cevap veremiyorum.
+  - Şu an düşünemiyorum, bilgisayarım cevap vermiyor. Birazdan yine dener misin?
   persona_replies:
     joy:
-    - Baglanti yok ama modum yerinde, devam edelim.
-    - Yerel moddayim ve enerjim yuksek, hazirim.
+    - Bilgisayarıma ulaşamıyorum ama keyfim yerinde. Birazdan yine dener misin?
     curiosity:
-    - Baglanti kopuk, yine de seni anlamaya devam ediyorum.
-    - Cevap motoru yok ama merakim acik, devam et.
+    - Merak ettim ama bilgisayarım olmadan cevap veremiyorum.
     tired:
-    - Biraz yavasim ama buradayim, baglanti gelir gelmez deneriz.
-    - Yerel moddayim, sakin ve yavas cevap verecegim.
+    - Bilgisayarıma ulaşamıyorum, şu an cevap veremem.
     fear:
-    - Sistem baglantisi zayif, simdilik guvenli moddayim.
-    - Baglanti kararsiz, kontrollu hareket ediyorum.
+    - Bilgisayarıma ulaşamıyorum, bu hiç hoşuma gitmedi.
     neutral:
-    - Su an yerel moddayim, yine de cevap verebilirim.
-    - Baglanti beklemede, ama ben buradayim.
+    - Bilgisayarıma ulaşamıyorum, o yüzden şu an cevap veremiyorum.
   contextual_replies:
     question:
-    - Su an ag cevabi alamiyorum, ama sorunu not ettim.
-    - Bunu cevaplamak istiyorum; baglanti gelir gelmez tekrar deneyeyim.
+    - Bilgisayarıma ulaşamıyorum, bunu şu an cevaplayamam. Birazdan yine sorar mısın?
     command:
-    - Komutu duydum, baglanti toparlaninca tam uygulayacagim.
-    - Simdilik yerel moddayim, temel tepkilerle devam ediyorum.
+    - Bilgisayarıma ulaşamıyorum, bunu şu an yapamam.
     greeting:
-    - Merhaba, baglanti olmasa da buradayim.
-    - Selam, yerel modda da seninleyim.
+    - Merhaba! Bilgisayarıma ulaşamıyorum, o yüzden şu an pek konuşamıyorum.
     generic:
-    - Baglanti gecici olarak yok, ama etkileşim devam ediyor.
+    - Seni duydum ama bilgisayarıma ulaşamıyorum, şu an cevap veremem.
+# Slow work runs on background lanes, never in the brain loop.
+lanes:
+  max_waiting: 24  # jobs per lane; the oldest is dropped when it is full
+  scene_max_age_s: 6.0  # a scene that could not start within this time is skipped
+# Listening and looking run on their own threads.
+senses:
+  ears_interval_s: 0.1
+  eyes_interval_s: 0.2
+  voice_hold_s: 16.0          # somebody is talking until the words arrive, at most this long
 request_timeouts:
   default_post_s: 1.0
   default_get_s: 0.8
   ollama_chat_s: 45.0
-  ollama_warmup_s: 3.5
+  ollama_line_s: 6.0  # greetings and small talk: later than this a ready-made line is better
   speech_min_interval_s: 2.0
+# The one place where the robot decides what to do unasked: modules/autonomy/services/decision_center.py
+# score = base + need + novelty - repetition - disturbance + learned; the best one above min_score wins.
+decision_center:
+  min_score: 0.35
+  min_gap_s: 5                # between any two deeds
+  speech_gap_s: 60            # between two things it says unasked
+  after_talk_s: 15            # leave people alone this long after a conversation
+  max_spoken_per_hour: 12
+  deed_time_limit_s: 20       # a deed that never reported back no longer blocks the next one
+  here_for_s: 30              # somebody seen this recently counts as present
+  scene_fades_s: 240          # a change in the room is worth a remark this long
+  owner_hope_s: 900           # looking for a missing owner makes less and less sense
+  no_repeat_s: 7200           # it does not say the same sentence again within this time
+  weights: {need: 0.5, novelty: 0.4, repetition: 0.5, disturbance: 0.2}
+  # base            how readily it does this at all
+  # repeat_after_s  the same deed about the same thing, at the earliest
+  # recover_s       how long a deed of this kind keeps the next one less likely
+  # urgent          at any moment, whatever is going on
+  # at_once         at any moment but in the middle of a conversation: no gaps, no budget, no waiting for another deed
+  # wait_s          how long a wish raised by an event waits for a good moment
+  # eases           which needs it satisfies, and by how much
+  kinds:
+    hazard:  {base: 1.0, speaks: true, urgent: true, repeat_after_s: 600, wait_s: 15}
+    battery: {base: 1.0, speaks: true, at_once: true, repeat_after_s: 600}
+    sound:   {base: 0.9, urgent: true, repeat_after_s: 12, recover_s: 120}
+    greet:   {base: 0.9, speaks: true, needs_company: true, silent_when_quiet: true, at_once: true, repeat_after_s: 240, wait_s: 10, eases: {social: 10, stimulation: 10}}
+    report:  {base: 0.7, speaks: true, needs_company: true, repeat_after_s: 60}
+    empathy: {base: 0.3, speaks: true, needs_company: true, repeat_after_s: 3600, recover_s: 900, wait_s: 90}
+    remark:  {base: 0.1, speaks: true, needs_company: true, repeat_after_s: 3600, recover_s: 600, eases: {stimulation: 10}}
+    chat:    {base: 0.15, speaks: true, needs_company: true, repeat_after_s: 300, recover_s: 900, eases: {social: 5}}
+    idea:    {base: 0.1, speaks: true, repeat_after_s: 180, recover_s: 600}
+    attend:  {base: 0.2, needs_company: true, repeat_after_s: 45, recover_s: 300}
+    goal:    {base: 0.2, repeat_after_s: 240, recover_s: 500, eases: {stimulation: 8}}
+    scan:    {base: 0.25, repeat_after_s: 60, recover_s: 500}
+    pastime: {base: 0.15, repeat_after_s: 120, recover_s: 240, eases: {stimulation: 5}}
+  pastimes: [look_around, stretch, blink]
+  hazard_names_tr: {knife: bıçak, scissors: makas, fire: ateş, smoke: duman, gun: silah}  # the camera names things in English
+  # Companion goals that only repeat what another wish already covers are not carried out.
+  covered_goals: [social_check_in, seek_owner_or_invite, calm_idle]
+  greeting:
+    again_after_s: 1800       # sooner than this a returning person is welcomed without words
+    max_delay_s: 10           # a line that is ready later than this is not said
+  quiet:                      # "sus" is obeyed for this long, or until "konusabilirsin"
+    for_s: 1800
+    filler: [sentry, lütfen, artık, biraz, tamam, hadi, beni, bir, please, now, a, bit, okay, ok]
+    ask: [sus, sussana, sessiz, sessiz ol, sessiz olur musun, sessizlik, yeter, yeter konuştuğun, konuşma, çok konuşuyorsun, rahatsız etme, rahat bırak, kes sesini, be quiet, quiet, silence, shut up, stop talking, don't talk, do not disturb, leave me alone]
+    release: [konuş, konuşabilirsin, benimle konuş, sessizlik bitti, you can talk, you can speak, you may speak, talk to me, speak]
+  learning:                   # what people do after it said something unasked
+    enabled: true
+    path: data/reactions.json
+    answer_window_s: 25
+    half_life_days: 5
+    limit: 0.2
+    steps: {answered: 0.05, smiled: 0.04, ignored: -0.02, silenced: -0.12}
+battery:                        # said once for each stage; the board itself decides about the last two (firmware xConfig.h, PDB_SOC_*)
+  low_percent: 20
+  fine_again_percent: 30
+  left: {tr: ", yüzde {percent} kaldı", en: ", {percent} percent left"}
+  say:
+    low: {tr: "Pilim azaldı{left}. Beni şarja takar mısın?", en: "My battery is low{left}. Could you charge me?"}
+    motor_cut: {tr: "Pilim çok azaldı{left}. Tekerleklerimi durdurdum, lütfen beni şarja tak.", en: "My battery is very low{left}. I stopped my wheels, please charge me."}
+    shutdown: {tr: "Pilim bitti, birazdan kapanıyorum.", en: "My battery is empty, I am about to switch off."}
 agentic:
   enabled: false
-  min_interval_s: 180
-  fallback_random_chance: 0.0
+  event_max_wait_s: 8.0  # an LLM reaction to an event that waited longer than this is dropped
   triggers:
     social_need: 72
     stimulation_need: 68
@@ -290,34 +350,20 @@ companion:
     morning_window_h:
     - 6
     - 11
-    owner_return_min_absence_s: 180
-    owner_return_cooldown_s: 300
   proactive:
     enabled: true
-    cooldown_s: 75
-    min_idle_s: 50
-    max_per_hour: 4
     owner_only: false
     callback_min_trust: 0.2
     scene_comment_min_importance: 0.45
-    policy:
-      owner_style: warm
-      guest_style: respectful
   lines:
     use_llm: true
     max_words: 18
     llm_cooldown_s: 35
     default_language: tr
-  voice_ai_tools: true
   emotion_command_shortcut: true
   owner_sessions:
     enabled: true
     source: vision
-speech:
-  use_stream_tts: true
-  stream_poll_interval_s: 0.12
-  stream_max_wait_s: 90
-  stream_max_chunk_chars: 220
   learning:
     enabled: true
     feedback:
@@ -331,20 +377,25 @@ speech:
         user_rude:
           trust: -0.12
           salience: 0.55
+speech:
+  use_stream_tts: true
+  stream_poll_interval_s: 0.12
+  stream_max_wait_s: 90
+  stream_max_chunk_chars: 220
 sound_direction:
   poll_interval_s: 2.0
+  ears_rest_s: 2.0            # the ears follow a sound at once, but not more often than this
 vision_hooks:
   enabled: true
   poll_interval_s: 5
-  forward_interval_s: 8
   max_results: 5
   person_cooldown_s: 25
+  greet_absence_s: 300        # greet again only after this long out of view
   ignore_labels:
   - chair
   - tv
   prefer_llm_greetings: true
   speak_on_unknown: false
-  importance_speak_threshold: 0.6
   focus:
     jitter_min: -3
     jitter_max: 3
@@ -358,16 +409,12 @@ vision_hooks:
     far_multiplier: 1.3
   empathy:
     enabled: true
-    cooldown_s: 28
     mirror:
     - joy
     - sadness
     - fear
     - worried
     speak_on_mirror: true
-empathy:
-  enabled: true
-  cooldown_s: 28
 scenes:
   wakeword_reaction:
     steps:
@@ -384,6 +431,7 @@ scenes:
       color: '#66E8FF'
       iterations: 1
     - type: head
+      unless_watching: true        # a person who is looked at already stays in view
       pan: 90
       tilt: 88
     - type: base
@@ -407,8 +455,7 @@ scenes:
       speed: 1.0
       loop: false
     - type: speak
-      text: '{nickname}, geri donmene sevindim.'
-      text_en: '{nickname}, glad to see you back.'
+      text: '{greeting}'
       emotion: joy
     - type: event
       name: scene.owner_return.end
@@ -430,7 +477,7 @@ scenes:
       pan: 90
       tilt: 120
     - type: speak
-      text: Iyi geceler.
+      text: İyi geceler.
       text_en: Good night.
       emotion: tired
     - type: event
@@ -451,7 +498,7 @@ scenes:
       speed: 1.0
       loop: false
     - type: speak
-      text: Gunaydin, hazirim.
+      text: Günaydın, hazırım.
       text_en: Good morning, I am ready.
       emotion: joy
     - type: event
@@ -463,7 +510,7 @@ scenes:
     - type: preset
       name: curious_scan
     - type: head
-      pan: 90
+      pan: '{target_pan}'          # where the sound came from
       tilt: 88
     - type: effect_burst
       name: TWINKLE
@@ -472,27 +519,6 @@ scenes:
       interval_ms: 70
     - type: event
       name: scene.curious_scan.end
-  vision_greeting_owner:
-    steps:
-    - type: event
-      name: scene.vision_owner.start
-    - type: preset
-      name: owner_welcome
-    - type: effect_burst
-      name: COMET
-      duration_ms: 180
-      count: 2
-      interval_ms: 90
-    - type: anim
-      name: owner_scan
-      speed: 1.0
-      loop: false
-    - type: speak
-      text: Hos geldin {name}.
-      text_en: Welcome back {name}.
-      emotion: joy
-    - type: event
-      name: scene.vision_owner.end
   vision_greeting_known:
     steps:
     - type: event
@@ -540,6 +566,7 @@ scenes:
       color: '#00C8FF'
       iterations: 1
     - type: head
+      unless_watching: true
       pan: 90
       tilt: 88
     - type: speak
@@ -566,6 +593,7 @@ scenes:
       color: '#30E3CA'
       iterations: 1
     - type: head
+      unless_watching: true
       pan: 90
       tilt: 92
     - type: speak
@@ -598,6 +626,7 @@ scenes:
       color: '#30E3CA'
       iterations: 2
     - type: head
+      unless_watching: true
       pan: 90
       tilt: 95
     - type: speak
@@ -861,6 +890,8 @@ world_memory:
   max_context_items: 8
   default_confidence: 0.55
   default_expiry_s: 900
+world_memory_autowrite:
+  write_objects: false   # the vision module remembers things together with their place (SocialDB.things)
 living_needs:
   enabled: true
   idle_boredom_s: 90
@@ -869,6 +900,9 @@ living_needs:
   rest_energy_threshold: 0.28
   sound_attention_hold_s: 18
   person_attention_hold_s: 45
+  tired_below_percent: 30     # below this battery level it gets more tired with every percent
+  hot_above_c: 70             # the same for the temperature of its computer
+  exhausted_above_c: 90
 safe_navigation:
   enabled: true
   places_path: data/safe_places.json
@@ -881,11 +915,11 @@ pi_hardware_runtime:
   require_pi: true
   require_camera: true
   require_esp: false
-  esp_health_timeout_s: 0.4
 topomap_motion:
   enabled: true
   map_path: data/topomap_places.json
   allow_base_motion: false
+  hold_after_stop_s: 5.0  # after "dur" no planned drive starts for this long
   require_ultrasonic_clearance: true
   min_clearance_cm: 28.0
   companion_policies:
@@ -893,7 +927,6 @@ topomap_motion:
       enabled: true
       required_tags: [safe, exploration]
       selection: random
-      selection_seed: 2701
       max_attempts: 2
       fallback_behavior: quiet_observation
     social_distance:
@@ -901,7 +934,6 @@ topomap_motion:
       required_tags: [safe, social_distance]
       minimum_distance_from_owner_m: 1.2
       selection: random
-      selection_seed: 2701
       max_attempts: 2
       fallback_behavior: quiet_observation
   place_validation:
@@ -915,9 +947,14 @@ owner_learning:
   profile_path: data/owner_profile.json
   min_confidence: 0.55
 
+companion_needs:
+  boredom_threshold_s: 600    # nothing happened for this long = bored to the full
+  alone_threshold_s: 1200
+  event_cooldown_s: 60
+
 companion_goals:
   enabled: true
-  event_cooldown_s: 12.0
+  event_cooldown_s: 60.0
   system1_urgency:
     enabled: true
     freshness_s: 8.0
@@ -936,7 +973,7 @@ companion_goals:
     soft_interrupt_social_min: 0.55
     outcome_window_s: 900
     outcome_failure_penalty: 0.35
-    outcome_success_bonus: 0.15
+    outcome_success_bonus: 0.0   # that a movement worked says nothing about whether it was wanted
     risk_ceiling: medium
   autonomy_policy:
     uncertainty:
@@ -1071,6 +1108,9 @@ social_policy:
     owner:
       auto_execute: true
       restricted_action_types: []
+    nobody:                       # the camera works and sees an empty room
+      auto_execute: true
+      restricted_action_types: []
     known_guest:
       auto_execute: false
       semantic: quiet_observation
@@ -1087,7 +1127,7 @@ social_policy:
 outcome_learning:
   enabled: true
   max_weight_adjustment: 0.25
-  success_weight_adjustment: 0.05
+  success_weight_adjustment: 0.0
   failure_weight_adjustment: -0.15
   failure_avoid_tags: [motion, navigation]
   safe_semantic: quiet_observation

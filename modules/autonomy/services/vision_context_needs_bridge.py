@@ -49,7 +49,7 @@ class VisionContextNeedsBridge:
         new_object = _as_bool(data.get("new_object"), False) or _as_bool(data.get("novelty"), False) or _as_bool(data.get("unknown_object"), False)
         scene_stable = _as_bool(data.get("scene_stable"), False) or _as_bool(data.get("stable"), False)
         confidence = max(0.0, min(1.0, _as_float(data.get("confidence"), 0.65)))
-        if person_seen or owner_present:
+        if owner_present:
             self._owner_last_seen_ts = ts
         context = {
             "ok": True,
@@ -59,8 +59,10 @@ class VisionContextNeedsBridge:
             "summary": summary,
             "objects": objects,
             "hazards": hazards,
+            "people": _as_list(data.get("people")),
             "person_seen": bool(person_seen),
             "owner_present": bool(owner_present),
+            "guest_present": bool(person_seen and not owner_present),
             "no_person": bool(no_person and not person_seen and not owner_present),
             "new_object": bool(new_object),
             "scene_stable": bool(scene_stable),

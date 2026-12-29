@@ -1,21 +1,20 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Callable, Dict
 
 from modules.arduino_serial.contract import (
-    SERVO_INDEX_PAN,
-    SERVO_INDEX_TILT,
     build_buzzer_cmd,
-    build_cute_cmd,
     build_drive_cmd,
     build_laser_cmd,
     build_lcd_cmd,
     build_liveliness_cmd,
-    build_set_servo_cmd,
     build_simple_cmd,
     build_sound_play_cmd,
     build_stepper_cmd,
+    build_track_cmd,
+    drive_ttl_ms,
     validate_arduino_payload,
 )
 from .client_lights import ClientLightsMixin
@@ -23,7 +22,7 @@ from .client_lights import ClientLightsMixin
 logger = logging.getLogger("autonomy.client")
 
 _ROBOT_COMMANDS = {"stand", "sit", "home", "zero_now", "estop", "calibrate", "get_state"}
-_SENSOR_COMMANDS = {"ultra_read", "imu_read", "rfid_last"}
+_SENSOR_COMMANDS = {"ultra_read", "imu_read", "rfid_last", "power_status", "temp_read"}
 
 
 class ClientHardwareMixin(ClientLightsMixin):
@@ -31,6 +30,7 @@ class ClientHardwareMixin(ClientLightsMixin):
 
     urls: Dict[str, str]
     head_arbiter: Any
+    halted_at: float = 0.0
     request_timeouts: Dict[str, Any]
     _post: Callable[..., Any]
     _get: Callable[..., Any]
@@ -58,13 +58,8 @@ class ClientHardwareMixin(ClientLightsMixin):
                 # Arbiter itself is broken (not a policy denial) — degrade.
                 logger.debug("direct head_arbiter move failed in autonomy client: %s", exc)
 
-        pan_resp = self._arduino_request(build_set_servo_cmd(SERVO_INDEX_PAN, int(pan)))
-        tilt_resp = self._arduino_request(build_set_servo_cmd(SERVO_INDEX_TILT, int(tilt)))
-        return {
-            "ok": bool((pan_resp or {}).get("ok", False)) and bool((tilt_resp or {}).get("ok", False)),
-            "pan": pan_resp,
-            "tilt": tilt_resp,
-        }
+        resp = self._arduino_request(build_track_cmd(head_tilt=float(tilt), head_pan=float(pan)))
+        return {"ok": bool((resp or {}).get("ok", False)), "resp": resp}
 
     def set_liveliness(self, enable: bool, mode: str = "breathe", amplitude_deg=None, period_ms=None, pan_center=None, tilt_center=None) -> Any:
         return self._arduino_request(
@@ -84,9 +79,6 @@ class ClientHardwareMixin(ClientLightsMixin):
     def play_sound(self, name: str, out: str = "loud") -> Any:
         return self._arduino_request(build_sound_play_cmd(name=name, out=out))
 
-    def play_cute(self, name: str) -> Any:
-        return self._arduino_request(build_cute_cmd(str(name or "").strip()))
-
     def set_laser(self, on: bool, target: str = "both") -> Any:
         tgt = str(target or "both").strip().lower()
         if not on:
@@ -97,8 +89,18 @@ class ClientHardwareMixin(ClientLightsMixin):
             return self._arduino_request(build_laser_cmd(on=True, id_=2))
         return self._arduino_request(build_laser_cmd(on=True, both=True))
 
-    def drive_robot(self, value: float) -> Any:
-        return self._arduino_request(build_drive_cmd(float(value)))
+    def drive_robot(self, value: float, duration_s: float) -> Any:
+        return self._arduino_request(build_drive_cmd(float(value), ttl_ms=drive_ttl_ms(duration_s)))
+
+    def stop_motion(self) -> bool:
+        """Ramped wheel stop. Ignores the failure cooldown and retries once; True when the ESP confirmed."""
+        self.halted_at = time.time()  # a motion plan already running must not start the wheels again
+        for _attempt in range(2):
+            data = self._post("arduino", "/request", json=build_drive_cmd(0), params={"timeout": 1.0})
+            resp = data.get("resp", data) if isinstance(data, dict) else None
+            if isinstance(resp, dict) and resp.get("ok"):
+                return True
+        return False
 
     def _piservo_post(self, path: str, params: Dict[str, Any] | None = None) -> Any:
         if "piservo" in self.urls:
@@ -164,24 +166,18 @@ class ClientHardwareMixin(ClientLightsMixin):
         return self._post("arduino", "/send", payload)
 
     def run_animation(self, name: str, speed: float = 1.0, loop: bool = False) -> Any:
-        return self._post("animate", "/run", params={"name": name, "speed": speed, "loop": loop}, timeout_s=1.0)
+        """Start it; the answer comes after its first step and is ok when the body takes part."""
+        return self._post(
+            "animate", "/run", params={"name": name, "speed": speed, "loop": loop, "wait": False}, timeout_s=3.0
+        )
 
     async def async_move_head(self, pan: int, tilt: int, speed: float = 0.8) -> dict:
-        pan_resp = await self._async_post(
+        resp = await self._async_post(
             "arduino", "/request",
-            json=build_set_servo_cmd(SERVO_INDEX_PAN, int(pan)),
+            json=build_track_cmd(head_tilt=int(tilt), head_pan=int(pan)),
             params={"timeout": 1.0}
         )
-        tilt_resp = await self._async_post(
-            "arduino", "/request",
-            json=build_set_servo_cmd(SERVO_INDEX_TILT, int(tilt)),
-            params={"timeout": 1.0}
-        )
-        return {
-            "ok": bool((pan_resp or {}).get("ok", False)) and bool((tilt_resp or {}).get("ok", False)),
-            "pan": pan_resp,
-            "tilt": tilt_resp,
-        }
+        return {"ok": bool((resp or {}).get("ok", False)), "resp": resp}
 
     async def async_look_around(self) -> dict:
         steps = [(60, 90), (90, 90), (120, 90), (90, 90), (90, 70), (90, 110)]
@@ -215,6 +211,6 @@ class ClientHardwareMixin(ClientLightsMixin):
     async def async_animate(self, name: str, speed: float = 1.0, loop: bool = False) -> dict:
         return await self._async_post(
             "animate", "/run",
-            params={"name": name, "speed": speed, "loop": str(bool(loop)).lower()},
-            timeout=2.0,
+            params={"name": name, "speed": speed, "loop": str(bool(loop)).lower(), "wait": "false"},
+            timeout=3.0,
         )

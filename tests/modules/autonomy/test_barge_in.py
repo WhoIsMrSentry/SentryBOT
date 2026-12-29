@@ -73,3 +73,34 @@ def test_system1_emergency_reaches_brain_barge_in_controller():
 
     assert not handled
     assert brain.stopped
+
+
+def test_what_a_person_says_comes_before_the_hand_that_turned_the_head():
+    """After a move on the console the head stays there for a moment: "sola bak" was answered but not done."""
+    import pytest
+
+    from modules.vlm_bridge.services.head_control_arbiter import HeadControlArbiter
+
+    class _TurnEnds(Exception):
+        pass
+
+    class _Brain(VocalMixin):
+        def __init__(self):
+            self.state = {}
+            self.client = type("Client", (), {"head_arbiter": HeadControlArbiter()})()
+
+        def _handle_barge_in_and_wakeword(self, *_args):
+            raise _TurnEnds
+
+    brain = _Brain()
+    head = brain.client.head_arbiter
+    head.lock_source("manual", 6.0)
+    assert head.move(pan=40, tilt=90, source="agent_core", priority=65)["reason"] == "source_locked"
+    with pytest.raises(_TurnEnds):
+        brain._answer_speech("sola bak", "tr", None, "one")
+    assert head.move(pan=40, tilt=90, source="agent_core", priority=65).get("reason") != "source_locked"
+
+    head.lock_source("safety", 6.0)  # only the hand gives way
+    with pytest.raises(_TurnEnds):
+        brain._answer_speech("sola bak", "tr", None, "two")
+    assert head.move(pan=140, tilt=90, source="agent_core", priority=65)["reason"] == "source_locked"

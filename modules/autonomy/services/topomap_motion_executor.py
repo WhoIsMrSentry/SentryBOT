@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from modules.arduino_serial.contract import build_drive_cmd
+from modules.arduino_serial.contract import build_drive_cmd, build_turn_cmd, drive_ttl_ms
 from .storage_utils import atomic_write_json, read_json_dict, resolve_autonomy_path
 
 def _float(v: Any, default: float = 0.0) -> float:
@@ -26,7 +26,7 @@ def _extract_motion_steps(source: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 class TopomapMotionExecutor:
-    DEFAULTS = {"enabled": True, "map_path": "data/topomap_places.json", "allow_base_motion": False, "require_ultrasonic_clearance": True, "min_clearance_cm": 28.0, "max_steps": 8, "max_step_duration_s": 2.0, "max_drive_value": 120}
+    DEFAULTS = {"enabled": True, "map_path": "data/topomap_places.json", "allow_base_motion": False, "require_ultrasonic_clearance": True, "min_clearance_cm": 28.0, "max_steps": 8, "max_step_duration_s": 2.0, "max_drive_value": 120, "hold_after_stop_s": 5.0}
     def __init__(self, cfg: Optional[Dict[str, Any]] = None, client: Any = None) -> None:
         self.cfg = dict(self.DEFAULTS)
         if isinstance(cfg, dict):
@@ -129,7 +129,12 @@ class TopomapMotionExecutor:
         plan = inline_steps or _extract_motion_steps(place)
         if not plan:
             self._last = {"ok": False, "available": True, "moved": False, "reason": "motion_plan_missing", "place": place}; return dict(self._last)
-        actions = [self._execute_step(s) for s in plan[: int(self.cfg.get("max_steps", 8))] if isinstance(s, dict)]
+        actions, hold_from = [], time.time() - float(self.cfg.get("hold_after_stop_s", 5.0))
+        for step in [s for s in plan[: int(self.cfg.get("max_steps", 8))] if isinstance(s, dict)]:
+            if float(getattr(self.client, "halted_at", 0.0) or 0.0) >= hold_from:  # somebody said "dur"
+                actions.append({"ok": False, "reason": "halted", "step": step})
+                break
+            actions.append(self._execute_step(step))
         moved = bool(actions and all(a.get("ok") is not False for a in actions))
         self._last = {"ok": moved, "available": True, "moved": moved, "reason": "executed" if moved else "step_failed", "place": place, "actions": actions}
         return dict(self._last)
@@ -157,12 +162,20 @@ class TopomapMotionExecutor:
         try:
             if kind in {"drive", "move"}:
                 maxv = int(self.cfg.get("max_drive_value", 120)); value = max(-maxv, min(maxv, int(_float(step.get("value"), 0))))
+                max_step_s = _float(self.cfg.get("max_step_duration_s"), 2.0)
+                drive_s = min(_float(step.get("duration_s"), max_step_s), max_step_s)
                 resp = self.client._arduino_request(
-                    build_drive_cmd(value),
+                    build_drive_cmd(value, ttl_ms=drive_ttl_ms(drive_s) if value else None),
                     timeout=min(_float(step.get("duration_s"), 0.2), _float(self.cfg.get("max_step_duration_s"), 2.0)) + 0.5,
                 )
                 return {"ok": bool(isinstance(resp, dict) and resp.get("ok")), "type": kind, "value": value, "response": resp}
-            if kind in {"stepper", "turn"}:
+            if kind == "turn":  # relative: repeats keep turning, and no drive field overrides it
+                speed = _float(step.get("speed"), 0.0)
+                resp = self.client._arduino_request(
+                    build_turn_cmd(int(_float(step.get("value"), 0)), speed=speed if speed > 0 else None)
+                )
+                return {"ok": bool(isinstance(resp, dict) and resp.get("ok")), "type": kind, "response": resp}
+            if kind == "stepper":
                 raw_mode = str(step.get("mode") or "pos").strip().lower()
                 mode = raw_mode if raw_mode in {"pos", "vel"} else "pos"
                 resp = self.client.set_stepper(int(step.get("id", 0)), mode, int(_float(step.get("value"), 0)), drive=int(step.get("drive", 160)))

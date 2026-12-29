@@ -20,14 +20,6 @@ class AgentMemorySyncMixin(AgentFastPathMixin):
         try:
             from .memory_consolidator import MemoryConsolidator
 
-            world_memory = None
-            social_db = None
-            try:
-                from modules.cognitive_memory.services.world_memory import get_default as _wm_default
-
-                world_memory = _wm_default()
-            except Exception:
-                world_memory = None
             try:
                 from modules.cognitive_memory import get_default as _social_default
 
@@ -41,7 +33,6 @@ class AgentMemorySyncMixin(AgentFastPathMixin):
                 memory=getattr(self, "memory", None),
                 social_db=social_db,
                 autonomy_client=getattr(self, "autonomy_client", None),
-                world_memory=world_memory,
                 llm_client=getattr(self, "ollama_client", None) or getattr(self, "provider_client", None),
             )
             consolidator.llm_model = resolve_role_model(
@@ -49,6 +40,20 @@ class AgentMemorySyncMixin(AgentFastPathMixin):
                 "memory",
                 fallback=getattr(self, "model", None),
             )
+            memory_cfg = (self.config.get("agent") or {}).get("memory") or {}
+            consolidator.quiet_s = float(memory_cfg.get("quiet_s", consolidator.quiet_s))
+            consolidator.recall_items = int(memory_cfg.get("recall_items", consolidator.recall_items))
+            consolidator.keep_in_mind(
+                memory_cfg.get("always") or [], int(memory_cfg.get("always_items", consolidator.always_items))
+            )
+            consolidator.retry_s = float(memory_cfg.get("retry_s", consolidator.retry_s))
+            consolidator.sentences_at_once = max(
+                1, int(memory_cfg.get("sentences_at_once", consolidator.sentences_at_once))
+            )
+            consolidator.answer_tokens = int(memory_cfg.get("answer_tokens", consolidator.answer_tokens))
+            consolidator.max_waiting = max(1, int(memory_cfg.get("max_waiting", consolidator.max_waiting)))
+            if memory_cfg.get("waiting_path"):
+                consolidator.resume(str(memory_cfg["waiting_path"]))
             return consolidator
         except Exception as exc:
             logger.warning("MemoryConsolidator not available: %s", exc)
@@ -67,20 +72,10 @@ class AgentMemorySyncMixin(AgentFastPathMixin):
         if not consolidator or not hasattr(consolidator, "get_context_summary"):
             return ""
         try:
-            return consolidator.get_context_summary(query=query) or ""
+            return consolidator.get_context_summary(query=query, speaker=self._current_speaker()) or ""
         except Exception as exc:
             logger.debug("get_world_memory_context failed: %s", exc)
             return ""
-
-    def _observe_world_memory_dialogue(self, user_text: str, bot_text: str) -> None:
-        consolidator = getattr(self, "memory_consolidator", None)
-        if not consolidator or not hasattr(consolidator, "observe_dialogue"):
-            return
-        speaker = self._current_speaker()
-        try:
-            consolidator.observe_dialogue(user_text=user_text, bot_text=bot_text, speaker=speaker)
-        except Exception as exc:
-            logger.debug("observe_world_memory_dialogue failed: %s", exc)
 
     def _current_speaker(self) -> str:
         world_state = getattr(self, "world_state", None)

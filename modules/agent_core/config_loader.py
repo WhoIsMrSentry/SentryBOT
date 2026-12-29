@@ -6,13 +6,16 @@ from typing import Any, Dict
 
 import yaml
 
-from modules.common.config_loader import load_agent_config
+from modules.common.config_loader import deep_merge, load_agent_config
 from modules.common.model_policy import LOCAL_MODEL, get_model_policy
 from modules.common.ollama_url import (
     default_ollama_base_url,
     is_bad_ollama_url,
     normalize_ollama_url,
 )
+
+
+_OWN_FILE = Path(__file__).parent / "config" / "config.yml"
 
 
 def _required_model() -> str:
@@ -123,11 +126,11 @@ def _apply_ollama_url_guard(cfg: Dict[str, Any]) -> None:
 
 
 def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
-    """Load agent_core config using centralized model policy."""
+    """The module's own file with config/agent.yaml over it, checked against the model policy."""
     for source, model in _read_declared_models_from_file(path):
         _raise_if_bad_model(model, source)
 
-    cfg = load_agent_config(path)
+    cfg = deep_merge(yaml.safe_load(_OWN_FILE.read_text(encoding="utf-8")), load_agent_config(path))
 
     if not isinstance(cfg.get("tri_layer", {}), dict):
         cfg["tri_layer"] = {}

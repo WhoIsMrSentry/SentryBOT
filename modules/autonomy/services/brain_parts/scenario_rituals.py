@@ -9,16 +9,13 @@ logger = logging.getLogger("autonomy.scenario_rituals")
 
 
 class ScenarioRitualsMixin:
-    """Proactive behaviors, companion rituals, auto-execution ticking, and scenario replays."""
+    """Carrying out companion goals, their outcomes, and scenario replays."""
 
     state: Dict[str, Any]
     config: Dict[str, Any]
     mood: Any
     client: Any
     memory: Any
-    proactive_planner: Any
-    companion_rituals: Any
-    companion_lines: Any
     goal_selector: Any
     goal_auto_execute_gate: Any
     execute_companion_goal: Any
@@ -273,81 +270,3 @@ class ScenarioRitualsMixin:
             return result
         except Exception as exc:
             return {"ok": False, "available": False, "should_execute": False, "executed": False, "error": str(exc)}
-
-    def _run_companion_rituals(self, now: float) -> None:
-        if getattr(self, "_speech_busy", False):
-            return
-        from .vocal_prosody import resolve_autonomy_language
-
-        lang = resolve_autonomy_language(self)
-        owner_present = bool(self._owner_seen_recently()) if hasattr(self, "_owner_seen_recently") else False
-        plan = self.companion_rituals.propose(
-            now_ts=now,
-            owner_present=owner_present,
-            is_sleeping=bool(self.state.get("is_sleeping", False)),
-            line_generator=self.companion_lines,
-            needs=self.mood.get_needs() if hasattr(self.mood, "get_needs") else {},
-            dominant_emotion=str(self.mood.get_dominant_emotion() or "neutral"),
-            absence_s=max(0.0, self._owner_absence_seconds(now)),
-            language=lang,
-        )
-        if not plan:
-            return
-        text = str(plan.get("text", "")).strip()
-        if not text:
-            return
-        emotion = str(plan.get("emotion", "joy")).strip()
-        event = str(plan.get("event", "companion.ritual")).strip()
-        try:
-            self.client.push_interaction_event(event, {"text": text, "emotion": emotion})
-        except TypeError:
-            self.client.push_interaction_event(event)
-        self._speak_with_mood(text, emotion=emotion, language=lang)
-        self.memory.add_event(f"Companion ritual: {text}")
-        logger.info("Companion ritual fired | event=%s emotion=%s text=%s", event, emotion, text)
-
-    def _run_companion_proactive(self, now: float) -> None:
-        if self.state.get("is_sleeping"):
-            return
-        if getattr(self, "_speech_busy", False):
-            return
-        from .vocal_prosody import resolve_autonomy_language
-
-        lang = resolve_autonomy_language(self)
-        idle_s = max(0.0, now - float(self.state.get("last_interaction", now)))
-        dominant = str(self.mood.get_dominant_emotion() or "neutral")
-        speaker = str(self.state.get("last_speaker") or "")
-        owner_present = bool(self._owner_seen_recently()) if hasattr(self, "_owner_seen_recently") else False
-        social_profile = self.relationship_memory.social_profile(speaker) if speaker else {}
-        scene_ctx = {
-            "summary": str(self.state.get("scene_summary", "") or ""),
-            "importance": float(self.state.get("scene_importance", 0.0) or 0.0),
-            "unspoken": bool(self.state.get("scene_unspoken", False)),
-        }
-        plan = self.proactive_planner.propose(
-            now_ts=now,
-            idle_s=idle_s,
-            dominant_emotion=dominant,
-            last_speaker=speaker,
-            owner_present=owner_present,
-            social_profile=social_profile,
-            scene=scene_ctx,
-            needs=self.mood.get_needs() if hasattr(self.mood, "get_needs") else {},
-            language=lang,
-        )
-        if not plan:
-            return
-        text = str(plan.get("text", "")).strip()
-        if not text:
-            return
-        if plan.get("scene_consumed"):
-            self.state["scene_unspoken"] = False
-        emotion = str(plan.get("emotion", "curiosity")).strip()
-        event = str(plan.get("event", "companion.proactive")).strip()
-        try:
-            self.client.push_interaction_event(event, {"text": text, "emotion": emotion})
-        except TypeError:
-            self.client.push_interaction_event(event)
-        self._speak_with_mood(text, emotion=emotion, language=lang)
-        self.memory.add_event(f"Proactive companion line: {text}")
-        logger.info("Companion proactive fired | event=%s emotion=%s text=%s", event, emotion, text)

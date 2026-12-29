@@ -8,9 +8,14 @@ import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .agent_context import AgentContextMixin
+from .agent_history import AgentHistoryMixin
+from .agent_translation import split_companion_suffix
 from .agent_turn import AgentTurnMixin
+from .forgetting import forgot_something
+from .model_warm_up import ModelWarmUp
 from modules.common.latency_trace import latency_trace
 from modules.common.model_policy import get_model_policy  # type: ignore
+from modules.common.model_queue import MODEL_QUEUE, ask_for_itself
 from modules.common.model_roles import (
     ROLE_CHAT,
     explicit_single_model_mode,
@@ -19,15 +24,19 @@ from modules.common.model_roles import (
 )
 from modules.common.persona_scope import get_active_persona
 from .system1_action_contract import bind_system1_action_proposal
+from .waiting_word import WaitingWord
 
 logger = logging.getLogger("agent.orchestrator")
 
 
-class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
+class AgentOrchestrator(AgentContextMixin, AgentTurnMixin, AgentHistoryMixin):
     """LLM turn orchestrator invoked by autonomy. Does not own the life loop.
 
     Autonomy decides whether to act; this class runs one tool-calling turn.
     """
+
+    _make_way: Optional[Callable[[], None]] = None
+    warm_up: Optional[ModelWarmUp] = None
 
     def __init__(self, config: dict, autonomy_client=None):
         self.config = config
@@ -42,6 +51,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         self._init_background_threads()
         self._init_chat_history(agent_cfg)
         self._init_tri_layer(config, agent_cfg)
+        self.warm_up = ModelWarmUp(agent_cfg.get("warm_up"), self.ollama_base_url, self._loading_request, self._read_prompt_ahead)
 
         self.last_run = 0.0
         self.is_busy = False
@@ -54,6 +64,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         self._active_turn_thread_id: Optional[int] = None
         self._external_persona_epoch: int = 0
         self._just_cancelled_until: float = 0.0
+        self._unwanted_turn: str = ""
         self._ack_tls = threading.local()
         if getattr(self, "_history_lock", None) is None:
             self._history_lock = threading.RLock()
@@ -82,11 +93,11 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         self.sensor_loop.start()
         self.idle_system.start()
         self.speech_arbiter.start()
-        self._start_runtime_warmup_async()
+        self._warm_up_in_background()
         logger.info("AgentOrchestrator subsystems started.")
 
-    def _start_runtime_warmup_async(self) -> None:
-        """Pre-warm System 1 ONNX and keep primary Ollama model resident in VRAM."""
+    def _warm_up_in_background(self) -> None:
+        """The first question finds the fast decision and the language model ready."""
         import os
 
         if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -94,8 +105,10 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         if getattr(self, "_warmup_started", False):
             return
         self._warmup_started = True
+        if self.warm_up is not None and self.llm_provider == "ollama" and self._is_real_ollama_client(self.ollama_client):
+            self.warm_up.start()
 
-        def _warmup() -> None:
+        def _warm_system1() -> None:
             try:
                 from .system1_engine import System1Engine
 
@@ -104,39 +117,38 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     engine.decide("merhaba")
             except Exception as exc:
                 logger.debug("System 1 warmup skipped: %s", exc)
-            try:
-                from modules.common.model_roles import DEFAULT_CHAT_MODEL
-                from modules.common.ollama_compat import call_ollama_chat
 
-                client = getattr(self, "ollama_client", None)
-                if client is not None and self._is_real_ollama_client(client):
-                    call_ollama_chat(
-                        client,
-                        model=getattr(self, "model", None) or DEFAULT_CHAT_MODEL,
-                        messages=[{"role": "user", "content": "hazır"}],
-                        options={
-                            "num_predict": 1,
-                            "num_ctx": int(getattr(self, "num_ctx", 8192) or 8192),
-                            "temperature": 0.0,
-                        },
-                        think=getattr(self, "ollama_think", True),
-                        keep_alive=getattr(self, "ollama_keep_alive", -1),
-                    )
-                    self._ollama_probe_ok_until = time.monotonic() + 60.0
-            except Exception as exc:
-                logger.debug("Ollama warmup skipped: %s", exc)
+        threading.Thread(target=_warm_system1, name="agent-runtime-warmup", daemon=True).start()
 
-        threading.Thread(target=_warmup, name="agent-runtime-warmup", daemon=True).start()
+    def _loading_request(self) -> Dict[str, Any]:
+        """Without words Ollama only loads the model. Another context size would make it load once more."""
+        model = self._pick_runtime_model(self._get_active_persona_model())
+        return {"model": model, "messages": [], "keep_alive": self.ollama_keep_alive, "options": {"num_ctx": self.num_ctx}}
+
+    def _read_prompt_ahead(self) -> None:
+        """Let Ollama read the unchanging start of every request, unless somebody waits for an answer already."""
+        self._ollama_probe_ok_until = time.monotonic() + 60.0
+        if self.is_busy:
+            return
+        self._chat_turn(
+            self._get_active_persona_model(),
+            [{"role": "system", "content": self._stable_system_prompt("tr")}, {"role": "user", "content": "..."}],
+            self.tool_picker.pick("", self.tool_registry.get_tool_schema()),
+            {"num_predict": 1, "num_ctx": self.num_ctx, "temperature": self.temperature},
+        )
 
     def stop(self) -> None:
         if getattr(self, "_stopped_once", False):
             return
         self._stopped_once = True
+        if self.warm_up is not None:
+            self.warm_up.stop()
         self.sensor_loop.stop()
         self.idle_system.stop()
         self.speech_arbiter.stop()
         if hasattr(self, "_shutdown_memory_consolidator"):
             self._shutdown_memory_consolidator()
+        self._close_history()
         registry = getattr(self, "tool_registry", None)
         if registry is not None and hasattr(registry, "close"):
             try:
@@ -167,6 +179,12 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             self._turn_epoch_lock = lock
         return lock
 
+    def drop_answer(self, reason: str = "") -> bool:
+        """Somebody cut the robot short: be silent, and do not come back to that question with the next one."""
+        with self._ensure_turn_state_lock():
+            self._unwanted_turn = getattr(self, "_active_turn_token", "") or getattr(self, "_unwanted_turn", "")
+            return self.cancel_active_turn(reason=reason, interrupt_speech=True)
+
     def cancel_active_turn(self, reason: str = "", *, interrupt_speech: bool = True) -> bool:
         """Signal the currently running turn to abort streaming, tool calls, and history writes."""
         with self._ensure_turn_state_lock():
@@ -179,6 +197,9 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 self._just_cancelled_until = time.monotonic() + 2.0
         if had_turn:
             logger.debug("Cancelled active agent turn (reason=%s)", reason or "unspecified")
+        registry = getattr(self, "tool_registry", None)
+        if had_turn and hasattr(registry, "stop_searching"):
+            registry.stop_searching()
         if interrupt_speech:
             arbiter = getattr(self, "speech_arbiter", None)
             if arbiter is not None and hasattr(arbiter, "interrupt_all"):
@@ -217,7 +238,9 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         if not prompt:
             return False
         just_cancelled = time.monotonic() < float(getattr(self, "_just_cancelled_until", 0.0) or 0.0)
-        if bypass_cooldown or just_cancelled:
+        if just_cancelled:  # the old turn is on its way out
+            acquired = self._turn_lock.acquire(timeout=float(getattr(self, "handover_wait_s", 5.0)))
+        elif bypass_cooldown:
             acquired = self._turn_lock.acquire(timeout=1.5)
         else:
             acquired = self._turn_lock.acquire(blocking=False)
@@ -281,30 +304,6 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             return
         decision.suggested_action = bind_system1_action_proposal(proposal, request_id)
 
-    def _ensure_history_lock(self) -> threading.RLock:
-        lock = getattr(self, "_history_lock", None)
-        if lock is None:
-            lock = threading.RLock()
-            self._history_lock = lock
-        return lock
-
-    def _get_history_snapshot(self) -> List[Dict[str, Any]]:
-        with self._ensure_history_lock():
-            return [dict(m) for m in getattr(self, "chat_history", [])]
-
-    def _append_history(self, role: str, content: str, tool_calls=None, tool_name=None) -> None:
-        msg = {"role": role, "content": content}
-        if tool_calls is not None:
-            msg["tool_calls"] = tool_calls
-        if tool_name is not None:
-            msg["name"] = tool_name
-
-        with self._ensure_history_lock():
-            self.chat_history.append(msg)
-            limit = int(getattr(self, "max_history", 10) or 10) * 2
-            if len(self.chat_history) > limit:
-                self.chat_history = self.chat_history[-limit:]
-
     def route_preview(self, user_prompt: str) -> Dict[str, Any]:
         modules = self.router.route(user_prompt)
         return {
@@ -324,7 +323,8 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     "reflection",
                     fallback=self.model,
                 )
-                resp = self.ollama_client.chat(
+                resp = ask_for_itself(
+                    self.ollama_client,
                     model=reflection_model,
                     messages=[{"role": "user", "content": prompt}],
                     options={"temperature": 0.4, "num_ctx": int(getattr(self, "num_ctx", 8192) or 8192)},
@@ -374,7 +374,6 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             s1_dec = s1_eng.decide_with_context(
                 user_prompt,
                 world_state=self.world_state.get_state(),
-                visual_context=self.world_state.get_system1_scene_summary(),
             )
         except (AttributeError, TypeError):
             s1_dec = s1_eng.decide(user_prompt)
@@ -390,11 +389,17 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         """Build transient world/memory context, append clean user prompt to history, and resolve model."""
         latency_trace.mark(trace_id, "agent.context_start")
         survival_override = self.check_survival_drives()
-        world_context = self.world_state.inject_world_state("")
-        memory_context = self._get_world_memory_context(prompt)
+        words = split_companion_suffix(prompt)[0]
+        world_context = self.world_state.inject_world_state("").strip()
+        memory_context = self._get_world_memory_context(words)
         if memory_context:
-            world_context = f"{world_context}\n\n[World Memory]\n{memory_context}"
-        self._append_history("user", prompt)
+            world_context = f"{world_context}\n\n{memory_context}"
+        in_english = self._translate_prompt_for_llm(
+            prompt, session_language, event_type=getattr(self, "_active_event_type", None)
+        )
+        self._append_history("user", prompt, bridge=in_english, event=bool(getattr(self, "_active_event_type", None)))
+        self._turn_words = (words, split_companion_suffix(in_english)[0])
+        self._turn_role = infer_prompt_role(words)
         try:
             active_model = self._get_active_persona_model(prompt)
         except TypeError:
@@ -402,25 +407,15 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         latency_trace.mark(trace_id, "agent.context_done", {"model": active_model})
         return survival_override, world_context, active_model
 
+    def attach_eyes(self, look: Callable[[], Dict[str, Any]], make_way: Callable[[], None]) -> None:
+        """``look`` tells what the camera shows, ``make_way`` ends a look the robot takes for itself: the PC answers one request at a time."""
+        self.world_state.look = look
+        self._make_way = make_way
+
     def _bind_speaker(self, speaker: Optional[str]) -> None:
-        if not speaker:
-            return
-        try:
-            world_state = getattr(self, "world_state", None)
-            if world_state is None:
-                return
-            state = getattr(world_state, "state", None)
-            if isinstance(state, dict):
-                state["speaker"] = speaker
-            elif hasattr(world_state, "set"):
-                world_state.set("speaker", speaker)
-            if (
-                hasattr(world_state, "update_state")
-                and str(speaker).strip().lower() not in {"unknown", "none", ""}
-            ):
-                world_state.update_state({"speaker": str(speaker).strip()})
-        except Exception:
-            pass
+        """Whose words these are. When that is not known they are nobody's, and not those of whoever spoke before."""
+        name = str(speaker or "").strip()
+        self.world_state.update_state({"speaker": "" if name.lower() in {"unknown", "none"} else name})
 
     @staticmethod
     def _actions_handled_speech(actions: Sequence[Dict[str, Any]]) -> bool:
@@ -445,6 +440,21 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     return True
         return False
 
+    @staticmethod
+    def _sentence_language(sentence: str, index: int, before: str) -> str:
+        """Each sentence gets the voice of its own language: "Merhaba! How are you today?" has two.
+
+        One or two words in the middle ("Okay.", a film title) do not change the voice.
+        """
+        if index > 0 and len(sentence.split()) < 3:
+            return before
+        try:
+            from modules.voice.speak.services.lang_detect import detect_text_language
+
+            return detect_text_language(sentence, default=before)
+        except Exception:
+            return before
+
     def _make_sentence_callback(
         self,
         session_language: str,
@@ -466,7 +476,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             if hasattr(self, "_effective_response_language")
             else session_language
         )
-        detected_lang: Dict[str, Optional[str]] = {"value": target_lang if bridge_active else None}
+        spoken_lang = {"value": target_lang}
 
         def speak_sentence(sentence: str, index: int) -> None:
             if callable(cancel_check) and cancel_check():
@@ -491,19 +501,15 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     sentence = str(sentence or "").strip()
             if not sentence or (callable(cancel_check) and cancel_check()):
                 return
-            if detected_lang["value"] is None:
-                lang = target_lang
-                try:
-                    from modules.voice.speak.services.lang_detect import detect_text_language
-
-                    lang = detect_text_language(sentence, default=target_lang)
-                except Exception:
-                    pass
-                detected_lang["value"] = lang
-            chunk_lang = detected_lang["value"] or target_lang
+            if not bridge_active:
+                spoken_lang["value"] = self._sentence_language(sentence, index, spoken_lang["value"])
+            chunk_lang = spoken_lang["value"]
             voice_fn = getattr(self, "effective_tts_voice", None)
             voice_hint = voice_fn(chunk_lang) if callable(voice_fn) else None
             extra_kw: Dict[str, Any] = {"voice": voice_hint} if voice_hint else {}
+            waiting = stream_state.get("waiting_word")
+            if waiting is not None:
+                waiting.answered()
             item_id = arbiter.enqueue_final_chunk(
                 sentence,
                 index=index,
@@ -512,25 +518,42 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 trace_id=trace_id,
                 **extra_kw,
             )
+            stream_state.setdefault("translated_chunks", []).append(sentence)
             if item_id:
                 stream_state["spoken"] += 1
-                chunks = stream_state.setdefault("translated_chunks", [])
-                if isinstance(chunks, list):
-                    chunks.append(sentence)
 
         return speak_sentence
 
-    def _finalize_turn_memory(self, prompt: str, final_text: str, dialogue_entry: str) -> None:
+    def _start_waiting_word(self, language: str, trace_id: str) -> Optional[WaitingWord]:
+        """Say a word when nothing has been answered a second after the question ended."""
+        engine = getattr(self, "system1_engine", None)
+        arbiter = getattr(self, "speech_arbiter", None)
+        if engine is None or arbiter is None or not getattr(engine, "filler_enabled", False):
+            return None
+
+        def say() -> None:
+            text = engine.get_instant_filler(language=language)
+            if text:
+                voice = self.effective_tts_voice(language)
+                arbiter.enqueue_system1_filler(text, language=language, voice=voice or "")
+                latency_trace.mark(trace_id, "speech.waiting_word")
+
+        heard_at = ((latency_trace.get(trace_id) or {}).get("metadata") or {}).get("heard_at")
+        silent_for = max(0.0, time.time() - float(heard_at)) if heard_at else 0.0
+        return WaitingWord(say, arbiter.cancel_filler, float(engine.filler_after_s) - silent_for)
+
+    def _finalize_turn_memory(
+        self, prompt: str, final_text: str, dialogue_entry: str, bridge: str = "", actions: Any = None
+    ) -> None:
         """Record clean assistant reply, episodic dialogue, and world/social memory consolidation."""
+        if forgot_something(actions):
+            self._forget_in_history(self.tool_registry.erased)
+            return
         if str(final_text or "").strip():
-            self._append_history("assistant", str(final_text))
+            self._append_history("assistant", str(final_text), bridge=bridge)
         self.memory.remember("dialogue", dialogue_entry)
         try:
-            self._observe_world_memory_dialogue(prompt, final_text)
-        except Exception:
-            logger.debug("world memory dialogue observation failed", exc_info=True)
-        try:
-            self.memory_consolidator.consolidate(prompt, speaker=self._current_speaker())
+            self.memory_consolidator.consolidate(split_companion_suffix(prompt)[0], speaker=self._current_speaker())
         except Exception:
             logger.debug("memory consolidation failed", exc_info=True)
 
@@ -579,6 +602,47 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             logger.debug("Emotion command short-circuit skipped: %s", exc)
             return None
 
+    def _is_standing_order(self, prompt: str) -> bool:
+        commands = getattr(self, "basic_commands", None)
+        return commands is not None and commands.is_standing_order(split_companion_suffix(prompt)[0]) is True
+
+    def _try_basic_command(
+        self, prompt: str, language: str, trace_id: str, stream_state: Dict[str, Any], on_sentence: Any
+    ) -> Optional[Dict[str, Any]]:
+        """Without the model: when its computer is off, and for "ben gelince ışığı yak", which needs no model."""
+        try:
+            done = self.basic_commands.answer(split_companion_suffix(prompt)[0], language)
+        except Exception as exc:
+            logger.warning("A simple command failed without the model: %s", exc)
+            return None
+        if done is None:
+            return None
+        logger.info("Done without the model: %s", done["text"])
+        if callable(on_sentence):
+            on_sentence(done["text"], 0)
+        return self._finish_without_model(prompt, done["text"], done["actions"], trace_id, stream_state, "basic_command")
+
+    def _finish_without_model(
+        self, prompt: str, reply: str, actions: List[Dict[str, Any]], trace_id: str, stream_state: Dict[str, Any], how: str
+    ) -> Dict[str, Any]:
+        self._finalize_turn_memory(prompt, reply, f"User: {prompt} | Bot: {reply}")
+        spoken = stream_state["spoken"] > 0
+        latency_trace.mark(trace_id, "agent.done", {"steps": 1, "speech_handled": spoken, "short_circuit": how})
+        if self.speech_arbiter._speak_fn is None:
+            latency_trace.finish(trace_id, "done")
+        return {
+            "text": reply,
+            "thoughts": f"Answered without the model ({how}).",
+            "actions": actions,
+            "plan": [],
+            "model": "system1",
+            "route": [],
+            "subagents": [],
+            "speech_handled": spoken,
+            "trace_id": trace_id,
+            "latency": latency_trace.get(trace_id),
+        }
+
     def _run_turn_core(
         self,
         prompt: str,
@@ -592,9 +656,12 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         event_type: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         self._bind_speaker(speaker)
-        if not self._try_enter_turn(prompt, bypass_cooldown=bypass_cooldown):
+        someone_waits = event_type is None and not self._is_ack_suppressed()  # a person never gets silence instead
+        if not self._try_enter_turn(prompt, bypass_cooldown=bypass_cooldown or someone_waits):
             return None
 
+        if someone_waits and self._make_way is not None:
+            self._make_way()
         previous_hook = self.tool_registry.status_hook
         meta: Dict[str, Any] = {"component": "agent_core"}
         if event_type:
@@ -627,6 +694,9 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
         self._active_system1_request_id = request_id
         callback = self._build_progress_callback(progress_token, progress_cb)
         self.tool_registry.status_hook = callback
+        if not event_type:
+            self.tool_registry.heard_before = self.tool_registry.heard
+        self.tool_registry.heard = "" if event_type else split_companion_suffix(prompt)[0]
 
         turn_token = uuid.uuid4().hex
         cancel_event = threading.Event()
@@ -637,8 +707,13 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             self._active_turn_thread_id = threading.get_ident()
             self._just_cancelled_until = 0.0
         cancel_check = lambda: self._is_turn_cancelled(turn_token, cancel_event, start_persona_epoch)
+        stream_state: Dict[str, Any] = {"spoken": 0, "translated_chunks": []}
+        executed_actions: List[Dict[str, Any]] = []
+        on_sentence = None
 
         try:
+            if someone_waits:
+                MODEL_QUEUE.person_asks(turn_token)
             self._active_event_type = event_type
             self._active_response_language = effective_language
             self._active_bridge_translation = (
@@ -674,39 +749,30 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     except Exception:
                         pass
 
-            stream_state: Dict[str, Any] = {"spoken": 0, "translated_chunks": []}
             on_sentence = self._make_sentence_callback(
                 session_language, trace_id, stream_state, event_type=event_type, cancel_check=cancel_check
             )
-            executed_actions: List[Dict[str, Any]] = []
+            if on_sentence is not None and someone_waits and use_fast_path:
+                stream_state["waiting_word"] = self._start_waiting_word(effective_language, trace_id)
+            self._turn_waiting_word = stream_state.get("waiting_word")
 
             short_emotion_reply = self._try_short_circuit_emotion_command(
                 prompt, session_language, event_type, executed_actions, on_sentence
             )
             if short_emotion_reply is not None:
-                dialogue_entry = f"User: {prompt} | Bot: {short_emotion_reply}"
-                self._finalize_turn_memory(prompt, short_emotion_reply, dialogue_entry)
-                latency_trace.mark(
-                    trace_id,
-                    "agent.done",
-                    {"steps": 1, "speech_handled": stream_state["spoken"] > 0, "short_circuit": "emotion_command"},
+                return self._finish_without_model(
+                    prompt, short_emotion_reply, executed_actions, trace_id, stream_state, "emotion_command"
                 )
-                if self.speech_arbiter._speak_fn is None:
-                    latency_trace.finish(trace_id, "done")
-                return {
-                    "text": short_emotion_reply,
-                    "thoughts": "System 1 handled emotion command directly without LLM route.",
-                    "actions": executed_actions,
-                    "plan": [],
-                    "model": "system1",
-                    "route": [],
-                    "subagents": [],
-                    "speech_handled": stream_state["spoken"] > 0,
-                    "trace_id": trace_id,
-                    "latency": latency_trace.get(trace_id),
-                }
 
-            provider_error = self._check_provider_availability()
+            basic, provider_error = None, None
+            if event_type is None and (self._model_was_just_gone() or self._is_standing_order(prompt)):
+                basic = self._try_basic_command(prompt, effective_language, trace_id, stream_state, on_sentence)
+            if basic is None:
+                provider_error = self._check_provider_availability()
+            if provider_error and event_type is None:
+                basic = self._try_basic_command(prompt, effective_language, trace_id, stream_state, on_sentence)
+            if basic is not None:
+                return basic
             if provider_error:
                 latency_trace.finish(trace_id, str(provider_error.get("error") or "provider_unavailable"))
                 out = {**provider_error, "trace_id": trace_id}
@@ -726,6 +792,8 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
             final_text = ""
             total_steps = 0
             subagent_reports: List[Dict[str, Any]] = []
+            messages: List[Dict[str, Any]] = []
+            sent = 0
 
             use_tri_layer = bool(getattr(self, "tri_layer_enabled", False)) and not bool(native_tools) and not is_short_fast
             if use_tri_layer:
@@ -762,6 +830,8 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     )
                 except TypeError:
                     messages = self._native_loop_messages(session_language)
+                sent = len(messages)
+                self._look_before_answering(messages, executed_actions, event_type is None, cancel_check)
                 try:
                     final_text, total_steps = self._run_native_history_loop(
                         active_model,
@@ -794,10 +864,12 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
 
             if cancel_check():
                 if int(getattr(self, "_external_persona_epoch", 0) or 0) == start_persona_epoch:
-                    with self._ensure_history_lock():
-                        hist = getattr(self, "chat_history", [])
-                        if hist and hist[-1].get("role") == "user" and hist[-1].get("content") == prompt:
-                            hist.pop()
+                    if getattr(self, "_unwanted_turn", "") == turn_token:
+                        self._close_unwanted(prompt, messages[sent:], stream_state["translated_chunks"])
+                    elif someone_waits:  # what was said stays known; the next sentence often continues it
+                        self._remember_tool_use(messages[sent:])
+                    else:
+                        self._drop_unanswered(prompt)
                 latency_trace.finish(trace_id, "cancelled")
                 return {
                     "ok": False,
@@ -814,6 +886,8 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     "latency": latency_trace.get(trace_id),
                 }
 
+            self._remember_tool_use(messages[sent:])
+            written_answer = final_text
             emitted_chunks = list(stream_state.get("translated_chunks") or [])
             if (
                 int(stream_state.get("spoken", 0) or 0) > 0
@@ -842,7 +916,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 if event_type
                 else f"User: {prompt} | Bot: {final_text}"
             )
-            self._finalize_turn_memory(prompt, final_text, dialogue_entry)
+            self._finalize_turn_memory(prompt, final_text, dialogue_entry, bridge=written_answer, actions=executed_actions)
 
             speech_handled = (stream_state["spoken"] > 0) or self._actions_handled_speech(executed_actions)
             latency_trace.mark(
@@ -861,6 +935,7 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                 "text": final_text,
                 "thoughts": thoughts,
                 "actions": executed_actions,
+                "forgot": forgot_something(executed_actions),
                 "plan": [],
                 "model": active_model,
                 "route": self.last_routed_subagents,
@@ -879,16 +954,25 @@ class AgentOrchestrator(AgentContextMixin, AgentTurnMixin):
                     getattr(self, "llm_provider", "ollama"),
                     exc,
                 )
+                if event_type is None and not executed_actions and not stream_state["spoken"]:
+                    basic = self._try_basic_command(prompt, effective_language, trace_id, stream_state, on_sentence)
+                    if basic is not None:
+                        return basic
                 latency_trace.finish(trace_id, "ollama_unavailable", {"detail": repr(exc)})
                 return self._provider_unavailable_payload(
                     session_language=session_language,
                     event_type=event_type,
                     reason=str(exc),
                     trace_id=trace_id,
+                    half_said=stream_state["spoken"] > 0,
                 )
             latency_trace.finish(trace_id, "failed", {"detail": repr(exc)})
             raise
         finally:
+            MODEL_QUEUE.person_is_answered(turn_token)
+            waiting = stream_state.get("waiting_word")
+            if waiting is not None:
+                waiting.answered()
             with self._ensure_turn_state_lock():
                 if getattr(self, "_active_turn_token", "") == turn_token:
                     self._active_turn_token = ""

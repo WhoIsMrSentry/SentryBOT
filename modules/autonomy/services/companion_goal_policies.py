@@ -74,6 +74,8 @@ class CompanionGoalPoliciesMixin:
             person_type = "owner"
         elif people and isinstance(people[0], dict):
             person_type = str(people[0].get("person_type") or people[0].get("relationship_type") or "unknown_guest")
+        elif scene.get("no_person"):  # looked and saw nobody, which is not the same as not looking
+            person_type = "nobody"
         else:
             person_type = "unknown_guest"
         profile = _as_dict(_as_dict(policy.get("person_types")).get(person_type))

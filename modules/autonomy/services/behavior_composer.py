@@ -31,12 +31,6 @@ class BehaviorComposer:
         self._pose_lock_until: float = 0.0
         self._wake_condition: Optional[Dict[str, Any]] = None
 
-    def set_brain(self, brain: Any) -> None:
-        with self._lock:
-            self.brain = brain
-            if not self.client and hasattr(brain, "client"):
-                self.client = brain.client
-
     def is_pose_locked(self, now: Optional[float] = None) -> bool:
         """Check if autonomous pose lock is currently active."""
         ts = now if now is not None else time.time()

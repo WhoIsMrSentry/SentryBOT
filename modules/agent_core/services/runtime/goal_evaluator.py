@@ -64,26 +64,6 @@ class GoalEvaluator:
             now=now,
         )
 
-    def seed_history(self, items: List[Dict[str, Any]]) -> None:
-        self.history.clear()
-        for item in items[-24:]:
-            if isinstance(item, dict) and item.get("intent"):
-                self.history.append(dict(item))
-
-    def seed_outcomes(self, items: List[Dict[str, Any]]) -> None:
-        self.outcomes.clear()
-        for item in items[-24:]:
-            if not isinstance(item, dict) or not item.get("intent"):
-                continue
-            if "succeeded" in item:
-                self.outcomes.append(
-                    {
-                        "intent": str(item.get("intent")),
-                        "succeeded": bool(item.get("succeeded")),
-                        "timestamp": float(item.get("timestamp") or time.time()),
-                    }
-                )
-
     def evaluate(
         self,
         candidates: List[GoalCandidate],

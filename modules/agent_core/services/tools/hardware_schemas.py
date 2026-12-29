@@ -34,13 +34,14 @@ def get_hardware_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "play_sound",
-                "description": "Play an audio file from the SD card (e.g., 'alert_1.mp3', 'start.wav').",
+                "description": "Play one of the robot's short built-in melodies. There is no other music.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "name": {
                             "type": "string",
-                            "description": "Name of the audio file",
+                            "enum": ["walle", "bb8", "bb8_1", "bb8_2", "bb8_3"],
+                            "description": "Which melody: 'walle' is the longest",
                         }
                     },
                     "required": ["name"],
@@ -51,7 +52,10 @@ def get_hardware_tool_definitions() -> List[Dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "set_lights",
-                "description": "Set the Neopixel body lights to a specific effect and color.",
+                "description": (
+                    "Set the Neopixel body lights to a specific effect and color. The color stays until the next call. "
+                    "SOLID: plain color. OFF: dark. BREATHE without a color: back to the usual light."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -158,8 +162,31 @@ def get_hardware_tool_definitions() -> List[Dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "play_animation",
+                "description": (
+                    "Dance or show a trick with head, ears, eyes, lights and a melody ('dans et', 'bir numara yap'). "
+                    "You do not dance unless you call this. You cannot jump, somersault or walk with it: say what you do instead."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "enum": [
+                                "dance", "trick", "dance_sway", "dance_robot", "trick_sneeze", "trick_dizzy",
+                                "stretch", "look_around",
+                            ],
+                            "description": "'dance' and 'trick' choose one for you; empty is 'dance'",
+                        }
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "interaction_event",
-                "description": "Trigger a pre-programmed complex interaction/animation sequence.",
+                "description": "Show a short reaction with the lights and the eyes only. For a dance, a trick or a movement use `play_animation`.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -169,9 +196,7 @@ def get_hardware_tool_definitions() -> List[Dict[str, Any]]:
                                 "autonomy.excited",
                                 "autonomy.bored",
                                 "autonomy.monologue",
-                                "autonomy.look_around",
                                 "autonomy.blink",
-                                "autonomy.stretch",
                                 "autonomy.sleep",
                                 "autonomy.wake",
                             ],
@@ -270,7 +295,7 @@ def get_hardware_tool_definitions() -> List[Dict[str, Any]]:
                             "minimum": 20,
                             "maximum": 2000,
                             "default": 200,
-                            "description": "Step distance for left/right turns.",
+                            "description": "Distance in motor steps; the robot stops by itself after it.",
                         },
                     },
                     "required": ["direction"],

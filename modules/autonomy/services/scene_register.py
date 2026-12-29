@@ -4,7 +4,7 @@ Maintains a sliding 2-5 second RAM-only summary of the environment:
 - 9-grid spatial distribution of people & obstacles
 - Motion energy per region (frame-diff / optical flow / bounding box activity)
 - Sound Direction of Arrival (DoA) & salience
-- High-level single-sentence summary for LLM prompt context
+- What moves and from where a sound came, in one sentence for the LLM (the camera module tells who is there)
 """
 
 from __future__ import annotations
@@ -117,9 +117,6 @@ class SceneRegister:
                 confidence=confidence,
                 last_seen_ts=now,
             )
-            # Person presence adds motion/salience to that region
-            self._motion_energy[region] = min(1.0, self._motion_energy.get(region, 0.0) + 0.3)
-            self._motion_energy_ts[region] = now
             self._last_change_ts = now
 
     def update_motion_energy(self, grid_energies: Dict[str, float] | List[float]) -> None:
@@ -152,11 +149,6 @@ class SceneRegister:
             self._prune_expired_locked(now)
             self._last_change_ts = now
 
-    def set_ambient_note(self, note: str) -> None:
-        with self._lock:
-            self._general_notes = str(note or "").strip()
-            self._last_change_ts = time.time()
-
     def _prune_expired_locked(self, now: float) -> None:
         """Prune detections older than window_s and apply decay to motion energy."""
         cutoff = now - self.window_s
@@ -186,13 +178,6 @@ class SceneRegister:
             now = time.time()
             self._prune_expired_locked(now)
             return self._is_region_clear_locked(region)
-
-    def get_clear_regions(self) -> List[str]:
-        """Return list of regions that are currently empty and quiet."""
-        with self._lock:
-            now = time.time()
-            self._prune_expired_locked(now)
-            return [r for r in REGIONS_3X3 if self._is_region_clear_locked(r)]
 
     def get_scene_state(self) -> Dict[str, Any]:
         """Return full structured scene snapshot."""
@@ -225,53 +210,18 @@ class SceneRegister:
             }
 
     def get_scene_summary(self) -> str:
-        """Produce a concise, single-line natural language summary for LLM prompt injection."""
+        """What moves and from where the last sound came; "" when it is quiet."""
         with self._lock:
-            now = time.time()
-            self._prune_expired_locked(now)
-
+            self._prune_expired_locked(time.time())
             parts = []
-
-            # 1. People summary
-            if not self._people:
-                parts.append("Oda/ortamda kimse görünmüyor (boş)")
-            else:
-                p_descs = []
-                for p in self._people.values():
-                    r_tr = REGION_NAMES_TR.get(p.region, p.region)
-                    dist_str = f" ~{p.distance_m:.1f}m" if p.distance_m is not None else ""
-                    p_descs.append(f"{p.person_id} ({r_tr}{dist_str})")
-                parts.append(f"Görünen kişiler: {', '.join(p_descs)}")
-
-            # 2. Motion / Activity
-            active_regions = [
-                REGION_NAMES_TR.get(r, r)
-                for r, e in self._motion_energy.items()
-                if e > 0.4
-            ]
-            if active_regions:
-                parts.append(f"Hareketli bölgeler: {', '.join(active_regions)}")
-            else:
-                parts.append("Genel hareket sakin")
-
-            # 3. Sound / DoA
+            active = [REGION_NAMES_TR[r] for r, energy in self._motion_energy.items() if energy > 0.4]
+            if active:
+                parts.append(f"Hareketli bölgeler: {', '.join(active)}.")
             if self._sound_events:
-                latest_sound = self._sound_events[-1]
-                parts.append(f"Son ses yönü: {latest_sound.direction_deg:.0f}°")
-
-            # 4. Quiet / Clear spots
-            clear_spots = [
-                REGION_NAMES_TR.get(r, r)
-                for r in ["bottom_left", "bottom_right", "top_right", "top_left"]
-                if self._is_region_clear_locked(r)
-            ]
-            if clear_spots:
-                parts.append(f"Sakin/boş köşeler: {', '.join(clear_spots[:2])}")
-
+                parts.append(f"Son ses yönü: {self._sound_events[-1].direction_deg:.0f}°.")
             if self._general_notes:
                 parts.append(f"Not: {self._general_notes}")
-
-            return " | ".join(parts)
+            return " ".join(parts)
 
 
 __all__ = [

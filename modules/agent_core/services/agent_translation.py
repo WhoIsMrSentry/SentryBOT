@@ -118,6 +118,9 @@ class AgentTranslationMixin:
             if not isinstance(item, dict):
                 out.append(item)
                 continue
+            if item.get("bridge"):  # was translated when it was said
+                out.append({**item, "content": item["bridge"]})
+                continue
             role = str(item.get("role", "")).lower()
             content = str(item.get("content") or "")
             if role in {"user", "assistant"} and content.strip():

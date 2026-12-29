@@ -1,5 +1,5 @@
 fastapi
 uvicorn
 requests
-ollama
+ollama>=0.6  # older ones cannot switch the model's thinking off
 langdetect

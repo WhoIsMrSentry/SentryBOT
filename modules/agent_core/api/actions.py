@@ -4,6 +4,49 @@ import json
 import time
 
 
+def queue_action(agent, body: dict) -> dict:
+    """Submit an action to the arbiter; also called directly by neighbours in the same process."""
+    if not hasattr(agent, "action_arbiter") or agent.action_arbiter is None:
+        return {"ok": False, "error": "action arbiter not available"}
+
+    from ..services.action_arbiter import ActionRequest
+
+    return agent.action_arbiter.submit(
+        ActionRequest(
+            type=str(body.get("type", "")).strip(),
+            source=str(body.get("source", "agent_core")).strip(),
+            priority=int(body.get("priority", 50)),
+            ttl_ms=int(body.get("ttl_ms", 5000)),
+            payload=body.get("payload", {}),
+        )
+    )
+
+
+def push_event(agent, body: dict) -> dict:
+    """Tell the agent about an event; also called directly by neighbours in the same process."""
+    if not hasattr(agent, "action_arbiter") or agent.action_arbiter is None:
+        return {"ok": False, "error": "action arbiter not available"}
+    from ..services.action_arbiter import ActionPriority, ActionRequest
+
+    event_type = str(body.get("type", "")).strip().lower()
+    payload = body.get("payload", {}) if isinstance(body.get("payload", {}), dict) else {}
+    source, priority = {
+        "hazard_detected": ("safety", ActionPriority.SAFETY),
+        "owner_follow_intent": ("owner_follow", ActionPriority.OWNER_FOLLOW),
+        "new_person_seen": ("vlm_bridge", ActionPriority.VLM_INTEREST),
+        "idle_comment_request": ("autonomy", ActionPriority.AUTONOMY_IDLE),
+    }.get(event_type, ("autonomy", ActionPriority.AUTONOMY_IDLE))
+    req = ActionRequest(
+        type="notification",
+        source=source,
+        priority=int(priority),
+        ttl_ms=2000,
+        cooldown_key=f"event:{event_type}",
+        payload={"event_type": event_type, **payload},
+    )
+    return {"ok": True, "result": agent.action_arbiter.submit(req)}
+
+
 def get_actions_router(agent) -> APIRouter:
     router = APIRouter(tags=["agent-actions"])
 
@@ -51,26 +94,7 @@ def get_actions_router(agent) -> APIRouter:
 
     @router.post("/actions/queue")
     def actions_queue(body: dict = Body(...)):
-        if not hasattr(agent, 'action_arbiter') or agent.action_arbiter is None:
-            return {"ok": False, "error": "action arbiter not available"}
-
-        from ..services.action_arbiter import ActionRequest
-
-        action_type = str(body.get("type", "")).strip()
-        priority = int(body.get("priority", 50))
-        ttl_ms = int(body.get("ttl_ms", 5000))
-        payload = body.get("payload", {})
-        source = str(body.get("source", "agent_core")).strip()
-
-        req = ActionRequest(
-            type=action_type,
-            source=source,
-            priority=priority,
-            ttl_ms=ttl_ms,
-            payload=payload,
-        )
-        result = agent.action_arbiter.submit(req)
-        return result
+        return queue_action(agent, body)
 
     @router.post("/actions/cancel")
     def actions_cancel(action_id: str = Body(embed=True)):
@@ -91,33 +115,7 @@ def get_actions_router(agent) -> APIRouter:
 
     @router.post("/events")
     def events_push(body: dict = Body(...)):
-        if not hasattr(agent, "action_arbiter") or agent.action_arbiter is None:
-            return {"ok": False, "error": "action arbiter not available"}
-        from ..services.action_arbiter import ActionRequest, ActionPriority
-        event_type = str(body.get("type", "")).strip().lower()
-        payload = body.get("payload", {}) if isinstance(body.get("payload", {}), dict) else {}
-        pri_map = {
-            "hazard_detected": int(ActionPriority.SAFETY),
-            "owner_follow_intent": int(ActionPriority.OWNER_FOLLOW),
-            "new_person_seen": int(ActionPriority.VLM_INTEREST),
-            "idle_comment_request": int(ActionPriority.AUTONOMY_IDLE),
-        }
-        source_map = {
-            "hazard_detected": "safety",
-            "owner_follow_intent": "owner_follow",
-            "new_person_seen": "vlm_bridge",
-            "idle_comment_request": "autonomy",
-        }
-        req = ActionRequest(
-            type="notification",
-            source=source_map.get(event_type, "autonomy"),
-            priority=pri_map.get(event_type, int(ActionPriority.AUTONOMY_IDLE)),
-            ttl_ms=2000,
-            cooldown_key=f"event:{event_type}",
-            payload={"event_type": event_type, **payload},
-        )
-        result = agent.action_arbiter.submit(req)
-        return {"ok": True, "result": result}
+        return push_event(agent, body)
 
     @router.get("/progress/latest")
     def progress_latest():

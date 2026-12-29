@@ -5,6 +5,8 @@ from typing import Any, Callable, Dict
 
 from fastapi import FastAPI
 
+from modules.common.failure_log import note_failure
+
 from .bootstrap_config import (
     _agent_section,
     _camera_hardware_available,
@@ -295,15 +297,9 @@ def _include_speaker_id(app: FastAPI, started: Dict[str, object]) -> None:
 def _include_ollama(app: FastAPI, started: Dict[str, object]) -> None:
     from modules.ai_provider.api.router import get_router as get_ollama_router  # type: ignore
 
-    # Try to load with new ai_provider section, fallback to old ollama section for backward compatibility
-    try:
-        from modules.common.config_loader import load_ai_provider_config as load_ai_provider_cfg  # type: ignore
-        ocfg = load_ai_provider_cfg(None)
-    except KeyError:
-        # Backward compatibility: try loading with old ollama section
-        from modules.ai_provider.config_loader import load_config as load_ollama_cfg  # type: ignore
-        ocfg = load_ollama_cfg(None)
-    app.include_router(get_ollama_router(ocfg))
+    from modules.ai_provider.config_loader import load_config as load_ollama_cfg  # type: ignore
+
+    app.include_router(get_ollama_router(load_ollama_cfg(None)))
     started["ollama"] = {"kind": "router", "mounted": True, "ok": True}
     logger.info("module ollama mounted")
 
@@ -578,21 +574,10 @@ def _wire_vlm_autonomy(started: Dict[str, object]) -> None:
         ):
 
             def _forward_vlm_event(event_type: str, data: Dict[str, Any]) -> None:
-                system1_events = {"face_emotion", "owner_seen", "new_person", "hazard_detected", "scene_changed"}
-                if event_type in system1_events and hasattr(brain, "handle_system1_vision_event"):
-                    try:
-                        executor = getattr(brain, "_worker_executor", None)
-                        if executor is not None:
-                            executor.submit(brain.handle_system1_vision_event, event_type, dict(data))
-                        else:
-                            brain.handle_system1_vision_event(event_type, data)
-                    except Exception:
-                        logger.debug("System 1 vision event dispatch failed", exc_info=True)
                 try:
-                    if hasattr(brain, "client") and hasattr(brain.client, "emit_agent_event"):
-                        brain.client.emit_agent_event(event_type, data)
-                except Exception:
-                    logger.debug("VLM agent event forwarding failed", exc_info=True)
+                    brain.perceive(event_type, data)
+                except Exception as exc:
+                    note_failure("camera event for the brain", exc, logger)
 
             vlm_bridge.event_bus.subscribe_all(_forward_vlm_event)
             logger.info("vlm event bus -> agent event bridge mounted")

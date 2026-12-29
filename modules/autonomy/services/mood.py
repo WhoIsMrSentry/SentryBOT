@@ -67,22 +67,24 @@ class MoodManager:
         with self._lock:
             return copy.deepcopy(self.state)
 
-    def update(self):
-        """Called periodically to decay/update moods"""
+    # Feelings settle: (where they come to rest, how long half of the way there takes)
+    _REST = {"happiness": (55, 600), "energy": (75, 1200), "curiosity": (45, 300), "fear": (0, 45), "anger": (0, 120)}
+
+    def update(self, company: bool = False) -> None:
+        """Called periodically: feelings settle, needs grow. `company`: somebody is in view."""
         with self._lock:
             now = time.time()
             dt = now - self.last_update
             self.last_update = now
 
-            decay = self.config.get("defaults", {}).get("mood", {}).get("decay_rate", 0.1) * dt
-
-            # Natural decay/recovery
-            self.state["happiness"] = max(0, self.state["happiness"] - (decay * 0.5))
-            self.state["energy"] = max(0, self.state["energy"] - (decay * 0.2))
-            self.state["curiosity"] = min(100, self.state["curiosity"] + (decay * 0.5)) # Curiosity grows when idle
-            self.state["fear"] = max(0, self.state["fear"] - (decay * 2.0)) # Fear recovers quickly
-            self.state["anger"] = max(0, self.state["anger"] - (decay * 1.5)) # Anger cools down over time
-            self._update_needs(dt)
+            cfg = self.config.get("defaults", {}).get("mood", {})
+            baseline, half_life = cfg.get("baseline") or {}, cfg.get("half_life_s") or {}
+            passed = max(0.0, dt) * float(cfg.get("decay_rate", 1.0))
+            for axis, (rest_at, half_s) in self._REST.items():
+                target = float(baseline.get(axis, rest_at))
+                left = 0.5 ** (passed / max(1.0, float(half_life.get(axis, half_s))))
+                self.state[axis] = target + (self.state[axis] - target) * left
+            self._update_needs(dt, company)
             self._maybe_snapshot()
 
     def _need_rate(self, name: str, key: str, default: float = 0.0) -> float:
@@ -92,14 +94,20 @@ class MoodManager:
         except (TypeError, ValueError):
             return default
 
-    def _update_needs(self, dt: float) -> None:
-        """Config-driven social / stimulation / rest need axes. (Caller holds lock.)"""
-        social_decay = self._need_rate("social", "decay_per_s", 0.08)
-        stim_growth = self._need_rate("stimulation", "growth_per_s", 0.12)
-        rest_drain = self._need_rate("rest", "drain_per_s", 0.06)
-        self.state["social"] = max(0, min(100, self.state["social"] - social_decay * dt))
-        self.state["stimulation"] = max(0, min(100, self.state["stimulation"] + stim_growth * dt))
-        self.state["rest"] = max(0, min(100, self.state["rest"] - rest_drain * dt))
+    def _update_needs(self, dt: float, company: bool) -> None:
+        """High social = lonely, high stimulation = bored, high rest = rested. (Caller holds lock.)"""
+        lonelier = self._need_rate("social", "growth_in_company_per_s" if company else "growth_per_s", 0.03)
+        bored = self._need_rate("stimulation", "growth_per_s", 0.04)
+        rested = -self._need_rate("rest", "drain_per_s", 0.01)
+        if not company:
+            rested = self._need_rate("rest", "recover_per_s", rested)
+        for need, per_s in (("social", lonelier), ("stimulation", bored), ("rest", rested)):
+            self.state[need] = max(0, min(100, self.state[need] + per_s * dt))
+
+    def talked_with_somebody(self) -> None:
+        """Somebody said something to the robot: less lonely, less bored."""
+        for need in ("social", "stimulation"):
+            self.satisfy_need(need, self._need_rate(need, "talk_relief", 20.0))
 
     def satisfy_need(self, need: str, amount: float) -> None:
         key = str(need or "").strip().lower()
@@ -144,51 +152,13 @@ class MoodManager:
             if event == "user_praise":
                 self.modify("happiness", 25)
                 self.modify("anger", -15)
-                self.modify("social", 20)
+                self.satisfy_need("social", 20)
             elif event == "user_rude":
                 self.modify("anger", 30)
                 self.modify("happiness", -25)
                 self.modify("fear", 10)
         return self.get_dominant_emotion()
 
-    def apply_system1_decision(self, decision) -> str:
-        """Apply a full System1Decision object to mood state.
-
-        Processes affective event, urgency impact, direct command stimulation,
-        and social chat satisfaction in one atomic operation.
-
-        Args:
-            decision: System1Decision instance from system1_engine.py
-        Returns:
-            Dominant emotion string after update
-        """
-        with self._lock:
-            # 1. Affective event
-            affect = getattr(decision, "affective_event", "neutral")
-            if affect and affect != "neutral":
-                self.apply_affective_event(affect)
-
-            # 2. Urgency → fear/energy impact
-            urgency = float(getattr(decision, "urgency_score", 0.0))
-            if urgency >= 2.0:
-                self.modify("fear", min(40, urgency * 15))
-                self.modify("energy", -10)
-            elif urgency >= 1.0:
-                self.modify("curiosity", 10)
-
-            # 3. Direct command → stimulation satisfaction
-            if getattr(decision, "is_direct_command", False):
-                self.satisfy_need("stimulation", 15)
-
-            # 4. Conversational target → social satisfaction
-            target = getattr(decision, "target_module", "")
-            if target == "system2_chat":
-                self.satisfy_need("social", 20)
-
-            self._maybe_snapshot()
-
-        return self.get_dominant_emotion()
-            
     def get_dominant_emotion(self):
         # Determine the dominant emotion for LEDs / eyes / body language.
         # Order encodes priority: high-arousal negative states win first.

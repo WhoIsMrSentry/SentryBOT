@@ -5,22 +5,17 @@ import logging
 import time
 from typing import Any, Dict
 
+from ..brain_lanes import offload
+
 logger = logging.getLogger("autonomy.owner_guard")
+
+_SAME_LOOK_S = 1.0  # people noted this shortly after each other were in the same picture
 
 
 class OwnerGuardMixin:
     """Encapsulates owner scanning, permissions, session tracking, and request throttling."""
 
-    def _maybe_scan_for_owner(self) -> None:
-        if not self.owner_cfg.get("enabled"):
-            return
-        if self._has_full_owner_authority():
-            return
-        now = time.time()
-        interval = self.owner_cfg.get("scan_interval_s", 25)
-        if now - self._last_owner_scan < interval:
-            return
-        self._last_owner_scan = now
+    def _look_for_owner(self) -> None:
         self.client.push_interaction_event("owner.scan")
         if not self._trigger_animation("owner_scan"):
             self._perform_owner_scan()
@@ -40,6 +35,9 @@ class OwnerGuardMixin:
             return
         if self._rfid_active():
             return
+        offload(self, "chores", self._check_owner_card, endpoint, rfid_cfg, key="rfid")
+
+    def _check_owner_card(self, endpoint: str, rfid_cfg: Dict[str, Any]) -> None:
         if self.client.check_rfid(endpoint):
             grace = rfid_cfg.get("grace_s", 120)
             self.state["rfid_authorized_until"] = time.time() + grace
@@ -156,18 +154,14 @@ class OwnerGuardMixin:
         return entry
 
     def _guess_active_person(self) -> str | None:
-        if not getattr(self, "_current_people", None):
+        """Who is probably talking: the one who was in view last, and the nearest of those who are there together."""
+        seen = dict(getattr(self, "_current_people", None) or {})
+        last = max(seen.values(), default=0.0)
+        if time.time() - last > self.owner_cfg.get("speaker_window_s", 10):
             return None
-        now = time.time()
-        window = self.owner_cfg.get("speaker_window_s", 10)
-        candidates = [(name, ts) for name, ts in self._current_people.items() if now - ts <= window]
-        if not candidates:
-            return None
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        for name, _ in candidates:
-            if not self._is_owner_name(name):
-                return name
-        return candidates[0][0]
+        distances = getattr(self, "_people_distance", {})
+        together = [name for name, at in seen.items() if last - at < _SAME_LOOK_S]
+        return min(together, key=lambda name: distances.get(name) or float("inf"), default=None)
 
     def _is_owner_name(self, name: str | None) -> bool:
         if not name or name == "Unknown":
@@ -201,62 +195,29 @@ class OwnerGuardMixin:
             pass
         return False
 
-    def _on_owner_seen(self, timestamp: float) -> None:
+    def _note_owner_in_view(self, timestamp: float) -> None:
         self.state["owner_last_seen"] = timestamp
         self.state["owner_lockout_until"] = 0.0
         self.state["rfid_authorized_until"] = 0.0
-        affectionate = self._address_owner("affectionate")
-        greet_cooldown = max(8, self.owner_cfg.get("presence_timeout_s", 25) / 2)
-        if timestamp - self.state.get("owner_last_greet", 0.0) > greet_cooldown:
-            # 1. Neopixel celebration effect (Rainbow / Pulse)
+
+    def _light_up_for_owner(self) -> None:
+        for show in (
+            lambda: self.client.set_interaction_effect("RAINBOW", duration_ms=2500, force=True),
+            lambda: self.client.apply_oled_face(mode="animation", name="love"),
+        ):
             try:
-                self.client.set_interaction_effect("RAINBOW", duration_ms=2500, force=True)
-            except Exception:
-                pass
-            # 2. OLED Face expression: Happy / Love
-            try:
-                self.client.apply_oled_face(mode="animation", name="love")
-            except Exception:
-                pass
-            # 3. Servo head nod / happy animation
-            try:
-                self._trigger_animation("owner_scan")
-            except Exception:
-                pass
+                show()
+            except Exception as exc:
+                logger.debug("Lighting up for the owner failed: %s", exc)
 
-            from .vocal_prosody import resolve_autonomy_language
-
-            is_en = resolve_autonomy_language(self).startswith("en")
-            greeting = (
-                self.owner_cfg.get("greeting_en", "Welcome back {name}! I am so glad you're here.")
-                if is_en
-                else self.owner_cfg.get("greeting", "Hoş geldin {name}! Geldiğine çok sevindim.")
-            )
-            display_name = self.owner_cfg.get("name") or "Emir"
-            if "{nickname}" in greeting:
-                greeting = greeting.replace("{nickname}", affectionate)
-            if "{name}" in greeting:
-                greeting = greeting.replace("{name}", display_name)
-
-            ran = self._run_scene(
-                "owner_return",
-                context={"name": display_name, "nickname": affectionate},
-            )
-            if not ran:
-                self._speak_with_mood(greeting, emotion="joy")
-            self.state["owner_last_greet"] = timestamp
-        self.appraise_event("owner_returned")
-        self._report_attempts_to_owner()
-
-    def _report_attempts_to_owner(self) -> None:
-        if not self._owner_report_pending or not self._attempt_log:
-            return
+    def _tell_owner_about_attempts(self) -> bool:
         summary = self._compose_owner_report()
-        if summary:
-            affectionate = self._address_owner("affectionate")
-            self._speak_with_mood(summary.replace("{nickname}", affectionate), emotion="joy")
         self._attempt_log.clear()
         self._owner_report_pending = False
+        if not summary:
+            return False
+        self._say(summary.replace("{nickname}", self._address_owner("affectionate")), "joy")
+        return True
 
     def _compose_owner_report(self) -> str | None:
         stats: Dict[str, Dict[str, Any]] = {}

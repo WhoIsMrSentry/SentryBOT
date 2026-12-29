@@ -211,7 +211,7 @@ class CompanionGoalTranslatorMixin:
             return {
                 "component": "animate",
                 "method": "POST",
-                "url": f"/animate/run?name={name}",
+                "url": f"/animate/run?name={name}&wait=false",
                 "risk": str(action.get("risk") or "low"),
                 "capability": f"pose.{name}",
                 "params": dict(action),

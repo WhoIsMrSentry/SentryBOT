@@ -43,6 +43,10 @@ class ClientSpeechMixin:
             return start_m <= now < end_m
         return now >= start_m or now < end_m
 
+    def is_quiet_time(self) -> bool:
+        """True during the configured night hours."""
+        return self._quiet_hours_active()
+
     def speak(self, text: str, tone=None, engine=None, language=None, trace_id=None, voice=None) -> Any:
         payload = self._build_speak_payload(
             text, tone=tone, engine=engine, language=language, trace_id=trace_id, voice=voice,
@@ -81,6 +85,21 @@ class ClientSpeechMixin:
             payload["voice"] = str(voice).strip()
         return payload
 
+    def _build_stream_payload(self, text: str, max_chunk_chars=None, **voice: Any) -> Dict[str, Any]:
+        payload = self._build_speak_payload(text, **voice)
+        limit = max_chunk_chars if max_chunk_chars is not None else self.speech_stream_cfg.get("stream_max_chunk_chars")
+        if limit:
+            payload["max_chunk_chars"] = int(limit)
+        return payload
+
+    def prepare_speech(self, text: str, tone=None, engine=None, language=None, trace_id=None, voice=None) -> Any:
+        """Have the sentence after the one now playing voiced, so that it can follow at once."""
+        if not bool(self.speech_stream_cfg.get("use_stream_tts", False)):
+            return None
+        payload = self._build_stream_payload(text, tone=tone, engine=engine, language=language, voice=voice)
+        timeout = float(self.request_timeouts.get("speak_stream_start_s", 4.0))
+        return self._post("speak", "/prepare", payload, timeout_s=timeout)
+
     def speak_stream(
         self,
         text: str,
@@ -91,15 +110,11 @@ class ClientSpeechMixin:
         trace_id=None,
         voice=None,
     ) -> Any:
-        payload = self._build_speak_payload(
-            text, tone=tone, engine=engine, language=language, trace_id=trace_id, voice=voice,
+        payload = self._build_stream_payload(
+            text, max_chunk_chars, tone=tone, engine=engine, language=language, trace_id=trace_id, voice=voice,
         )
         if not str(payload.get("text", "")).strip():
             return {"ok": False, "error": "text is empty"}
-        if max_chunk_chars is not None:
-            payload["max_chunk_chars"] = int(max_chunk_chars)
-        elif self.speech_stream_cfg.get("stream_max_chunk_chars"):
-            payload["max_chunk_chars"] = int(self.speech_stream_cfg.get("stream_max_chunk_chars"))
 
         start_timeout = float(self.request_timeouts.get("speak_stream_start_s", 4.0))
         resp = self._post("speak", "/say_stream", payload, timeout_s=start_timeout)
@@ -126,7 +141,7 @@ class ClientSpeechMixin:
             except Exception:
                 pass
             polls += 1
-            status = self._get("speak", f"/jobs/{job_id}", timeout_s=2.0)
+            status = self._get("speak", f"/jobs/{job_id}", params={"wait_s": 1.0}, timeout_s=3.0)
             if not isinstance(status, dict):
                 time.sleep(poll_s)
                 continue
@@ -146,20 +161,31 @@ class ClientSpeechMixin:
             )
         return self.speak(text, tone=tone, engine=engine, language=language, trace_id=trace_id, voice=voice)
 
-    def chat(self, query: str, apply_actions: bool | None = None, source_lang: str | None = None, response_lang: str | None = None) -> Any:
-        params = {"query": query}
+    def chat_line(self, prompt: str, language: str) -> Any:
+        """Ask for one short line; gives up soon, because a late greeting is worse than a plain one."""
+        timeout = float(self.request_timeouts.get("ollama_line_s", 6.0))
+        return self.chat(prompt, source_lang=language, response_lang=language, timeout_s=timeout, own_wait_s=timeout)
+
+    def chat(
+        self,
+        query: str,
+        apply_actions: bool | None = None,
+        source_lang: str | None = None,
+        response_lang: str | None = None,
+        timeout_s: float | None = None,
+        own_wait_s: float | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {"query": query}
+        if own_wait_s is not None:  # nobody asked for it: whoever did goes first
+            params["own_wait_s"] = own_wait_s
         if apply_actions is not None:
             params["apply_actions"] = str(bool(apply_actions)).lower()
         if source_lang:
             params["source_lang"] = str(source_lang)
         if response_lang:
             params["response_lang"] = str(response_lang)
-        timeout = float(self.request_timeouts.get("ollama_chat_s", 20.0))
+        timeout = float(timeout_s or self.request_timeouts.get("ollama_chat_s", 20.0))
         return self._post("ollama", "/chat", None, params=params, timeout_s=timeout)
-
-    def warmup_ollama(self) -> Any:
-        timeout = float(self.request_timeouts.get("ollama_warmup_s", 2.5))
-        return self._post("ollama", "/warmup", timeout_s=timeout)
 
     def get_speech_direction(self) -> Any:
         return self._get("speech", "/direction")

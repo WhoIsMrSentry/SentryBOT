@@ -14,9 +14,12 @@ class MotionToolsMixin:
         safe_pan = self.safety.clamp_servo(pan)
         safe_tilt = self.safety.clamp_servo(tilt)
         resp = self.client.move_head(safe_pan, safe_tilt, source="agent_core", priority=65)
-        return (
-            f"Head moved to pan={safe_pan}, tilt={safe_tilt}. Hardware response: {resp}"
-        )
+        if isinstance(resp, dict) and resp.get("ok") is False:
+            detail = resp.get("detail") if isinstance(resp.get("detail"), dict) else {}
+            why = detail.get("error") or detail.get("reason") or resp.get("reason") or "the board does not answer"
+            if why != "deadband":  # deadband: it looks there already
+                return f"The head did not move: failed, {why}"
+        return f"Head moved to pan={safe_pan}, tilt={safe_tilt}."
 
     def get_location(self) -> str:
         loc = self.slam.get_location()

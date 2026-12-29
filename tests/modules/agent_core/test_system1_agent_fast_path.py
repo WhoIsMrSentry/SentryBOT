@@ -13,7 +13,6 @@ def _agent_with_system1(decision, *, is_fast):
     agent.fast_path_max_chars = 200
     agent.world_state = MagicMock()
     agent.world_state.get_state.return_value = {"battery_percent": 80}
-    agent.world_state.get_system1_scene_summary.return_value = "desk and lamp"
     agent.tool_registry = MagicMock()
     agent.system1_engine = MagicMock()
     agent.system1_engine.enabled = True
@@ -31,7 +30,6 @@ def test_agent_caches_system1_fast_path_decision_without_dispatching_tool():
     agent.system1_engine.should_fast_path.assert_called_once_with(
         "Işıkları mavi yap",
         world_state={"battery_percent": 80},
-        visual_context="desk and lamp",
     )
     agent.tool_registry.execute.assert_not_called()
 

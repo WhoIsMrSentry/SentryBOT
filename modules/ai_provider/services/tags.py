@@ -121,6 +121,9 @@ _STAGE_DIRECTION_CUES_RE = re.compile(
 _PAREN_SEGMENT_RE = re.compile(r"[*_`]*\(([^()]{3,280})\)[*_`]*")
 
 
+_MODEL_MARKER_RE = re.compile(r"<\|[^<>|\n]{1,40}\|?>|<[^<>|\n]{1,40}\|>")  # "<|im_end|>", "<channel|>"
+
+
 def _strip_stage_directions_and_formatting(text: str) -> str:
     """Remove emojis, roleplay/stage parentheticals, and markdown wrappers for spoken TTS."""
     out = _EMOJI_RE.sub(" ", str(text or ""))
@@ -150,6 +153,7 @@ def strip_speech_control_artifacts(text: str) -> str:
         return ""
     cleaned, _ = extract_llm_tags(raw)
     cleaned = re.sub(r"</?think\b[^>]*>", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = _MODEL_MARKER_RE.sub(" ", cleaned)
     cleaned = re.sub(
         r"\b(?:oled_face|set_lights|express_emotion|set_emotion|move_head|play_sound)\s*\([^)]*\)",
         " ",

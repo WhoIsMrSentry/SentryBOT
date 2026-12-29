@@ -5,6 +5,9 @@ import logging
 import threading
 from typing import Any, Dict, Iterator, List, Optional
 
+from modules.common.model_queue import OWN
+from modules.common.ollama_compat import chat_accepts_kwarg
+
 from .clients import LLMClientProtocol
 from .memory import ChatMemory
 from .tags import extract_llm_tags
@@ -93,11 +96,17 @@ class OllamaChatService:
         extra_history: Optional[List[Dict[str, str]]] = None,
         response_format: Optional[Any] = None,
         model: Optional[str] = None,
+        own_wait_s: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Chat with the active model (thread-safe memory & options snapshot)."""
+        """Chat with the active model (thread-safe memory & options snapshot).
+
+        ``own_wait_s``: the robot asks for itself, behind people and only if its turn comes within that time.
+        """
         messages, model_name, options = self._build_request(query, extra_history)
         selected_model = (str(model).strip() or None) if model is not None else model_name
-        res = self.client.chat(messages, format=response_format, model=selected_model, options=options)
+        lines_up = own_wait_s is not None and chat_accepts_kwarg(self.client, "wait_s")
+        queued: Dict[str, Any] = {"priority": OWN, "wait_s": own_wait_s} if lines_up else {}
+        res = self.client.chat(messages, format=response_format, model=selected_model, options=options, **queued)
         raw_text = self._extract_raw_text(res)
         payload = self._parse_response(raw_text, response_format)
 

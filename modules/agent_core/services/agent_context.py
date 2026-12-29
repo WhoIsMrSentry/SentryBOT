@@ -1,19 +1,20 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 import logging
-import threading
 import time
 from typing import Any, Dict, List, Optional
 
 import requests
 
+from modules.common.model_queue import MODEL_QUEUE, StreamedAnswer
 from modules.common.ollama_url import normalize_ollama_url
+from modules.common.remote_server import with_key
 
 from .action_arbiter import ActionArbiter
 from .agent_handlers import register_default_action_handlers
 from .agent_memory_sync import AgentMemorySyncMixin
 from .agent_persona import AgentPersonaMixin
+from .basic_commands import BasicCommands
 from .expression_arbiter import ExpressionArbiter
 from .idle_behavior import IdleBehaviorSystem
 from .memory import EpisodicMemory
@@ -23,9 +24,12 @@ from .sensor_loop import SensorFeedbackLoop
 from .slam import TopologicalMap
 from .speech_arbiter import SpeechArbiter
 from .tool_execution_arbiter import ToolExecutionArbiter
+from .spoken_answer import SpokenAnswer
+from .tool_picker import ToolPicker
 from .tools import ToolRegistry
 from .tri_layer import TriLayerRouter
 from .vision_arbiter import VisionArbiter
+from .look_first import LookFirst
 from .world_state import WorldState
 
 logger = logging.getLogger("agent.orchestrator")
@@ -36,14 +40,13 @@ except ImportError:
     ollama = None
 
 try:
-    from modules.ai_provider.services.clients import _INFERENCE_SCHEDULER, create_llm_client
+    from modules.ai_provider.services.clients import create_llm_client
 except Exception:
     create_llm_client = None
-    _INFERENCE_SCHEDULER = None
 
 
 class _PriorityOllamaAdapter:
-    """Wrap stock ollama.Client with PriorityInferenceLock while filtering ``priority``."""
+    """Wrap stock ollama.Client with the queue in front of the model while filtering ``priority``."""
 
     supports_priority = True
 
@@ -51,12 +54,9 @@ class _PriorityOllamaAdapter:
         self._inner = inner
 
     def chat(self, *, priority: int = 0, **kwargs: Any) -> Any:
-        guard = (
-            _INFERENCE_SCHEDULER.acquire(priority=int(priority))
-            if _INFERENCE_SCHEDULER is not None
-            else nullcontext()
-        )
-        with guard:
+        if kwargs.get("stream"):  # the package sends the request when the first piece is read
+            return StreamedAnswer(self._inner.chat(**kwargs), int(priority))
+        with MODEL_QUEUE.acquire(int(priority)):
             return self._inner.chat(**kwargs)
 
     def list(self) -> Any:
@@ -88,7 +88,6 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
     router: TriLayerRouter
     subagent_profiles: Dict[str, Any]
     chat_history: List[Dict[str, Any]]
-    max_history: int
     model: str
     temperature: float
     num_ctx: int
@@ -99,6 +98,9 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
     fallback_on_missing_model: bool
     fallback_on_error: bool
     ollama_think: Any
+    chat_think: Any
+    handover_wait_s: float
+    tool_picker: ToolPicker
     ollama_keep_alive: Any
     request_timeout: float
     status_interval_s: float
@@ -111,6 +113,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
     _cached_model_names_ts: float
     _gateway_base_url: str
     _action_http_timeout_s: float
+    _look_around_dwell_s: float
     tri_layer_enabled: bool
     api_native_tools: bool
     fast_path_enabled: bool
@@ -134,6 +137,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         except Exception:
             self._gateway_base_url = str(actions_cfg.get("gateway_base_url", "http://127.0.0.1:8080")).rstrip("/")
         self._action_http_timeout_s = float(actions_cfg.get("http_timeout_s", 2.5))
+        self._look_around_dwell_s = max(0.0, float(actions_cfg.get("look_around_dwell_s", 0.6)))
 
     def _init_llm_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         from modules.common.model_roles import DEFAULT_CHAT_MODEL, resolve_role_model
@@ -154,10 +158,19 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         self.fallback_on_missing_model = bool(llm_cfg.get("fallback_on_missing_model", True))
         self.fallback_on_error = bool(llm_cfg.get("fallback_on_error", True))
         self.ollama_think = llm_cfg.get("think", True)
+        self.chat_think = llm_cfg.get("chat_think", self.ollama_think)
+        self.handover_wait_s = self._safe_float(agent_cfg.get("handover_wait_s", 5.0), fallback=5.0, minimum=0.1)
+        self.gone_s = self._safe_float(agent_cfg.get("gone_s", 60.0), fallback=60.0, minimum=0.0)
+        self.tool_picker = ToolPicker(agent_cfg.get("tool_picker"))
+        self.spoken_answer = SpokenAnswer(agent_cfg.get("spoken_answer"))
         self.ollama_keep_alive = llm_cfg.get("keep_alive", -1)
+        MODEL_QUEUE.own_wait_s = self._safe_float(llm_cfg.get("own_wait_s", 10.0), fallback=10.0, minimum=0.0)
         self.request_timeout = self._safe_float(
             agent_cfg.get("request_timeout", agent_cfg.get("ollama_request_timeout", 60.0)), fallback=60.0, minimum=1.0,
         )
+        MODEL_QUEUE.own_silence_s = self.request_timeout
+        self.stream_quiet_s = self._safe_float(agent_cfg.get("stream_quiet_s", 1.5), fallback=1.5, minimum=0.0)
+        self.stream_checks = self._safe_int(agent_cfg.get("stream_checks", 2), fallback=2, minimum=1)
         self.status_interval_s = self._safe_float(agent_cfg.get("status_interval_s", 2.0), fallback=2.0, minimum=0.2)
         self.max_steps = self._safe_int(
             agent_cfg.get("max_steps", agent_cfg.get("max_tool_loops", 10)), fallback=10, minimum=1,
@@ -179,12 +192,12 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         if ollama:
             try:
                 self.ollama_base_url = normalize_ollama_url(getattr(self, "ollama_base_url", None))
-                raw_client = ollama.Client(host=self.ollama_base_url, timeout=self.request_timeout)
+                raw_client = ollama.Client(host=self.ollama_base_url, timeout=self.request_timeout, **with_key(self.ollama_base_url))
                 self.ollama_client = _PriorityOllamaAdapter(raw_client)
             except Exception as exc:
                 logger.warning("Ollama client init failed for host %s: %s", self.ollama_base_url, exc)
                 try:
-                    raw_client = ollama.Client(host=self.ollama_base_url)
+                    raw_client = ollama.Client(host=self.ollama_base_url, **with_key(self.ollama_base_url))
                     self.ollama_client = _PriorityOllamaAdapter(raw_client)
                 except Exception:
                     self.ollama_client = None
@@ -198,7 +211,13 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             self._init_translator(self.config)
 
     def _init_subsystems(self, config: Dict[str, Any]) -> None:
+        sensor_cfg = self.config.get("sensor_loop") or {}
         self.world_state = WorldState()
+        self.world_state.scene_max_age_s = self._safe_float(
+            sensor_cfg.get("scene_max_age_s", 45.0), fallback=45.0, minimum=1.0
+        )
+        agent_cfg = self.config.get("agent") or {}
+        self.look_first = LookFirst(agent_cfg.get("look_first"))
         self.memory = EpisodicMemory()
         self.memory_consolidator = self._build_memory_consolidator()
         self.slam = TopologicalMap()
@@ -206,13 +225,13 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         if hasattr(self.safety_filter, "set_world_state"):
             self.safety_filter.set_world_state(self.world_state)
         self.tool_execution_arbiter = ToolExecutionArbiter()
-        self.action_arbiter = ActionArbiter(safety_filter=self.safety_filter)
+        self.action_arbiter = ActionArbiter(safety_filter=self.safety_filter, **config.get("action_arbiter", {}))
         self.vision_arbiter = VisionArbiter()
         expression_lease_cfg = config.get("expression_lease", {}) if isinstance(config.get("expression_lease"), dict) else {}
         from modules.common.led_write_policy import get_shared_policy
 
         self.expression_arbiter = get_shared_policy(expression_lease_cfg)
-        self.speech_arbiter = SpeechArbiter()
+        self.speech_arbiter = SpeechArbiter(**config.get("speech_arbiter", {}))
         progress_cfg = config.get("progress", {}) if isinstance(config.get("progress", {}), dict) else {}
         self.progress_manager = ProgressManager(
             speech_arbiter=self.speech_arbiter,
@@ -243,7 +262,12 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             expression_arbiter=self.expression_arbiter,
             mcp_client=getattr(self, "mcp_client", None),
             localize_speech_fn=getattr(self, "_localize_tool_speech", None),
+            settings=config.get("agent"),
         )
+        if self.memory_consolidator is not None:
+            self.tool_registry.also_forgets.append(self.memory_consolidator)
+        self.tool_registry.said_in_this_talk = self.told_in_this_talk
+        self.basic_commands = BasicCommands(self.tool_registry)
         runtime_cfg = config.get("agent_runtime", {}) if isinstance(config.get("agent_runtime"), dict) else {}
         from .runtime import CapabilityIndex, DecisionTraceStore, FailureClassifier, GoalStore, ProgressTracker, RecoveryManager
         from .runtime.native_tool_recovery import NativeToolRecovery
@@ -293,11 +317,17 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             enabled=bool(sensor_cfg.get("enabled", True)),
             poll_hz=self._safe_float(sensor_cfg.get("poll_hz", 2.0), fallback=2.0, minimum=0.1),
             hardware_interval_s=self._safe_float(sensor_cfg.get("hardware_interval_s", 2.0), fallback=2.0, minimum=0.2),
-            vision_results_interval_s=self._safe_float(sensor_cfg.get("vision_results_interval_s", 5.0), fallback=5.0, minimum=0.5),
             visual_context_interval_s=self._safe_float(sensor_cfg.get("visual_context_interval_s", 10.0), fallback=10.0, minimum=1.0),
+            battery_interval_s=self._safe_float(sensor_cfg.get("battery_interval_s", 30.0), fallback=30.0, minimum=1.0),
             skip_hardware_on_pc=bool(sensor_cfg.get("skip_hardware_on_pc", True)),
         )
-        self.idle_system = IdleBehaviorSystem(self, client=self.autonomy_client)
+        idle_cfg = self.config.get("idle") if isinstance(self.config.get("idle"), dict) else {}
+        self.idle_system = IdleBehaviorSystem(
+            self,
+            client=self.autonomy_client,
+            enabled=bool(idle_cfg.get("enabled", False)),
+            breathe_interval_s=self._safe_float(idle_cfg.get("breathe_interval_s", 15.0), fallback=15.0, minimum=1.0),
+        )
         if self.autonomy_client and hasattr(self.autonomy_client, "set_stt_suppressed"):
             self.speech_arbiter.set_tts_state_callback(lambda active: self.autonomy_client.set_stt_suppressed(bool(active)))
         if self.autonomy_client and hasattr(self.autonomy_client, "stop_speaking"):
@@ -311,20 +341,19 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
                 return resolver("tr")
             return str(getattr(self, "_active_response_language", "") or "tr").strip().lower() or "tr"
 
-        if self.autonomy_client and hasattr(self.autonomy_client, "speak_preferred"):
-            self.speech_arbiter.set_speak_fn(
-                lambda text, tone=None, language=None, trace_id=None, voice=None: self.autonomy_client.speak_preferred(
-                    text,
-                    tone=tone,
-                    language=_fallback_speak_lang(language),
-                    trace_id=trace_id,
-                    voice=voice or (
-                        self.effective_tts_voice(_fallback_speak_lang(language))
-                        if hasattr(self, "effective_tts_voice")
-                        else None
-                    ),
+        def _with_voice(say: Any) -> Any:
+            def _say(text: str, tone: Any = None, language: Any = None, trace_id: Any = None, voice: Any = None) -> Any:
+                lang = _fallback_speak_lang(language)
+                return say(
+                    text, tone=tone, language=lang, trace_id=trace_id, voice=voice or self.effective_tts_voice(lang)
                 )
-            )
+
+            return _say
+
+        if self.autonomy_client and hasattr(self.autonomy_client, "speak_preferred"):
+            self.speech_arbiter.set_speak_fn(_with_voice(self.autonomy_client.speak_preferred))
+            if hasattr(self.autonomy_client, "prepare_speech"):
+                self.speech_arbiter.set_prepare_fn(_with_voice(self.autonomy_client.prepare_speech))
         else:
             self.speech_arbiter.set_speak_fn(
                 lambda text, tone=None, language=None, trace_id=None, voice=None: self._handle_speak_fallback(
@@ -335,11 +364,6 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
                 )
             )
         self._register_action_handlers()
-
-    def _init_chat_history(self, agent_cfg: Dict[str, Any]) -> None:
-        self.chat_history = []
-        self.max_history = agent_cfg.get("max_history", 10)
-        self._history_lock = threading.RLock()
 
     def _init_tri_layer(self, config: Dict[str, Any], agent_cfg: Dict[str, Any]) -> None:
         tri_cfg = config.get("tri_layer", {}) if isinstance(config.get("tri_layer", {}), dict) else {}
@@ -426,76 +450,18 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             parsed = max(int(minimum), parsed)
         return parsed
 
-    def build_context(self, user_prompt: str, system_override: Optional[str] = None) -> List[Dict[str, Any]]:
-        survival_override = self.check_survival_drives()
-        base_system = system_override or "You are SentryBOT, a companion robot. Help the user."
-        if survival_override:
-            base_system = f"{base_system}\n\n{survival_override}"
-        rag_note = self._chat_rag_note(user_prompt)
-        if rag_note:
-            base_system = f"{base_system}\n\n{rag_note}"
-        messages = [{"role": "system", "content": base_system}]
-        get_snap = getattr(self, "_get_history_snapshot", None)
-        messages.extend(get_snap() if callable(get_snap) else list(self.chat_history))
-        messages.append({"role": "user", "content": user_prompt})
-        return messages
-
-    def _chat_rag_note(self, user_prompt: str) -> str:
-        try:
-            from modules.cognitive_memory.services.chat_rag import get_default
-
-            rag = get_default()
-            if not rag.enabled:
-                return ""
-            limit = int(rag.cfg.get("recall_limit", 6) or 6)
-            built = rag.build_context(user_prompt, limit=limit)
-            items = built.get("items") or []
-            if not items:
-                return ""
-            lines = [f"- [{item.get('role', 'chat')}] {item.get('text', '')}" for item in items[:limit]]
-            joined = "\n".join(line for line in lines if line.strip())
-            if not joined:
-                return ""
-            return (
-                "[LONG-TERM CHAT MEMORY] Earlier related exchanges you may recall "
-                "(never claim certainty; use only if relevant):\n" + joined
-            )
-        except Exception:
-            return ""
-
     def check_survival_drives(self) -> Optional[str]:
-        """Overrides logic if critical battery or temperature limits are reached."""
+        """How the robot feels with an almost empty battery or a hot computer; it still does what it is asked."""
         world_state = getattr(self, "world_state", None)
-        if world_state is not None and hasattr(world_state, "get_state"):
-            try:
-                state = world_state.get_state() or {}
-                if isinstance(state, dict):
-                    bat = state.get("battery_percent", 100)
-                    if bat is not None and float(bat) < 15.0:
-                        logger.warning("SURVIVAL DRIVE: Low Battery (%s%%)!", bat)
-                        return "[CRITICAL] Battery is severely low. Do not engage in lengthy tasks. Find a charger or warn the user."
-                    ws_temp = state.get("cpu_temp")
-                    if ws_temp is not None and float(ws_temp) > 80.0:
-                        logger.warning("SURVIVAL DRIVE: High CPU Temp (%s°C)!", ws_temp)
-                        return f"[SURVIVAL OVERRIDE] Core temperature high ({ws_temp}°C). Reduce heavy computation."
-            except Exception:
-                pass
-
-        autonomy_client = getattr(self, "autonomy_client", None)
-        if not autonomy_client or not hasattr(autonomy_client, "get_hardware_status"):
-            return None
-        try:
-            status = autonomy_client.get_hardware_status()
-            if not isinstance(status, dict):
-                return None
-            battery = status.get("battery_level")
-            temp = status.get("cpu_temp")
-            if battery is not None and float(battery) < 15.0:
-                return f"[SURVIVAL OVERRIDE] Battery is critically low ({battery}%). Recommend charging immediately."
-            if temp is not None and float(temp) > 80.0:
-                return f"[SURVIVAL OVERRIDE] Core temperature high ({temp}°C). Reduce heavy computation."
-        except Exception:
-            pass
+        state = world_state.get_state() if hasattr(world_state, "get_state") else {}
+        battery, celsius = state.get("battery_percent"), state.get("cpu_temp_c")
+        if battery is not None and float(battery) < 15.0:
+            return (
+                f"[LOW BATTERY] {battery} percent left, so you feel tired. Answer and do what you are asked as always. "
+                "Mention the battery only when they ask how you are or want you to drive. You cannot charge yourself."
+            )
+        if celsius is not None and float(celsius) > 80.0:
+            return f"[HOT] Your computer is at {celsius} °C, so you feel hot. Keep the answer short."
         return None
 
     @staticmethod
@@ -565,7 +531,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             return "ollama_base_url_missing"
 
         try:
-            resp = requests.get(f"{base_url}/api/tags", timeout=2.0)
+            resp = requests.get(f"{base_url}/api/tags", timeout=2.0, **with_key(base_url))
             status = int(getattr(resp, "status_code", 0) or 0)
             if status >= 500 or status == 0:
                 reason = f"http_{status}"
@@ -579,6 +545,25 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             self._mark_ollama_unavailable(exc)
             return str(exc)
 
+    def _model_was_just_gone(self) -> bool:
+        """Asking a computer that is off takes two seconds; for a while the simple commands do without that."""
+        since = float(getattr(self, "_ollama_unavailable_until", 0.0) or 0.0)
+        return bool(getattr(self, "_ollama_unavailable_reason", "")) and time.monotonic() < since + getattr(self, "gone_s", 60.0)
+
+    def _ollama_answers(self) -> bool:
+        """Is the model's computer still there? Asked when an answer stops in the middle.
+
+        The version costs Ollama nothing. For the list of models it reads files, which took over a second while it
+        was writing an answer.
+        """
+        if not self._is_real_ollama_client(getattr(self, "ollama_client", None)):
+            return True
+        try:
+            url = f"{str(self.ollama_base_url).rstrip('/')}/api/version"
+            return requests.get(url, timeout=1.0, **with_key(url)).status_code < 500
+        except Exception:
+            return False
+
     def _provider_unavailable_payload(
         self,
         *,
@@ -586,6 +571,7 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         event_type: Optional[str] = None,
         reason: str = "",
         trace_id: Optional[str] = None,
+        half_said: bool = False,
     ) -> Dict[str, Any]:
         if session_language is None:
             resolver = getattr(self, "_resolve_active_response_language", None)
@@ -600,11 +586,11 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
             from .progress import get_progress_message
 
             default_txt = (
-                "LLM provider is currently unreachable."
+                "I can't reach my computer right now."
                 if lang.startswith("en")
-                else "LLM servisine su anda ulasilamiyor."
+                else "Şu an bilgisayarıma ulaşamıyorum."
             )
-            text = get_progress_message(lang, "provider_unavailable", default_txt)
+            text = get_progress_message(lang, "provider_lost" if half_said else "provider_unavailable", default_txt)
         payload: Dict[str, Any] = {
             "ok": False,
             "error": "ollama_unavailable",
@@ -646,39 +632,3 @@ class AgentContextMixin(AgentMemorySyncMixin, AgentPersonaMixin):
         if reason:
             return self._provider_unavailable_payload(session_language=active_lang, reason=reason)
         return None
-
-    def create_agent_runtime(self, **budget_overrides: Any):
-        """Build a typed AgentRuntime bound to this orchestrator's ToolRegistry.
-
-        Additive helper — does not change the speech turn path. Callers that need
-        multi-step goal solving with recovery/traces should use this instead of
-        inventing a parallel loop.
-        """
-        from .runtime import AgentRuntime, Budget, CapabilityIndex, ProgressTracker
-
-        cfg = self.config.get("agent_runtime", {}) if isinstance(self.config.get("agent_runtime"), dict) else {}
-        if not bool(cfg.get("enabled", True)):
-            raise RuntimeError("agent_runtime disabled in config")
-
-        budget = Budget(
-            max_iterations=int(budget_overrides.get("max_iterations", cfg.get("max_iterations", 6))),
-            max_tool_calls=int(budget_overrides.get("max_tool_calls", cfg.get("max_tool_calls", 8))),
-            max_retries=int(budget_overrides.get("max_retries", cfg.get("max_retries", 2))),
-            max_replans=int(budget_overrides.get("max_replans", cfg.get("max_replans", 2))),
-            max_execution_time_s=float(
-                budget_overrides.get("max_execution_time_s", cfg.get("max_execution_time_s", 60.0))
-            ),
-        )
-        runtime = AgentRuntime(
-            tool_executor=self.tool_registry.execute,
-            capability_index=getattr(self, "capability_index", None) or CapabilityIndex.from_robot_registry(),
-            budget=budget,
-            available_tools=self.tool_registry.get_tool_names(),
-        )
-        runtime.progress = ProgressTracker(
-            max_identical=int(cfg.get("max_identical_actions", 3)),
-            max_zero_progress=int(cfg.get("max_zero_progress", 3)),
-        )
-        if getattr(self, "decision_traces", None) is not None:
-            runtime.traces = self.decision_traces
-        return runtime

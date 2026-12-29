@@ -201,9 +201,6 @@ class ProgressManager:
             out["tool_execution"] = {}
         return out
 
-    def set_speech_arbiter(self, arbiter: Any) -> None:
-        self._speech_arbiter = arbiter
-
     def new_request(self, language: str = "tr") -> str:
         """Create a new cancel token for a request lifecycle."""
         import uuid
@@ -276,17 +273,8 @@ class ProgressManager:
             self._speak_progress(token, text, event_type="tool_done")
 
     def emit_tool_error(self, token: str, tool_name: str, error: str = "") -> None:
-        template = _msg(self._lang_for(token), "tool_error", "There was a problem while running {tool}.")
-        self._speak_progress(token, template.format(tool=tool_name), event_type="tool_error")
-
-    def emit_vlm_processing(self, token: str) -> None:
-        text = _msg_choice(self._lang_for(token), "vlm_processing")
-        if text:
-            self._speak_progress(token, text, event_type="vlm_processing")
-
-    def emit_vision_capture(self, token: str) -> None:
-        text = _msg(self._lang_for(token), "vision_capture", "Image captured, processing now.")
-        self._speak_progress(token, text, event_type="vision_capture_done")
+        logger.info("%s went wrong: %s", tool_name, error)
+        self._speak_progress(token, _msg(self._lang_for(token), "tool_error", "Something went wrong there."), event_type="tool_error")
 
     # ── Stage 4: Final ───────────────────────────────────────────────
     def emit_final(self, token: str) -> None:
@@ -297,10 +285,6 @@ class ProgressManager:
             self._active_tokens.pop(token, None)
             self._token_languages.pop(token, None)
             self._last_progress_text.pop(token, None)
-
-    def cancel_stale(self, token: str = "") -> None:
-        """Cancel stale progress messages for a specific token or all."""
-        self._cancel_stale(token)
 
     # ── Raw progress callback (for Agent Core integration) ────────────
     def _handle_progress_status(self, event, token):
