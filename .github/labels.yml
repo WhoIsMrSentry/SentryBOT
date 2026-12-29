@@ -69,6 +69,12 @@
 - name: "module: logwrapper"
   color: "17becf"
   description: "Changes in modules/runtime_console/logwrapper"
+- name: "module: tui"
+  color: "0e7490"
+  description: "Changes in modules/runtime_console/tui (terminal console)"
+- name: "module: web"
+  color: "155e75"
+  description: "Changes in modules/runtime_console/web (web console & 3D stage)"
 
 # System control sub-modules
 - name: "module: config_center"

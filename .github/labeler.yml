@@ -151,6 +151,20 @@
           - tests/modules/runtime_console/logwrapper/**
   - head-branch: [".*logwrapper.*"]
 
+"module: tui":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/runtime_console/tui/**
+          - tests/modules/runtime_console/test_terminal*
+  - head-branch: [".*\\btui\\b.*"]
+
+"module: web":
+  - changed-files:
+      - any-glob-to-any-file:
+          - modules/runtime_console/web/**
+          - tests/modules/runtime_console/test_web*
+  - head-branch: [".*web[_-]?console.*"]
+
 # System control sub-modules
 "module: config_center":
   - changed-files:
@@ -272,7 +286,9 @@
 
 "module: arduino/firmware":
   - changed-files:
-      - any-glob-to-any-file: arduino/firmware/**
+      - any-glob-to-any-file:
+          - arduino/firmware/**
+          - tests/firmware_host/**
   - head-branch: [".*arduino[_/-]?firmware.*", ".*esp32.*"]
 
 "module: arduino/firmware/xMain":
@@ -285,7 +301,7 @@
       - any-glob-to-any-file:
           - arduino/**/*[Ii]r*
           - arduino/**/ir*/**
-  - head-branch: [".*\bir\b.*", ".*irmenu.*"]
+  - head-branch: [".*\\bir\\b.*", ".*irmenu.*"]
 
 "module: arduino/imu":
   - changed-files:
@@ -303,6 +319,8 @@
           - tools/ci/**
           - pyproject.toml
           - requirements.txt
+          - .gitattributes
+          - .gitignore
   - head-branch: ["^ci[-/].*"]
 
 "area: config":
@@ -332,6 +350,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - apps/**
+          - sentrybot.py
           - scripts/**
           - tools/**
   - head-branch: [".*scripts.*", ".*tools.*"]
@@ -341,6 +360,7 @@
       - any-glob-to-any-file:
           - tests/**
           - services/*/tests/**
+          - "**/conftest.py"
   - head-branch: ["^test[s]?[-/].*"]
 
 "target: dev":
